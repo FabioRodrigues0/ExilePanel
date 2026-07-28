@@ -1,0 +1,4 @@
+[build]
+# Instrumentação de tasks do tokio-console só compila com esta flag.
+# Tem de valer p/ o build todo (inclui o tokio interno do Tauri).
+rustflags = ["--cfg", "tokio_unstable"]

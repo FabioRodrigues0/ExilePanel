@@ -1,0 +1,922 @@
+/* Tokens no estilo do PoB Redux (reference/pob-redux-src/src/app.css, MIT) —
+   pedido do user 2026-10-24. Base monocromática com "hairlines"; cor só com
+   significado do jogo (vida, mana, ES, elementos, raridade, gems, currency).
+   Tudo em oklch(L C H): L é a luminosidade percebida, por isso as escadas
+   sobem por igual e cada tema tem a sua família de tom (não é inversão).
+   Temas: Dark (default), Wraeclast, Light — `data-theme` no <html>, escolhido
+   em Settings → Aparência (js/appearance.js). `.scope-dark` fixa um elemento
+   no Dark seja qual for o tema (zonas com o aspeto do jogo). */
+
+@font-face {
+  font-family: "Fontin SmallCaps";
+  src: url("../fonts/fontin-smallcaps.ttf") format("truetype");
+  font-display: block;
+}
+
+:root,
+.scope-dark {
+  color-scheme: dark;
+
+  --bg-0: oklch(15.0% 0.002 286);
+  --bg-1: oklch(17.4% 0.004 286);
+  --bg-2: oklch(19.7% 0.006 286);
+  --bg-3: oklch(22.4% 0.008 286);
+  --bg-hover: oklch(24.6% 0.009 286);
+  --bg-active: oklch(27.1% 0.011 286);
+
+  --line-0: oklch(22.9% 0.010 286);
+  --line-1: oklch(27.5% 0.011 286);
+  --line-2: oklch(33.2% 0.014 286);
+
+  --fg-0: oklch(96.2% 0.003 286);
+  /* O controlo de contraste puxa fg-1..4 da escada (ramp) pra fg-0. */
+  --ramp-1: oklch(78.8% 0.011 286);
+  --ramp-2: oklch(63.7% 0.015 286);
+  --ramp-3: oklch(58.5% 0.014 286);
+  --ramp-4: oklch(46.0% 0.013 286);
+
+  --focus: oklch(71.6% 0.147 270);
+  --ok: oklch(78.4% 0.145 152);
+  --warn: oklch(79.0% 0.130 79);
+  --bad: oklch(68.8% 0.166 22);
+
+  /* Cores do Path of Exile, afinadas pra fundo escuro neutro */
+  --c-life: oklch(67.1% 0.185 24);
+  --c-mana: oklch(70.5% 0.154 264);
+  --c-es: oklch(80.0% 0.106 211);
+  --c-fire: oklch(73.0% 0.173 42);
+  --c-cold: oklch(77.2% 0.129 240);
+  --c-lightning: oklch(89.4% 0.156 106);
+  --c-chaos: oklch(71.7% 0.194 308);
+  --c-physical: oklch(83.9% 0.047 83);
+  --c-dex: oklch(80.0% 0.160 145);
+  --c-unique: oklch(68.8% 0.133 58);
+  --c-rare: oklch(82.0% 0.137 95);
+  --c-magic: oklch(68.5% 0.167 276);
+  --c-normal: oklch(88.1% 0.007 286);
+  --c-gem: oklch(79.4% 0.132 173);
+  --c-spirit: oklch(86.4% 0.117 84);
+  --c-currency: oklch(74.1% 0.117 72);
+
+  --accent: var(--fg-0);
+  --accent-fg: var(--bg-0);
+  --primary-hover: #ffffff;
+  --fade-off: 0.55;
+  --sel-mix: 38%;
+  --backdrop: rgb(0 0 0 / 0.55);
+  --shadow-pop: 0 8px 30px rgba(0, 0, 0, 0.55);
+  --shadow-tooltip: 0 20px 70px rgba(0, 0, 0, 0.9), 0 6px 24px rgba(0, 0, 0, 0.75);
+}
+
+/* Light: papel quente, tinta quente. Sem néon — as cores do jogo descem pra
+   metade da luminosidade e perdem quase toda a saturação. */
+:root[data-theme="light"],
+.scope-light {
+  color-scheme: light;
+
+  --bg-0: oklch(98.5% 0.004 88);
+  --bg-1: oklch(95.8% 0.007 88);
+  --bg-2: oklch(93.1% 0.010 88);
+  --bg-3: oklch(90.4% 0.013 88);
+  --bg-hover: oklch(91.0% 0.011 88);
+  --bg-active: oklch(87.3% 0.014 88);
+
+  --line-0: oklch(90.8% 0.012 85);
+  --line-1: oklch(86.2% 0.015 85);
+  --line-2: oklch(79.7% 0.018 85);
+
+  --fg-0: oklch(22.0% 0.010 78);
+  --ramp-1: oklch(37.1% 0.013 78);
+  --ramp-2: oklch(42.3% 0.013 78);
+  --ramp-3: oklch(45.8% 0.013 78);
+  --ramp-4: oklch(57.4% 0.018 78);
+
+  --focus: oklch(47.0% 0.221 266);
+  --ok: oklch(44.5% 0.108 150);
+  --warn: oklch(45.8% 0.098 65);
+  --bad: oklch(47.4% 0.172 27);
+
+  --c-life: oklch(47.4% 0.172 27);
+  --c-mana: oklch(46.5% 0.169 264);
+  --c-es: oklch(44.5% 0.078 215);
+  --c-fire: oklch(46.6% 0.149 38);
+  --c-cold: oklch(45.5% 0.126 250);
+  --c-lightning: oklch(44.0% 0.092 103);
+  --c-chaos: oklch(47.7% 0.200 305);
+  --c-physical: oklch(44.0% 0.038 80);
+  --c-dex: oklch(45.0% 0.120 145);
+  --c-unique: oklch(46.0% 0.103 55);
+  --c-rare: oklch(45.5% 0.092 92);
+  --c-magic: oklch(47.5% 0.222 272);
+  --c-normal: oklch(37.1% 0.014 78);
+  --c-gem: oklch(44.0% 0.080 176);
+  --c-spirit: oklch(45.0% 0.088 80);
+  --c-currency: oklch(45.5% 0.087 68);
+
+  --accent: var(--fg-0);
+  --accent-fg: var(--bg-0);
+  --primary-hover: #000000;
+  --fade-off: 0.7;
+  --sel-mix: 24%;
+  --backdrop: rgb(40 40 50 / 0.35);
+  --shadow-pop: 0 8px 30px rgba(30, 30, 40, 0.16);
+  --shadow-tooltip: 0 12px 40px rgba(30, 30, 40, 0.2);
+}
+
+/* Wraeclast: pergaminho à luz de vela sobre ardósia, com dourado de acento.
+   Tinta quente como a do Light mas muito mais clara — nunca se confundem. */
+:root[data-theme="wraeclast"],
+.scope-wraeclast {
+  color-scheme: dark;
+
+  --bg-0: oklch(34.0% 0.014 255);
+  --bg-1: oklch(36.2% 0.015 255);
+  --bg-2: oklch(38.5% 0.016 255);
+  --bg-3: oklch(40.8% 0.017 255);
+  --bg-hover: oklch(43.0% 0.018 255);
+  --bg-active: oklch(46.0% 0.019 255);
+
+  --line-0: oklch(42.0% 0.016 250);
+  --line-1: oklch(47.0% 0.019 250);
+  --line-2: oklch(54.0% 0.022 250);
+
+  --fg-0: oklch(97.5% 0.024 85);
+  --ramp-1: oklch(92.5% 0.030 85);
+  --ramp-2: oklch(86.0% 0.025 85);
+  --ramp-3: oklch(83.0% 0.022 85);
+  --ramp-4: oklch(68.0% 0.018 85);
+
+  --focus: oklch(74.1% 0.108 269);
+  --ok: oklch(79.4% 0.130 153);
+  --warn: oklch(80.9% 0.123 81);
+  --bad: oklch(77.5% 0.150 23);
+
+  --c-life: oklch(75.5% 0.143 22);
+  --c-mana: oklch(75.0% 0.128 265);
+  --c-es: oklch(81.3% 0.097 211);
+  --c-fire: oklch(75.3% 0.155 42);
+  --c-cold: oklch(78.9% 0.120 240);
+  --c-lightning: oklch(89.4% 0.156 106);
+  --c-chaos: oklch(75.6% 0.168 310);
+  --c-physical: oklch(84.8% 0.047 83);
+  --c-dex: oklch(82.0% 0.150 145);
+  --c-unique: oklch(74.7% 0.125 58);
+  --c-rare: oklch(82.0% 0.137 95);
+  --c-magic: oklch(74.5% 0.131 277);
+  --c-normal: oklch(88.0% 0.022 77);
+  --c-gem: oklch(80.3% 0.127 174);
+  --c-spirit: oklch(86.4% 0.117 84);
+  --c-currency: oklch(76.6% 0.114 72);
+
+  --accent: oklch(80.0% 0.120 82);
+  --accent-fg: oklch(20.0% 0.020 82);
+  --primary-hover: oklch(85.0% 0.120 82);
+  --fade-off: 0.55;
+  --sel-mix: 42%;
+  --backdrop: rgb(12 14 20 / 0.45);
+  --shadow-pop: 0 8px 30px rgba(12, 14, 20, 0.45);
+  --shadow-tooltip: 0 16px 56px rgba(12, 14, 20, 0.65), 0 4px 18px rgba(12, 14, 20, 0.5);
+}
+
+/* Abyss: azul-noite profundo (hue 260) com dourado de acento (hue 66) — o
+   tema do mock v0 (po-e-build-planner-design/app/globals.css). Fundos frios,
+   tinta quente, acento dourado vivo. */
+:root[data-theme="abyss"],
+.scope-abyss {
+  color-scheme: dark;
+
+  --bg-0: oklch(13.5% 0.018 260);
+  --bg-1: oklch(16.4% 0.021 260);
+  --bg-2: oklch(19.2% 0.024 260);
+  --bg-3: oklch(21.8% 0.027 260);
+  --bg-hover: oklch(24.4% 0.031 260);
+  --bg-active: oklch(27.2% 0.035 260);
+
+  --line-0: oklch(23.0% 0.020 260);
+  --line-1: oklch(28.0% 0.024 260);
+  --line-2: oklch(34.5% 0.028 260);
+
+  --fg-0: oklch(94.2% 0.020 83);
+  --ramp-1: oklch(79.0% 0.017 83);
+  --ramp-2: oklch(64.5% 0.024 260);
+  --ramp-3: oklch(58.5% 0.022 260);
+  --ramp-4: oklch(46.5% 0.020 260);
+
+  --focus: oklch(76.0% 0.140 66);
+  --ok: oklch(78.4% 0.145 152);
+  --warn: oklch(79.0% 0.130 79);
+  --bad: oklch(68.8% 0.166 24);
+
+  --c-life: oklch(67.1% 0.185 24);
+  --c-mana: oklch(70.5% 0.154 264);
+  --c-es: oklch(80.0% 0.106 211);
+  --c-fire: oklch(73.0% 0.173 42);
+  --c-cold: oklch(77.2% 0.129 240);
+  --c-lightning: oklch(89.4% 0.156 106);
+  --c-chaos: oklch(71.7% 0.194 308);
+  --c-physical: oklch(83.9% 0.047 83);
+  --c-dex: oklch(80.0% 0.160 145);
+  --c-unique: oklch(68.8% 0.133 58);
+  --c-rare: oklch(82.0% 0.137 95);
+  --c-magic: oklch(68.5% 0.167 276);
+  --c-normal: oklch(88.1% 0.007 286);
+  --c-gem: oklch(79.4% 0.132 173);
+  --c-spirit: oklch(86.4% 0.117 84);
+  --c-currency: oklch(74.1% 0.117 72);
+
+  --accent: oklch(76.0% 0.140 66);
+  --accent-fg: oklch(16.0% 0.020 260);
+  --primary-hover: oklch(82.0% 0.140 66);
+  --fade-off: 0.55;
+  --sel-mix: 40%;
+  --backdrop: rgb(6 8 16 / 0.55);
+  --shadow-pop: 0 8px 30px rgba(4, 6, 14, 0.55);
+  --shadow-tooltip: 0 20px 70px rgba(4, 6, 14, 0.9), 0 6px 24px rgba(4, 6, 14, 0.75);
+}
+
+/* Derivados — repetidos em cada scope porque var() resolve no elemento onde
+   é declarado (um .scope-dark dentro do Light tem de refazer as contas). */
+:root,
+.scope-dark,
+.scope-light,
+.scope-wraeclast,
+.scope-abyss {
+  --fg-1: var(--ramp-1);
+  --fg-2: var(--ramp-2);
+  --fg-3: var(--ramp-3);
+  --fg-4: var(--ramp-4);
+
+  /* Nomes antigos — ainda usados em estilos inline dos módulos. */
+  --bg: var(--bg-0);
+  --surface: var(--bg-1);
+  --surface-hover: var(--bg-hover);
+  --border-subtle: var(--line-0);
+  --border: var(--line-1);
+  --text: var(--fg-0);
+  --text-dim: var(--fg-2);
+}
+
+:root {
+  --font-ui: system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  --font-display: "Fontin SmallCaps", "Palatino Linotype", Georgia, serif;
+
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 20px;
+
+  --r-1: 3px;
+  --r-2: 5px;
+
+  --sidebar-w: 200px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg-0);
+  color: var(--fg-0);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  color: var(--fg-0);
+  letter-spacing: 0.01em;
+  text-wrap: balance;
+}
+h2 { font-size: var(--fs-xl); }
+h3 { font-size: var(--fs-lg); }
+
+::selection {
+  background: color-mix(in oklab, var(--focus) var(--sel-mix), transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+a {
+  color: var(--c-mana);
+  text-underline-offset: 2px;
+}
+
+/* Scrollbars: finas, hairline, nunca claras */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Controlos base. `:where()` = especificidade zero, por isso qualquer estilo
+   dos módulos (classe ou inline) continua a mandar. */
+:where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+:where(button) {
+  cursor: pointer;
+}
+:where(input[type="checkbox"], input[type="radio"], input[type="range"]) {
+  accent-color: var(--accent);
+}
+:where(button:disabled, select:disabled, input:disabled) {
+  cursor: default;
+  opacity: var(--fade-off);
+}
+:where(select, input:not([type="checkbox"], [type="radio"], [type="range"]), textarea) {
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-1);
+  background-color: var(--bg-1);
+  color: var(--fg-0);
+}
+:where(select, input, textarea):focus-visible {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--focus) 35%, transparent);
+}
+::placeholder {
+  color: var(--fg-3);
+}
+
+/* WebKitGTK pinta a lista aberta do <select> com o tema GTK se a <option>
+   não tiver cor explícita (fica clara/ilegível no Dark). */
+option,
+optgroup {
+  background-color: var(--bg-2);
+  color: var(--fg-0);
+}
+
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-1);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  transition: background 80ms linear, border-color 80ms linear, color 80ms linear;
+}
+.btn:hover { background: var(--bg-hover); color: var(--fg-0); }
+.btn:active { background: var(--bg-active); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 500; }
+.btn.primary:hover { background: var(--primary-hover); }
+
+/* Controlo segmentado (Jogo, Tema...). */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-1);
+  overflow: hidden;
+}
+.seg button {
+  height: 26px;
+  padding: 0 14px;
+  border: none;
+  background: var(--bg-1);
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+.seg button + button { border-left: 1px solid var(--line-1); }
+.seg button:hover { background: var(--bg-hover); color: var(--fg-0); }
+.seg button.on { background: var(--bg-active); color: var(--fg-0); }
+
+.label {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Shell ---- */
+
+.app-shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.sidebar {
+  width: var(--sidebar-w);
+  flex-shrink: 0;
+  background: var(--bg-1);
+  border-right: 1px solid var(--line-0);
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-brand {
+  padding: 16px 16px 14px;
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  color: var(--fg-0);
+  letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--line-0);
+}
+
+.nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-list-bottom {
+  margin-top: auto;
+  border-top: 1px solid var(--line-0);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-1);
+  color: var(--fg-2);
+  font-size: var(--fs-md);
+  text-align: left;
+  transition: background 80ms linear, color 80ms linear;
+}
+.nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
+.nav-item .wip-badge { margin-left: auto; }
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--fg-0);
+}
+
+.nav-item.active {
+  background: var(--bg-active);
+  color: var(--fg-0);
+}
+
+.wip-badge {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  padding: 1px 5px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  color: var(--fg-3);
+}
+
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+}
+
+/* Card de personagem com ícone de classe (tile tintado pelo atributo). */
+.char-card { display: flex; align-items: center; gap: 10px; }
+.char-card-main { min-width: 0; flex: 1; }
+.char-class-icon {
+  position: relative; overflow: hidden;
+  flex-shrink: 0; width: 36px; height: 36px; border-radius: var(--r-1);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-display); font-size: var(--fs-md); color: var(--fg-1);
+  background: var(--bg-3); border: 1px solid var(--line-1);
+}
+/* Arte real da classe (crop do atlas da tree, servida por gamedata://).
+   Fica por cima das iniciais; se falhar a carregar, onerror remove-a e a
+   letra tintada reaparece. */
+.char-class-icon img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; border-radius: inherit;
+  /* A arte "ClassesX" é um retrato inteiro; dá zoom na cara (topo-centro). */
+  object-position: center 18%;
+  transform: scale(1.7);
+  transform-origin: center 22%;
+}
+.char-class-icon.attr-str { background: color-mix(in oklab, var(--c-life) 16%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-life) 42%, var(--line-1)); color: var(--c-life); }
+.char-class-icon.attr-dex { background: color-mix(in oklab, var(--c-dex) 15%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-dex) 40%, var(--line-1)); color: var(--c-dex); }
+.char-class-icon.attr-int { background: color-mix(in oklab, var(--c-mana) 16%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-mana) 42%, var(--line-1)); color: var(--c-mana); }
+
+.placeholder-module {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  text-align: center;
+  color: var(--fg-2);
+}
+
+.placeholder-module .badge {
+  font-size: 2rem;
+  margin-bottom: 12px;
+}
+
+.placeholder-module h2 {
+  margin: 0 0 8px;
+}
+
+/* Texto de instrução não é selecionável — evita arrastar/copiar sem querer
+   e sobrescrever o clipboard a meio de um teste de price-check (aconteceu
+   3x numa sessão só, ver SPEC.md M1/M2). Resultados (pre) continuam
+   selecionáveis, é o que o user pode querer mesmo copiar. */
+.placeholder-module p {
+  user-select: none;
+}
+
+.placeholder-module pre {
+  user-select: text;
+}
+
+/* Tabela densa (pedido do user 2026-09-11, inspirado no PoeStash) — linhas
+   compactas com ícone inline, usada por `src/js/ui-table.js` em qualquer
+   lista de items da app. Header sticky pra listas altas com scroll. */
+.dense-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.dense-table th {
+  text-align: left;
+  color: var(--fg-2);
+  font-weight: 500;
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border-bottom: 1px solid var(--line-1);
+  padding: 6px 8px;
+  position: sticky;
+  top: 0;
+  background: var(--bg-1);
+}
+
+.dense-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line-0);
+  vertical-align: middle;
+  color: var(--fg-0);
+}
+
+.dense-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+
+.dense-table .cell-icon {
+  width: 22px;
+  height: 22px;
+  display: block;
+  object-fit: contain;
+}
+
+/* ---- Settings ---- */
+
+.settings {
+  max-width: 560px;
+}
+.settings h2 {
+  margin: 0 0 20px;
+}
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line-0);
+}
+.settings-row {
+  display: grid;
+  grid-template-columns: 150px 1fr 48px;
+  align-items: center;
+  gap: 12px;
+}
+.settings-row .seg {
+  justify-self: start;
+}
+.settings-section > .seg {
+  align-self: flex-start;
+}
+.settings-k {
+  color: var(--fg-1);
+}
+.settings-v {
+  color: var(--fg-2);
+  text-align: right;
+}
+.settings-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.settings-line.spread {
+  justify-content: space-between;
+}
+.settings-line select {
+  height: 26px;
+  padding: 0 8px;
+}
+.settings-line .grow {
+  flex: 1;
+}
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  color: var(--fg-1);
+}
+.hint {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+  max-width: 70ch;
+}
+.status {
+  margin: 0;
+  min-height: 1.2em;
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+.status.bad,
+.bad {
+  color: var(--bad);
+}
+.warn {
+  color: var(--warn);
+}
+.settings-logs {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line-0);
+  border-radius: var(--r-2);
+}
+.settings-log {
+  padding: 6px 10px;
+}
+.settings-log + .settings-log {
+  border-top: 1px solid var(--line-0);
+}
+.settings-log .ctx {
+  color: var(--fg-1);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.settings-log .when {
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.settings-log .msg {
+  color: var(--fg-0);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* ---- Import de builds do PoB (tab Personagens) ---- */
+
+.pob-import {
+  margin: 4px 0 8px;
+}
+.pob-import > summary {
+  list-style: none;
+}
+.pob-import > summary::-webkit-details-marker {
+  display: none;
+}
+.pob-import[open] > summary {
+  background: var(--bg-active);
+  color: var(--fg-0);
+}
+.pob-import-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-0);
+  border-radius: var(--r-2);
+  background: var(--bg-1);
+}
+.pob-import-form textarea {
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+/* Barra lateral escondível. */
+.sidebar-brand { display: flex; align-items: center; gap: 8px; }
+.sidebar-toggle { margin-left: auto; background: transparent; border: none; color: var(--fg-3); font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: var(--r-1); }
+.sidebar-toggle:hover { color: var(--fg-0); background: var(--bg-hover); }
+body.sidebar-collapsed .sidebar { display: none; }
+.sidebar-reopen { display: none; position: fixed; top: 10px; left: 10px; z-index: 40; width: 30px; height: 30px; align-items: center; justify-content: center; border: 1px solid var(--line-1); background: var(--bg-2); color: var(--fg-1); border-radius: var(--r-1); font-size: 15px; }
+.sidebar-reopen:hover { background: var(--bg-hover); color: var(--fg-0); }
+body.sidebar-collapsed .sidebar-reopen { display: flex; }
+body.sidebar-collapsed .content { padding-left: 52px; }
+
+/* ---- Dashboard (tab landing, redesign v0/IA 2026-10-31) ---- */
+
+.dash { display: flex; flex-direction: column; gap: 16px; height: 100%; min-height: 0; }
+.dash-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.dash-head h2 { margin: 0; }
+.dash-sub { margin: 4px 0 0; color: var(--fg-2); font-size: var(--fs-sm); }
+
+.dash-grid { display: grid; grid-template-columns: 1fr 300px; gap: 16px; align-items: start; min-height: 0; }
+@media (max-width: 860px) { .dash-grid { grid-template-columns: 1fr; } }
+
+.dash-panel { background: var(--bg-1); border: 1px solid var(--line-0); border-radius: var(--r-2); padding: 14px; min-height: 0; }
+.dash-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.dash-link { background: transparent; border: none; color: var(--fg-2); font-size: var(--fs-sm); }
+.dash-link:hover { color: var(--fg-0); }
+
+.dash-chars { display: flex; flex-direction: column; gap: 8px; }
+.dash-char { display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px; background: var(--bg-2); border: 1px solid var(--line-0); border-radius: var(--r-1); color: inherit; }
+.dash-char:hover { background: var(--bg-hover); border-color: var(--line-1); }
+.dash-char-main { min-width: 0; }
+.dash-char-name { font-weight: 600; color: var(--fg-0); }
+.dash-char-sub { color: var(--fg-2); font-size: var(--fs-xs); }
+.dash-char-sub.dim { color: var(--fg-3); }
+.dash-add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 10px; border: 1px dashed var(--line-2); border-radius: var(--r-1); background: transparent; color: var(--fg-2); }
+.dash-add span { font-size: 18px; line-height: 1; }
+.dash-add:hover { color: var(--fg-0); border-color: var(--accent); }
+
+.dash-panel-value { display: flex; }
+.dash-value, .dash-value-empty { display: flex; flex-direction: column; gap: 4px; }
+.dash-value .num { font-size: 1.6rem; color: var(--c-currency); font-family: var(--font-display); }
+.dash-value-sec { color: var(--fg-2); font-size: var(--fs-sm); }
+.dash-value-empty { color: var(--fg-2); font-size: var(--fs-sm); line-height: 1.5; }
+.dash-value-empty strong { color: var(--fg-0); display: block; margin: 4px 0; }
+.dash-value-empty span { display: block; color: var(--fg-3); margin-top: 4px; }
+
+/* ---- Modal genérico ---- */
+
+.modal-backdrop { position: fixed; inset: 0; background: var(--backdrop); display: flex; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+.modal { width: min(520px, 100%); max-height: 90vh; overflow: auto; background: var(--bg-1); border: 1px solid var(--line-1); border-radius: var(--r-2); box-shadow: var(--shadow-pop); }
+.modal-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line-0); }
+.modal-x { background: transparent; border: none; color: var(--fg-3); font-size: 14px; }
+.modal-x:hover { color: var(--fg-0); }
+.modal-body { padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+.dash-opt { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 12px; border: 1px solid var(--line-1); border-radius: var(--r-1); background: var(--bg-2); color: inherit; }
+.dash-opt:hover { background: var(--bg-hover); border-color: var(--accent); }
+.dash-opt strong { color: var(--fg-0); }
+.dash-opt small { color: var(--fg-2); }
+.dash-opt-code { display: flex; flex-direction: column; gap: 8px; }
+.dash-opt-code textarea { width: 100%; padding: 8px; resize: vertical; font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.4; word-break: break-all; }
+
+/* ---- Personagens: picker (últimas 4 + pesquisa) + resumo (Fase 4) ---- */
+
+.chars-pick-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.chars-pick-head .label { flex-shrink: 0; }
+#chars-search { flex: 1; max-width: 360px; height: 28px; padding: 0 10px; }
+
+.chars-pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.char-card { padding: 10px; background: var(--bg-2); border: 1px solid var(--line-0); border-radius: var(--r-2); color: inherit; }
+.char-card:hover { background: var(--bg-hover); border-color: var(--line-1); }
+.char-card.sel { border-color: var(--accent); }
+.chars-pick-hint { grid-column: 1 / -1; margin: 2px 0 0; color: var(--fg-3); font-size: var(--fs-xs); }
+.chars-pick-more { grid-column: 1 / -1; margin: 4px 0 0; padding: 6px; background: var(--bg-2); border: 1px solid var(--border-subtle); border-radius: var(--r-1); color: var(--fg-2); font-size: var(--fs-sm); cursor: pointer; }
+.chars-pick-more:hover { background: var(--bg-hover); color: var(--fg-0); }
+
+.chars-summary { margin-top: 14px; background: var(--bg-1); border: 1px solid var(--line-0); border-radius: var(--r-2); padding: 14px; }
+.chars-summary-head { display: flex; align-items: center; gap: 12px; }
+.chars-summary-head .char-class-icon { width: 48px; height: 48px; }
+.chars-summary-name { font-size: 1.15rem; font-weight: 600; color: var(--fg-0); }
+.chars-summary-head .btn { margin-left: auto; }
+.chars-summary-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
+.chars-summary-facts > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--bg-2); border: 1px solid var(--line-0); border-radius: var(--r-1); }
+.chars-summary-facts span { color: var(--fg-3); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em; }
+.chars-summary-facts strong { color: var(--fg-0); font-size: var(--fs-lg); }
+
+/* ---- Personagens: header compacto + no-scroll (ajustes 2026-10-31) ---- */
+
+.chars-page { display: flex; flex-direction: column; gap: 12px; height: calc(100vh - 48px); min-height: 0; }
+.chars-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.chars-head h2 { flex-shrink: 0; }
+.chars-head #chars-search { flex: 1; min-width: 180px; max-width: 420px; height: 28px; padding: 0 10px; }
+.chars-head-actions { display: flex; gap: 8px; align-items: flex-start; margin-left: auto; }
+#chars-picker { display: flex; flex-direction: column; gap: 0; min-height: 0; }
+
+.chars-summary-head .btn { margin-left: 0; }
+.chars-summary-head > div:nth-child(2) { margin-right: auto; }
+.chars-summary-skills { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.chars-summary-skills > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill { display: inline-block; padding: 2px 9px; border: 1px solid var(--line-1); border-radius: 999px; background: var(--bg-2); color: var(--c-gem); font-size: var(--fs-xs); }
+
+/* ---- Dashboard: cards enriquecidos + gráfico de valor (2026-10-31) ---- */
+
+.dash-char { flex-direction: column; align-items: stretch; gap: 10px; }
+.dash-char-top { display: flex; align-items: center; gap: 10px; }
+.dash-char-open { border-top: 1px solid var(--line-0); padding-top: 8px; font-size: var(--fs-xs); text-align: right; }
+
+.dash-value-chart { display: flex; align-items: flex-end; gap: 3px; height: 54px; margin-top: 8px; }
+.dash-value-chart i { flex: 1; min-width: 3px; background: linear-gradient(var(--accent), color-mix(in oklab, var(--accent) 50%, transparent)); border-radius: 2px 2px 0 0; }
+.dash-value .dash-link { align-self: flex-start; margin-top: 8px; padding: 0; }
+
+/* Personagens → detalhe: barra única (2026-11-10, pedido do user: aproveitar
+   o espaço — antes eram 3 linhas + a do topo da página). */
+#chars-status:empty { display: none; }
+.char-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.char-bar-id { min-width: 0; }
+.char-bar-name { color: var(--fg-0); font-size: 1.1rem; font-weight: 600; line-height: 1.2; }
+.char-bar-meta { color: var(--fg-3); font-size: 0.78rem; }
+.char-tabs { display: flex; border: 1px solid var(--line-1); border-radius: var(--r-1); overflow: hidden; }
+.char-tabs button {
+  background: transparent; border: 0; color: var(--fg-2); padding: 5px 14px; cursor: pointer; font: inherit; font-size: 0.85rem;
+}
+.char-tabs button + button { border-left: 1px solid var(--line-1); }
+.char-tabs button:hover { background: var(--bg-hover); color: var(--fg-0); }
+.char-tabs button.active { background: var(--bg-active); color: var(--fg-0); }
+.char-bar-actions { display: flex; gap: 8px; margin-left: auto; }
+
+/* Equipamento: boneco + lista de items à direita. */
+.equip-layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+.equip-list { flex: 1; min-width: 280px; max-width: 560px; display: flex; flex-direction: column; gap: 1px; }
+.equip-list-group { color: var(--fg-3); font-family: var(--font-display); font-size: 0.75rem; letter-spacing: 0.04em; margin: 8px 0 3px; }
+.equip-list-group:first-child { margin-top: 0; }
+.equip-row {
+  display: grid; grid-template-columns: 78px 1fr auto; gap: 10px; align-items: baseline;
+  padding: 3px 8px; border-radius: var(--r-1); cursor: default; font-size: 0.85rem;
+}
+.equip-row:hover { background: var(--bg-hover); }
+.equip-slot { color: var(--fg-3); font-size: 0.75rem; }
+.equip-name { font-family: var(--poe-font); color: var(--poe-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.equip-base { color: var(--fg-3); font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.equip-row.magic .equip-name { color: var(--poe-magic); }
+.equip-row.rare .equip-name { color: var(--poe-rare); }
+.equip-row.unique .equip-name { color: var(--poe-unique); }
+.equip-row.gem .equip-name { color: var(--poe-gem); }
+
+/* Passive tree: Power Report (v1). */
+.tree-row { display: flex; gap: 10px; align-items: stretch; }
+.tree-row #tree-host { flex: 1; min-width: 0; }
+.tree-power-pick { display: flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: 0.8rem; }
+.tree-power-pick select { height: 28px; background: var(--bg-2); color: var(--fg-0); border: 1px solid var(--line-1); border-radius: var(--r-1); padding: 0 6px; }
+.tree-power-list {
+  flex: 0 0 270px; max-height: calc(100vh - 200px); overflow: hidden; display: flex; flex-direction: column;
+  background: var(--bg-1); border: 1px solid var(--line-1); border-radius: var(--r-2); padding: 8px; font-size: 0.8rem;
+}
+.pw-head { color: var(--fg-3); font-family: var(--font-display); font-size: 0.72rem; letter-spacing: 0.04em; margin: 8px 0 3px; }
+.pw-head:first-of-type { margin-top: 0; }
+.pw-progress { color: var(--fg-3); font-size: 0.72rem; margin-bottom: 4px; }
+.pw-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; padding: 2px 4px; border-radius: var(--r-1); cursor: pointer; align-items: baseline; }
+.pw-row:hover { background: var(--bg-hover); }
+.pw-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-1); }
+.pw-name.notable { color: #d9b46a; }
+.pw-name.keystone { color: #e08a4a; }
+.pw-val { color: var(--ok); font-variant-numeric: tabular-nums; }
+.pw-dist { color: var(--fg-3); font-size: 0.72rem; }
+.pw-empty { color: var(--fg-4, #666); padding: 2px 4px; }
+.pw-val.loss { color: #e9a24a; }

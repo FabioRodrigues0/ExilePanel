@@ -1,0 +1,23 @@
+# Rust / Tauri build artifacts
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# Game data: regenerado pelo ExilePanelAdmin; 128MB, passa o limite de 100MB
+# do GitHub. Distribuído à parte (bundle de release / pacote offline).
+/src-tauri/resources/gamedata.db
+
+# Dados locais de runtime (nunca versionar — tokens OAuth vão pro app_config_dir,
+# mas por segurança ignoramos qualquer um que caia aqui)
+oauth_tokens.json
+*.sqlite
+*.sqlite-journal
+
+# Chaves de assinatura do updater (minisign) — NUNCA versionar a privada
+*.key
+*.key.pub
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*~
+*.swp
