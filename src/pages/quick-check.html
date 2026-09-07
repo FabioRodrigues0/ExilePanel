@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8" />
+  <title>ExilePanel — Quick Check</title>
+  <style>
+    /* Visual estilo tooltip do jogo (pedido do user, ver RareCheck.png do
+       awakened-poe-trade e item_rareresults.png do Sidekick na raiz do
+       projeto) — pra parecer extensão do jogo, não uma janela externa
+       genérica. Não usa theme.css de propósito (essa é a paleta da main
+       window da app, não do jogo). */
+    body { background: transparent; }
+    html, body {
+      height: 100%;
+      overflow-y: auto;
+      overflow-x: hidden;
+      font-family: Georgia, "Times New Roman", serif;
+    }
+    #quick-check-close {
+      position: fixed;
+      top: 4px;
+      right: 6px;
+      z-index: 10;
+      background: #16130f;
+      border: 1px solid #4a4030;
+      border-radius: 3px;
+      color: #8d8477;
+      font-size: 0.85rem;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px 6px;
+    }
+    #quick-check-close:hover { color: #ffd700; }
+
+    .quick-check-box {
+      background: #060606;
+      border: 2px solid #5a4a2e;
+      border-radius: 3px;
+      padding: 10px 14px 6px;
+      min-width: 300px;
+      box-shadow: 0 0 14px rgba(0, 0, 0, 0.65);
+    }
+    /* Banner do nome, estilo placa do tooltip do jogo — só CSS (gradiente +
+       linhas), sem nenhum asset copiado do Sidekick (as imagens deles
+       (wwwroot/_content/.../images/items/header-*.png) são arte extraída do
+       jogo, não vamos redistribuir isso). "Sangra" pro fora do padding da
+       .quick-check-box (margin negativo) pra ocupar a largura toda como uma
+       placa própria, não só texto solto. */
+    .item-header {
+      margin: -10px -14px 8px;
+      padding: 7px 16px 6px;
+      text-align: center;
+      border-top: 2px solid var(--r-border, #5a4a2e);
+      border-bottom: 1px solid rgba(0, 0, 0, 0.6);
+      background: linear-gradient(180deg, var(--r-bg-top, #201c16) 0%, var(--r-bg-bottom, #14110c) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+      border-radius: 2px 2px 0 0;
+    }
+    .item-header.rarity-normal { --r-border: #8a8a8a; --r-bg-top: #2c2c2c; --r-bg-bottom: #161616; }
+    .item-header.rarity-magic { --r-border: #5b5bcf; --r-bg-top: #1c1c33; --r-bg-bottom: #111122; }
+    .item-header.rarity-rare { --r-border: #c9a227; --r-bg-top: #3a2f14; --r-bg-bottom: #1c160a; }
+    .item-header.rarity-unique { --r-border: #af6025; --r-bg-top: #3a2210; --r-bg-bottom: #1c1008; }
+    .item-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-shadow: 0 1px 2px #000;
+      margin: 0;
+    }
+    .item-subtitle {
+      font-size: 0.7rem;
+      color: #8d8477;
+      margin-top: 2px;
+    }
+    .rarity-normal { color: #c8c8c8; }
+    .rarity-magic { color: #8888ff; }
+    .rarity-rare { color: #ffff77; }
+    .rarity-unique { color: #e8a94e; }
+
+    .filter-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 0.82rem;
+      color: #d6d6d6;
+    }
+    .filter-row:first-child { border-top: none; }
+    .filter-row.unmatched { color: #6b6459; }
+    .filter-text { flex: 1; }
+    .filter-value {
+      background: #000;
+      border: 1px solid #443c30;
+      border-radius: 3px;
+      padding: 1px 6px;
+      font-size: 0.74rem;
+      color: #cfc6b0;
+      min-width: 2.2em;
+      text-align: center;
+    }
+    .mode-btn {
+      background: #1c1a16;
+      border: 1px solid #4a4030;
+      color: #8d8477;
+      font-size: 0.65rem;
+      padding: 1px 6px;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .mode-btn:hover { border-color: #8d7148; }
+    .mode-btn.active { background: #4a3d1f; color: #ffd700; border-color: #8d7148; }
+    input[type="checkbox"] { accent-color: #c8aa6e; }
+
+    .filter-search-btn {
+      display: block;
+      width: 100%;
+      margin-top: 8px;
+      padding: 5px 0;
+      background: #3a2f14;
+      border: 1px solid #8d7148;
+      border-radius: 3px;
+      color: #ffd700;
+      font-family: inherit;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .filter-search-btn:hover { background: #4a3d1f; }
+
+    #quick-check-price {
+      background: #060606;
+      border: 2px solid #5a4a2e;
+      border-radius: 3px;
+      padding: 8px 10px;
+      margin-top: 8px;
+      font-size: 0.8rem;
+      color: #cfc6b0;
+    }
+    #quick-check-price table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    #quick-check-price th {
+      text-align: left;
+      color: #8d8477;
+      font-weight: 500;
+      border-bottom: 1px solid #443c30;
+      padding: 2px 6px;
+    }
+    #quick-check-price td { padding: 3px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); color: #d6d6d6; }
+    #quick-check-price tr:last-child td { border-bottom: none; }
+  </style>
+</head>
+<body>
+  <button id="quick-check-close" title="Fechar (não depende de foco)">✕</button>
+  <div class="quick-check-box" id="quick-check-box">
+    <em style="color:#8d8477;">À espera de item...</em>
+  </div>
+  <script type="module" src="../js/modules/price-check/quick-check.js"></script>
+</body>
+</html>
