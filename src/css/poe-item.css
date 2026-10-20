@@ -1,0 +1,184 @@
+/* Aspeto de items do jogo (tooltip, slots do inventário, sockets) — usado
+   por js/poe-item.js e pela tab Personagens. Cores tiradas do jogo. */
+:root {
+  --poe-font: "Fontin SmallCaps", "Fontin", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  --poe-normal: #c8c8c8;
+  --poe-magic: #8888ff;
+  --poe-rare: #ffff77;
+  --poe-unique: #af6025;
+  --poe-gem: #1ba29b;
+  --poe-currency: #aa9e82;
+  --poe-prop: #7f7f7f;
+  --poe-mod: #8888ff;
+  --poe-crafted: #b4b4ff;
+  --poe-fractured: #a29162;
+  --poe-corrupted: #d20000;
+}
+
+.poe-tooltip {
+  --rarity: var(--poe-normal);
+  font-family: var(--poe-font);
+  width: 380px;
+  max-width: 100%;
+  background: rgba(0, 0, 0, 0.93);
+  border: 1px solid color-mix(in srgb, var(--rarity) 60%, black);
+  text-align: center;
+  font-size: 0.9rem;
+  line-height: 1.35;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.7);
+}
+.poe-tooltip.magic { --rarity: var(--poe-magic); }
+.poe-tooltip.rare { --rarity: var(--poe-rare); }
+.poe-tooltip.unique { --rarity: var(--poe-unique); }
+.poe-tooltip.gem { --rarity: var(--poe-gem); }
+.poe-tooltip.currency, .poe-tooltip.divination { --rarity: var(--poe-currency); }
+
+.poe-header {
+  color: var(--rarity);
+  font-size: 1.15rem;
+  padding: 6px 12px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--rarity) 28%, black) 0%,
+    color-mix(in srgb, var(--rarity) 12%, black) 100%);
+  border-bottom: 1px solid color-mix(in srgb, var(--rarity) 50%, black);
+}
+.poe-header.double { padding: 4px 12px; }
+
+.poe-body { padding: 8px 14px 10px; }
+.poe-sep {
+  height: 1px;
+  margin: 7px 10%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--rarity) 70%, black), transparent);
+}
+.poe-prop { color: var(--poe-prop); }
+.poe-prop .value { color: #fff; }
+.poe-prop .augmented, .poe-mod.explicit, .poe-mod.implicit { color: var(--poe-mod); }
+.poe-prop .fire { color: #960000; }
+.poe-prop .cold { color: #366492; }
+.poe-prop .lightning { color: gold; }
+.poe-prop .chaos { color: #d02090; }
+.poe-mod.enchant, .poe-mod.crafted { color: var(--poe-crafted); }
+.poe-mod.fractured { color: var(--poe-fractured); }
+.poe-mod.desecrated, .poe-mod.scourge { color: #ff6e25; }
+.poe-mod.veiled { color: #9a9a9a; font-style: italic; }
+.poe-flavour { color: var(--poe-unique); font-style: italic; }
+.poe-descr { color: var(--poe-prop); font-style: italic; font-size: 0.82rem; }
+.poe-corrupted { color: var(--poe-corrupted); }
+.poe-sockets-row { padding: 0 0 10px; display: flex; justify-content: center; }
+
+/* Sockets */
+.poe-sockets { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 0; }
+.poe-socket {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid #3a3a3a;
+  box-shadow: inset 0 0 3px rgba(0, 0, 0, 0.8);
+  display: inline-block;
+}
+.poe-socket.red { background: #c62a1f; }
+.poe-socket.green { background: #3b9b31; }
+.poe-socket.blue { background: #3a5fcf; }
+.poe-socket.white { background: #ddd; }
+.poe-socket.abyss { background: #222; border-color: #6b5aa8; }
+.poe-socket.delve { background: #6b4b2b; }
+.poe-link { width: 8px; height: 4px; background: #b98e3a; display: inline-block; }
+.poe-gap { width: 6px; display: inline-block; }
+
+/* Inventário (paper doll) */
+.poe-inventory {
+  --cell: 46px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(8, var(--cell));
+  grid-auto-rows: var(--cell);
+  gap: 4px;
+  padding: 14px;
+  background: radial-gradient(ellipse at center, #1b1712 0%, #0b0a08 80%);
+  border: 1px solid #3d3122;
+  border-radius: 4px;
+  width: max-content;
+}
+.poe-slot {
+  position: relative;
+  background: rgba(10, 10, 12, 0.85);
+  border: 1px solid #2c2620;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+.poe-slot.empty { cursor: default; }
+.poe-slot.empty::after {
+  content: attr(data-label);
+  color: #4a4237; font-family: var(--poe-font); font-size: 0.7rem; text-align: center;
+}
+.poe-slot img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; }
+.poe-slot.magic { background: rgba(40, 40, 110, 0.35); }
+.poe-slot.rare { background: rgba(110, 100, 30, 0.25); }
+.poe-slot.unique { background: rgba(120, 60, 20, 0.3); }
+.poe-slot:hover, .poe-slot.selected { border-color: #b98e3a; box-shadow: inset 0 0 8px rgba(185, 142, 58, 0.4); }
+.poe-slot .poe-sockets { position: absolute; inset: 0; align-content: center; opacity: 0; transition: opacity 0.1s; }
+.poe-slot:hover .poe-sockets { opacity: 0.9; }
+
+.poe-swap { display: flex; gap: 4px; }
+.poe-swap button {
+  font-family: var(--poe-font);
+  background: #15120e; border: 1px solid #3d3122; color: #8a7a5a; padding: 2px 10px; cursor: pointer;
+}
+.poe-swap button.active { color: #e8c77a; border-color: #b98e3a; }
+
+/* Gems (skills) */
+.poe-skill-group {
+  background: rgba(10, 10, 12, 0.85);
+  border: 1px solid #2c2620;
+  padding: 10px 12px;
+  font-family: var(--poe-font);
+}
+.poe-skill-group .title { color: #8a7a5a; font-size: 0.75rem; margin-bottom: 6px; }
+.poe-gem { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 2px 0; }
+.poe-gem img { width: 30px; height: 30px; }
+.poe-gem .name { color: var(--poe-gem); }
+.poe-gem.support { padding-left: 22px; }
+.poe-gem.support .name { color: #8fb7c9; }
+.poe-gem .meta { color: var(--poe-prop); font-size: 0.78rem; }
+.poe-gem:hover .name { text-decoration: underline; }
+
+/* Linhas de stat de gem coloridas por tipo de dano no tooltip do Build
+   (mantendo o azul .poe-mod para as sem tipo). Pedido do user 2026-10-31. */
+.poe-mod.dmg-chaos { color: #d02090; }
+.poe-mod.dmg-fire { color: #d35f4a; }
+.poe-mod.dmg-cold { color: #5b9bd5; }
+.poe-mod.dmg-lightning { color: #e6c84a; }
+.poe-mod.dmg-phys { color: #cfc6b8; }
+.calc-gemtip .poe-prop.tags { color: var(--poe-gem); }
+.calc-gemtip .poe-prop.dmg-line { color: #fff; }
+
+/* Tooltip flutuante (segue o rato) — tab Personagens → Skills. A moldura é a
+   do .poe-tooltip lá dentro. */
+.poe-float-tip { position: fixed; z-index: 50; pointer-events: none; max-width: 460px; }
+
+/* Contribuição por fonte no tooltip (item 4, 2026-11-07): quanto o item dá ao
+   DPS/defesas (hover verde/vermelho estilo PoB). */
+.contrib-head { color: var(--fg-2, #aaa); font-size: 0.72rem; letter-spacing: 0.03em; margin-bottom: 2px; text-transform: uppercase; }
+.contrib-none { color: var(--fg-4, #777); font-size: 0.75rem; font-style: italic; }
+.contrib-row { display: flex; justify-content: space-between; gap: 16px; font-size: 0.8rem; padding: 1px 0; }
+.contrib-row.pos { color: var(--ok); }
+.contrib-row.neg { color: var(--bad); }
+.contrib-row span:first-child { color: var(--fg-2, #aaa); }
+/* Altura limitada só quando o tooltip não cabe no ecrã (placeTip); o tooltip
+   não recebe rato, por isso corta com fade em vez de scroll. */
+.contrib-list { overflow: hidden; }
+.contrib-list.clipped { -webkit-mask-image: linear-gradient(180deg, #000 85%, transparent); mask-image: linear-gradient(180deg, #000 85%, transparent); }
+.contrib-pct { color: var(--fg-3); font-size: 0.9em; }
+.contrib-path { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line-1); font-size: 0.8rem; }
+.contrib-path.pos { color: var(--ok); }
+.contrib-path.neg { color: var(--bad); }
+
+/* Slot sem arte (builds do PoB não trazem `icon`): nome na cor da raridade. */
+.poe-slot-text {
+  font-family: var(--poe-font); font-size: 0.68rem; line-height: 1.15; text-align: center;
+  color: var(--poe-normal); padding: 3px; overflow: hidden; word-break: break-word; max-height: 100%;
+}
+.poe-slot-text span { display: block; color: #8a8a8a; font-size: 0.62rem; margin-top: 2px; }
+.poe-slot.magic .poe-slot-text { color: var(--poe-magic); }
+.poe-slot.rare .poe-slot-text { color: var(--poe-rare); }
+.poe-slot.unique .poe-slot-text { color: var(--poe-unique); }
+.contrib-note { color: var(--fg-3); font-size: 0.75rem; margin-top: 4px; }

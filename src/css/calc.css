@@ -1,0 +1,393 @@
+/* Calculator — painel de personagem (layout da janela "Character" do PoE:
+   nome em Fontin, atributos coloridos, listas de stats com valor à direita).
+   Aspeto PoB Redux desde 2026-10-24 (antes: moldura dourada do jogo). */
+.calc {
+  /* Estilo PoB Redux (2026-10-24): hairlines + cor só semântica. As cores das
+     stats vêm dos tokens do tema (theme.css); aqui só os aliases locais. */
+  --c-gold: var(--fg-0);
+  --c-gold-dim: var(--line-1);
+  --c-frame: var(--line-0);
+  --c-label: var(--fg-2);
+  --c-value: var(--fg-0);
+  --c-ward: var(--c-rare);
+  --c-armour: var(--c-physical);
+  --c-evasion: var(--c-dex);
+  --c-str: var(--c-life);
+  --c-int: var(--c-mana);
+  color: var(--c-value);
+}
+
+.calc-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.calc-toolbar select { height: 26px; padding: 0 8px; min-width: 240px; }
+
+.calc-layout { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+
+/* Janela de personagem (layout da janela "Character" do PoE2: nome em cima,
+   identidade à esquerda e atributos à direita, caixas grandes de recursos e
+   defesas, grelha de resistências, depois a lista detalhada). */
+.calc-panel {
+  width: 520px;
+  max-width: 100%;
+  background: var(--bg-1);
+  border: 1px solid var(--line-0);
+  border-radius: var(--r-2);
+  padding: 0 0 12px;
+}
+.calc-name {
+  text-align: center; padding: 10px 12px 8px; font-family: var(--font-display); font-size: var(--fs-xl); color: var(--fg-0); letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--line-0);
+}
+
+.calc-header { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 12px 4px; }
+.calc-ident, .calc-attrs { border: 1px solid var(--c-frame); border-radius: var(--r-1); background: var(--bg-2); }
+.calc-ident { display: flex; flex-direction: column; justify-content: center; }
+.calc-ident div { color: var(--c-label); font-size: var(--fs-sm); padding: 3px 10px; }
+.calc-ident div + div { border-top: 1px solid var(--c-frame); }
+.calc-attr { display: flex; justify-content: space-between; padding: 3px 10px; font-size: var(--fs-sm); cursor: default; }
+.calc-attr + .calc-attr { border-top: 1px solid var(--c-frame); }
+.calc-attr .k { color: var(--c-label); }
+.calc-attr .v { color: var(--c-value); font-variant-numeric: tabular-nums; }
+.calc-attr.str .k { color: var(--c-str); }
+.calc-attr.dex .k { color: var(--c-dex); }
+.calc-attr.int .k { color: var(--c-int); }
+
+/* Caixas grandes (Vida / ES / Mana / Spirit, e Armour / Evasion / Block). */
+.calc-boxes { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 6px; padding: 8px 12px 0; }
+.calc-boxes.small { padding-left: 50px; padding-right: 50px; }
+.calc-box {
+  text-align: center; padding: 8px 4px 6px; cursor: default;
+  border: 1px solid var(--c-frame); border-radius: var(--r-1);
+  background: var(--bg-2);
+}
+.calc-box:hover, .calc-res:hover, .calc-attr:hover { background: var(--bg-hover); }
+.calc-box .k { font-size: var(--fs-sm); color: var(--c-label); }
+.calc-box .v { font-size: var(--fs-lg); color: var(--c-value); font-variant-numeric: tabular-nums; }
+.calc-box.life .k { color: var(--c-life); }
+.calc-box.es .k { color: var(--c-es); }
+.calc-box.mana .k { color: var(--c-mana); }
+.calc-box.spirit .k { color: var(--c-spirit); }
+.calc-box.ward .k { color: var(--c-ward); }
+.calc-box.armour .k { color: var(--c-armour); }
+.calc-box.evasion .k { color: var(--c-evasion); }
+
+.calc-band {
+  display: flex; align-items: center; gap: 8px; margin: 12px 12px 6px; color: var(--c-label); font-size: var(--fs-sm);
+}
+.calc-band::before, .calc-band::after {
+  content: ""; flex: 1; height: 1px; background: var(--line-0);
+}
+.calc-resists { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 12px; }
+.calc-res {
+  display: flex; justify-content: space-between; align-items: baseline; padding: 5px 12px; cursor: default;
+  border: 1px solid var(--c-frame); border-radius: var(--r-1); background: var(--bg-2);
+}
+.calc-res .v { font-variant-numeric: tabular-nums; }
+.calc-res .v small { color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-res .v.neg, .calc-res .v.neg small { color: var(--bad); }
+.calc-res.fire .k { color: var(--c-fire); }
+.calc-res.cold .k { color: var(--c-cold); }
+.calc-res.lightning .k { color: var(--c-lightning); }
+.calc-res.chaos .k { color: var(--c-chaos); }
+
+/* Lista detalhada: cada secção (e cada skill) é um acordeão. */
+.calc-details { margin: 12px 12px 0; border-top: 1px solid var(--line-0); }
+.calc-section { margin-top: 2px; }
+.calc-section-title {
+  display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; user-select: none;
+  color: var(--c-value); font-family: var(--font-display); font-size: var(--fs-lg); padding: 5px 4px; border-bottom: 1px solid var(--c-frame);
+}
+.calc-section-title::-webkit-details-marker { display: none; }
+.calc-section-title::before { content: "▸"; color: var(--fg-3); font-size: var(--fs-xs); width: 10px; transition: transform 0.12s; }
+.calc-section[open] > .calc-section-title::before { transform: rotate(90deg); }
+.calc-section-title:hover { background: var(--bg-hover); }
+.calc-section[open] > .calc-section-title { margin-bottom: 3px; }
+.calc-section-title .dps { margin-left: auto; color: var(--c-gold); font-family: var(--font-ui); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+.calc-section-title .dps small { color: var(--fg-3); font-size: var(--fs-xs); }
+
+/* Coluna das skills. */
+.calc-skills { width: 100%; }
+.calc-supports { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 2px; }
+.calc-supports span { font-size: var(--fs-xs); color: var(--c-gem); border: 1px solid color-mix(in oklab, var(--c-gem) 35%, transparent); border-radius: var(--r-1); padding: 1px 6px; }
+.calc-supports span.off { color: var(--fg-4); border-color: var(--line-1); text-decoration: line-through; }
+.calc-supports span.minion { color: var(--c-es); border-color: color-mix(in oklab, var(--c-es) 35%, transparent); border-style: dashed; }
+.calc-row .k.note { color: var(--warn); font-size: var(--fs-xs); }
+.calc-row {
+  display: flex; justify-content: space-between; align-items: baseline; padding: 2px 8px; font-size: var(--fs-sm); cursor: default;
+}
+.calc-row:hover { background: var(--bg-hover); }
+.calc-row .k { color: var(--c-label); }
+.calc-row .v { color: var(--c-value); font-variant-numeric: tabular-nums; }
+
+.calc-side { flex: 1; min-width: 320px; display: flex; flex-direction: column; gap: 14px; }
+.calc { margin-inline: auto; }
+/* Skills em várias colunas quando há espaço lateral (usa a largura e reduz a
+   altura — pedido do user: tudo num ecrã). Uma skill aberta ocupa a largura
+   toda para o breakdown ser legível. */
+.calc-skills .calc-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0 18px; align-content: start; }
+.calc-skills .calc-details > .calc-skill[open] { grid-column: 1 / -1; }
+.calc-skills .calc-details > .calc-skill { border-top: 1px solid var(--line-0); }
+.calc-skill-name .via { margin-left: 6px; color: var(--fg-3); font-size: var(--fs-xs); font-weight: 400; }
+
+/* Tooltip de breakdown. */
+.calc-tip {
+  position: fixed; z-index: 50; pointer-events: none; min-width: 260px; max-width: 420px;
+  background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r-2);
+  box-shadow: var(--shadow-tooltip); font-variant-numeric: tabular-nums;
+}
+/* Tooltip de skill: a moldura é a do .poe-tooltip lá dentro (aspeto do jogo,
+   igual ao hover das gems na tab Personagens). */
+.calc-tip.gem { background: transparent; border: none; box-shadow: none; min-width: 0; max-width: 460px; }
+.calc-tip.gem .via { color: #6f6f6f; font-size: 0.75rem; }
+.calc-tip .h { color: var(--fg-0); font-family: var(--font-display); font-size: var(--fs-lg); text-align: center; padding: 6px 10px; border-bottom: 1px solid var(--line-1); }
+.calc-tip .b { padding: 6px 10px; font-size: var(--fs-sm); }
+.calc-tip .r { display: flex; justify-content: space-between; gap: 14px; color: var(--fg-1); }
+.calc-tip .r .t { color: var(--fg-3); font-size: var(--fs-xs); width: 42px; }
+.calc-tip .r .s { flex: 1; }
+.calc-tip .r .n { color: var(--fg-0); }
+.calc-tip .r .n.neg { color: var(--bad); }
+.calc-tip .f { border-top: 1px solid var(--line-1); margin-top: 4px; padding-top: 4px; color: var(--fg-2); text-align: center; font-size: var(--fs-xs); }
+
+.calc-ignored { font-size: var(--fs-sm); color: var(--fg-2); }
+.calc-ignored summary { cursor: pointer; color: var(--fg-1); font-family: var(--font-display); font-size: var(--fs-lg); }
+.calc-ignored table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.calc-ignored td { padding: 3px 6px; border-bottom: 1px solid var(--line-0); vertical-align: top; }
+.calc-ignored td.why { color: var(--warn); white-space: nowrap; }
+.calc-note { font-size: var(--fs-sm); color: var(--fg-2); }
+
+/* Ataque: linha de DPS por mão por baixo das defesas + cores por tipo de dano. */
+.calc-weapon {
+  display: flex; justify-content: space-between; align-items: baseline; margin: 6px 12px 0; padding: 6px 12px; cursor: default;
+  border: 1px solid var(--c-frame); border-radius: var(--r-1);
+  background: var(--bg-2);
+}
+.calc-weapon:hover { background: var(--bg-hover); }
+.calc-weapon .k { color: var(--c-label); }
+.calc-weapon .v { color: var(--c-gold); font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.calc-weapon .v small { color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-row.sub .k { color: var(--fg-3); }
+.calc-row.phys .v { color: var(--c-armour); }
+.calc-row.fire .v { color: var(--c-fire); }
+.calc-row.cold .v { color: var(--c-cold); }
+.calc-row.lightning .v { color: var(--c-lightning); }
+.calc-row.chaos .v { color: var(--c-chaos); }
+.calc-row.dps .v { color: var(--c-gold); }
+
+/* Partes da skill (statSets / parts) em tabs, como "Walking Calamity | Meteors"
+   no painel de skill do jogo. */
+.calc-tabs { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; padding: 6px 8px 2px; }
+.calc-tabs button {
+  font-size: var(--fs-xs); letter-spacing: 0.06em; text-transform: uppercase;
+  height: 22px; padding: 0 10px; color: var(--fg-2);
+  background: var(--bg-2); border: 1px solid var(--line-1); border-radius: var(--r-1);
+}
+.calc-tabs button.active { color: var(--fg-0); background: var(--bg-active); border-color: var(--line-2); }
+.calc-tabs button:hover { color: var(--fg-0); background: var(--bg-hover); }
+/* Partes da skill escolhida (Small | Large Meteor): mais pequenas. */
+.calc-tabs.sub { padding-top: 2px; }
+.calc-tabs.sub button { height: 20px; padding: 0 8px; }
+/* Títulos das secções dentro da skill (Dano, Uso, Crítico...). */
+.calc-sub-head {
+  margin: 10px 8px 2px; padding-bottom: 2px; font-size: var(--fs-xs); font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2);
+  border-bottom: 1px solid var(--line-0);
+}
+
+/* Linha de skill (estilo painel de skills do PoB Redux): ícone + nome +
+   stat line + número de topo com barra relativa. Abre em acordeão. */
+.calc-skill-row {
+  display: grid; grid-template-columns: 34px 1fr auto 12px; gap: 10px; align-items: center;
+  padding: 7px 8px; cursor: pointer; list-style: none; user-select: none;
+}
+.calc-skill-row::-webkit-details-marker { display: none; }
+.calc-skill > .calc-skill-row:hover { background: var(--bg-hover); }
+.calc-skill + .calc-skill { border-top: 1px solid var(--line-0); }
+.calc-skill-icon {
+  position: relative; overflow: hidden; flex-shrink: 0;
+  width: 34px; height: 34px; border-radius: var(--r-1);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-display); font-size: var(--fs-sm); color: var(--fg-1);
+  background: var(--bg-3); border: 1px solid var(--line-1);
+}
+/* Arte real (poe2db) por cima do monograma; se faltar/404 fica o monograma. */
+.calc-skill-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.calc-skill-icon.el-fire { background: color-mix(in oklab, var(--c-fire) 16%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-fire) 40%, var(--line-1)); color: var(--c-fire); }
+.calc-skill-icon.el-cold { background: color-mix(in oklab, var(--c-cold) 16%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-cold) 40%, var(--line-1)); color: var(--c-cold); }
+.calc-skill-icon.el-lightning { background: color-mix(in oklab, var(--c-lightning) 14%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-lightning) 38%, var(--line-1)); color: var(--c-lightning); }
+.calc-skill-icon.el-chaos { background: color-mix(in oklab, var(--c-chaos) 16%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-chaos) 40%, var(--line-1)); color: var(--c-chaos); }
+.calc-skill-icon.el-phys { background: color-mix(in oklab, var(--c-physical) 14%, var(--bg-2)); border-color: color-mix(in oklab, var(--c-physical) 36%, var(--line-1)); color: var(--c-physical); }
+.calc-skill-main { min-width: 0; }
+.calc-skill-name { color: var(--fg-0); font-size: var(--fs-md); font-weight: 500; line-height: 1.25; }
+.calc-skill-main .sl { font-size: var(--fs-xs); color: var(--fg-2); line-height: 1.35; }
+.calc-skill-main .sl.dim { color: var(--fg-3); }
+.calc-skill-main .sl b { color: var(--fg-1); font-weight: 600; }
+.calc-skill-main .crit { color: var(--c-dex); }
+.calc-skill-dps { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 70px; }
+.calc-dps-pill { display: flex; align-items: baseline; gap: 5px; font-variant-numeric: tabular-nums; }
+.calc-dps-pill .n { color: var(--fg-0); font-size: var(--fs-lg); font-weight: 600; }
+.calc-dps-pill .avg { font-size: var(--fs-2xs); letter-spacing: 0.06em; color: var(--accent-fg); background: var(--c-currency); padding: 0 3px; border-radius: 2px; align-self: center; }
+.calc-dps-bar { width: 88px; height: 3px; background: var(--line-0); border-radius: 2px; overflow: hidden; }
+.calc-dps-bar i { display: block; height: 100%; background: var(--c-currency); border-radius: 2px; }
+.calc-skill-role { justify-self: end; font-size: var(--fs-2xs); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-3); border: 1px solid var(--line-1); border-radius: var(--r-1); padding: 2px 7px; }
+.calc-skill-chev { justify-self: end; color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-skill-chev::before { content: "\25B8"; display: inline-block; transition: transform 0.12s; }
+.calc-skill[open] > .calc-skill-row .calc-skill-chev::before { transform: rotate(90deg); }
+
+/* Configuração (tab Configuration do PoB). */
+.calc-config { margin-bottom: 14px; }
+.calc-config > summary { cursor: pointer; list-style: none; position: relative; }
+.calc-config > summary::-webkit-details-marker { display: none; }
+.calc-config > summary small { color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-config > summary.calc-name::after {
+  content: "\25B8"; position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  color: var(--fg-3); font-size: var(--fs-sm); transition: transform 0.12s;
+}
+.calc-config[open] > summary.calc-name::after { transform: translateY(-50%) rotate(90deg); }
+/* Colapsada = só a barra do título (sem o vazio do card). */
+.calc-config:not([open]) { padding-bottom: 0; }
+.calc-config:not([open]) > .calc-name { border-bottom: none; }
+.calc-cfg-tools { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; font-size: var(--fs-sm); color: var(--c-label); }
+.calc-cfg-tools button { height: 22px; padding: 0 10px !important; font-size: var(--fs-xs); }
+.calc-cfg-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 2px 12px; font-size: var(--fs-sm); }
+.calc-cfg-row:hover { background: var(--bg-hover); }
+.calc-cfg-row .k { color: var(--c-label); }
+.calc-cfg-row .k.set { color: var(--c-gold); }
+.calc-cfg-auto { margin-left: 6px; padding: 0 5px; border: 1px solid color-mix(in oklab, var(--ok) 40%, transparent); border-radius: var(--r-1); color: var(--ok); font-size: var(--fs-2xs); cursor: help; }
+.calc-cfg-row select, .calc-cfg-row input[type="number"] {
+  height: 22px; padding: 0 4px; font-size: var(--fs-xs); max-width: 200px;
+}
+.calc-cfg-row input[type="number"] { width: 80px; }
+
+/* Troca de armas I/II na toolbar: controlo segmentado do tema (o .poe-swap
+   dourado fica pro inventário, que tem o aspeto do jogo). */
+.calc-toolbar .poe-swap { gap: 0; border: 1px solid var(--line-1); border-radius: var(--r-1); overflow: hidden; }
+.calc-toolbar .poe-swap button {
+  height: 26px; min-width: 30px; padding: 0 10px; border: none; border-radius: 0;
+  background: var(--bg-1); color: var(--fg-2); font-family: var(--font-ui); font-size: var(--fs-sm);
+}
+.calc-toolbar .poe-swap button + button { border-left: 1px solid var(--line-1); }
+.calc-toolbar .poe-swap button:hover { background: var(--bg-hover); color: var(--fg-0); }
+.calc-toolbar .poe-swap button.active { background: var(--bg-active); color: var(--fg-0); }
+
+/* ---- Overview (dashboard KPI da build, estilo PoB Redux) ---- */
+.ov { max-width: 920px; }
+.ov-toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+.ov-toolbar .ov-pick { height: 28px; padding: 0 8px; min-width: 260px; }
+.ov-status { color: var(--fg-2); font-size: var(--fs-sm); }
+.ov-sec { margin: 18px 0 8px; color: var(--fg-2); font-family: var(--font-display); font-size: var(--fs-lg); }
+.ov-body > .ov-sec:first-child { margin-top: 0; }
+
+.ov-offense { display: flex; gap: 14px; align-items: stretch; flex-wrap: wrap; }
+.ov-main { flex: 1; min-width: 300px; display: flex; gap: 14px; align-items: center; padding: 16px; border: 1px solid var(--line-1); border-radius: var(--r-2); background: var(--bg-1); }
+.ov-main .calc-skill-icon { width: 46px; height: 46px; font-size: var(--fs-lg); }
+.ov-main-name { color: var(--fg-0); font-size: var(--fs-lg); font-weight: 500; }
+.ov-main-dps { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.ov-main-dps .n { color: var(--c-currency); font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.ov-main-dps small { color: var(--fg-3); font-size: var(--fs-sm); }
+.ov-main-dps .avg { font-size: var(--fs-xs); color: var(--accent-fg); background: var(--c-currency); padding: 1px 4px; border-radius: 2px; align-self: center; }
+.ov-rest { flex: 1; min-width: 240px; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.ov-rest-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--r-1); }
+.ov-rest-row:hover { background: var(--bg-hover); }
+.ov-rest-row .calc-skill-icon { width: 24px; height: 24px; font-size: var(--fs-2xs); }
+.ov-rest-row .nm { flex: 1; color: var(--fg-1); font-size: var(--fs-sm); }
+.ov-rest-row .dp { color: var(--fg-0); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.ov-tile { padding: 12px; border: 1px solid var(--line-0); border-radius: var(--r-2); background: var(--bg-1); }
+.ov-tile .k { font-size: var(--fs-xs); color: var(--fg-2); }
+.ov-tile .v { font-size: var(--fs-xl); color: var(--fg-0); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.ov-tile .s { font-size: var(--fs-2xs); color: var(--fg-3); margin-top: 2px; }
+.ov-tile.life .k { color: var(--c-life); }
+.ov-tile.es .k { color: var(--c-es); }
+.ov-tile.mana .k { color: var(--c-mana); }
+.ov-tile.spirit .k { color: var(--c-spirit); }
+.ov-tile.ward .k { color: var(--c-rare); }
+.ov-tile.armour .k { color: var(--c-physical); }
+.ov-tile.evasion .k { color: var(--c-dex); }
+
+.ov-resists { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.ov-res { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 12px; border: 1px solid var(--line-0); border-radius: var(--r-1); background: var(--bg-1); font-variant-numeric: tabular-nums; }
+.ov-res .k { color: var(--fg-2); }
+.ov-res .v.neg { color: var(--bad); }
+.ov-res.fire .k { color: var(--c-fire); }
+.ov-res.cold .k { color: var(--c-cold); }
+.ov-res.lightning .k { color: var(--c-lightning); }
+.ov-res.chaos .k { color: var(--c-chaos); }
+.ov-res small { color: var(--fg-3); }
+
+/* Tooltip de skill/support no hover (gem hover do PoB). */
+.calc-tip .h .via { color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-tip .tip-sub { color: var(--fg-3); font-size: var(--fs-xs); margin-bottom: 4px; }
+.calc-tip .tip-desc { color: var(--fg-2); font-size: var(--fs-sm); margin: 4px 0; padding-top: 5px; border-top: 1px solid var(--line-1); line-height: 1.4; }
+.calc-tip .tip-desc.dmg { color: var(--fg-1); border-top: none; padding-top: 0; }
+.calc-tip .tip-desc.dmg .phys { color: var(--c-physical); }
+.calc-tip .tip-desc.dmg .fire { color: var(--c-fire); }
+.calc-tip .tip-desc.dmg .cold { color: var(--c-cold); }
+.calc-tip .tip-desc.dmg .lightning { color: var(--c-lightning); }
+.calc-tip .tip-desc.dmg .chaos { color: var(--c-chaos); }
+.calc-skill-row { cursor: pointer; }
+
+/* Tooltip estilo gem do jogo. */
+.calc-tip .gemtip { font-variant-numeric: tabular-nums; }
+.gemtip-head { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--line-1); background: var(--bg-3); border-radius: var(--r-2) var(--r-2) 0 0; }
+.gemtip-head .calc-skill-icon { width: 42px; height: 42px; font-size: var(--fs-md); }
+.gemtip-name { color: var(--fg-0); font-family: var(--font-display); font-size: var(--fs-lg); line-height: 1.15; }
+.gemtip-name .via { color: var(--fg-3); font-size: var(--fs-xs); font-family: var(--font-ui); }
+.gemtip-tags { color: var(--fg-3); font-size: var(--fs-2xs); letter-spacing: 0.04em; margin-top: 4px; line-height: 1.3; }
+.gemtip-head.el-fire { background: color-mix(in oklab, var(--c-fire) 13%, var(--bg-2)); }
+.gemtip-head.el-fire .gemtip-name { color: var(--c-fire); }
+.gemtip-head.el-cold { background: color-mix(in oklab, var(--c-cold) 13%, var(--bg-2)); }
+.gemtip-head.el-cold .gemtip-name { color: var(--c-cold); }
+.gemtip-head.el-lightning { background: color-mix(in oklab, var(--c-lightning) 11%, var(--bg-2)); }
+.gemtip-head.el-lightning .gemtip-name { color: var(--c-lightning); }
+.gemtip-head.el-chaos { background: color-mix(in oklab, var(--c-chaos) 13%, var(--bg-2)); }
+.gemtip-head.el-chaos .gemtip-name { color: var(--c-chaos); }
+.gemtip-head.el-phys { background: color-mix(in oklab, var(--c-physical) 11%, var(--bg-2)); }
+.gemtip-head.el-phys .gemtip-name { color: var(--c-physical); }
+.gemtip-body { padding: 8px 10px; }
+.gemtip-meta { color: var(--fg-2); font-size: var(--fs-xs); }
+.gemtip-desc { color: var(--fg-2); font-style: italic; font-size: var(--fs-sm); margin: 6px 0; line-height: 1.4; }
+.gemtip-dmg { display: flex; flex-direction: column; gap: 1px; margin: 6px 0; font-size: var(--fs-sm); color: var(--fg-1); }
+.gemtip-dmg .phys { color: var(--c-physical); }
+.gemtip-dmg .fire { color: var(--c-fire); }
+.gemtip-dmg .cold { color: var(--c-cold); }
+.gemtip-dmg .lightning { color: var(--c-lightning); }
+.gemtip-dmg .chaos { color: var(--c-chaos); }
+.gemtip-stats { margin-top: 6px; border-top: 1px solid var(--line-1); padding-top: 5px; }
+.gemtip-stats .r { display: flex; justify-content: space-between; gap: 16px; font-size: var(--fs-sm); padding: 1px 0; }
+.gemtip-stats .r .s { color: var(--fg-3); }
+.gemtip-stats .r .n { color: var(--fg-0); }
+.gemtip-sup { margin-top: 6px; border-top: 1px solid var(--line-1); padding-top: 5px; color: var(--fg-2); font-size: var(--fs-xs); line-height: 1.4; }
+
+/* Linhas de stat da gem (texto azul do tooltip do jogo). */
+.gemtip-lines { margin: 6px 0; padding-top: 5px; border-top: 1px solid var(--line-1); color: var(--c-magic); font-size: var(--fs-sm); line-height: 1.45; }
+.gemtip-lines > div { padding: 1px 0; }
+
+/* Card de avisos no topo do Build (atributos/mana) — pedido do user 2026-10-31. */
+.calc-warnings { margin-bottom: 14px; padding: 10px 14px; border: 1px solid var(--line-1); border-radius: var(--r-2); background: var(--bg-1); }
+.calc-warnings.ok { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--line-1)); }
+.calc-warnings-h { color: var(--warn); font-family: var(--font-display); font-size: var(--fs-lg); margin-bottom: 6px; }
+.calc-warning { color: var(--fg-1); font-size: var(--fs-sm); padding: 2px 0; }
+
+/* 2º bloco (números do cálculo) por baixo do tooltip real da gem. */
+.calc-tip.gem .calc-extras { margin-top: 6px; }
+
+.calc-charname { color: var(--fg-0); font-family: var(--font-display); font-size: var(--fs-lg); }
+
+/* Pin / floating window (Inc 1, 2026-11-07): botão na row da skill + janela
+   flutuante arrastável com o headline da skill + stats da build. */
+.calc-pin-btn { background: none; border: none; cursor: pointer; opacity: 0.3; font-size: var(--fs-sm); padding: 0 4px; line-height: 1; }
+.calc-pin-btn:hover { opacity: 0.85; }
+.calc-pin-btn.on { opacity: 1; filter: drop-shadow(0 0 3px var(--fg-0)); }
+.calc-pin-hud { position: fixed; z-index: 200; top: 70px; right: 16px; width: 244px; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); font-size: var(--fs-sm); user-select: none; }
+.calc-pin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line-1); cursor: move; background: var(--bg-2); border-radius: var(--r-2) var(--r-2) 0 0; }
+.calc-pin-title { display: flex; align-items: center; gap: 6px; color: var(--fg-0); font-family: var(--font-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calc-pin-title .calc-skill-icon { flex: 0 0 auto; }
+.calc-pin-close { background: none; border: none; color: var(--fg-3); cursor: pointer; font-size: var(--fs-lg); line-height: 1; padding: 0 2px; }
+.calc-pin-close:hover { color: var(--fg-0); }
+.calc-pin-body { padding: 8px 10px; }
+.calc-pin-dps { text-align: center; margin-bottom: 8px; }
+.calc-pin-dps .n { display: block; color: var(--c-gold, var(--fg-0)); font-family: var(--font-display); font-size: 1.6rem; line-height: 1.1; }
+.calc-pin-dps .u { color: var(--fg-3); font-size: var(--fs-xs); }
+.calc-pin-stats .r { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+.calc-pin-stats .s { color: var(--fg-3); }
+.calc-pin-stats .n { color: var(--fg-1); }
+.calc-pin-ref { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line-1); color: var(--fg-4); font-size: var(--fs-2xs, var(--fs-xs)); font-style: italic; line-height: 1.3; }
