@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "src/css/poe-item.css"
+        ],
+        "createdAt": "2026-10-30T21:03:32.554Z",
+        "reason": "intentional PoE item-slot gold glow (.poe-slot hover/selected); inventory keeps the game skin per SPEC item-art decision"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "src/index.html"
+        ],
+        "createdAt": "2026-10-30T21:04:01.037Z",
+        "reason": "false attribution: glow lives in linked poe-item.css (.poe-slot, intentional PoE item skin); index.html has no shadow"
+      }
+    ]
+  }
+}
