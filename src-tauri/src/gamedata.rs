@@ -699,6 +699,297 @@ pub fn source_contribution(
     Ok(deltas)
 }
 
+/// Resultado do "price check vs item equipado": o diff de stats (sobretudo da
+/// skill de referência) de TROCAR o item do slot pelo item do clipboard.
+#[derive(Serialize)]
+pub struct ItemDelta {
+    pub item_class: String,
+    pub rarity: String,
+    pub name: String,
+    pub base_type: Option<String>,
+    /// Personagem/skill usadas (da build ativa quando não vêm por argumento).
+    pub character: String,
+    /// inventoryId do slot comparado + id do item que lá estava (None = vazio).
+    /// = a opção por omissão (maior ganho de DPS); ver `slots` para as outras.
+    pub compared_slot: Option<String>,
+    pub replaced_item: Option<String>,
+    /// Quantas linhas de mod do item o calc conseguiu mapear (match vs
+    /// `stat_lines`); linhas não mapeadas não contam para o delta.
+    pub lines_matched: usize,
+    pub lines_total: usize,
+    pub deltas: Vec<crate::calc::StatDelta>,
+    /// Uma entrada por slot comparável (anéis/dual-wield têm 2 → a overlay
+    /// deixa escolher esquerda/direita). Ordenadas por maior ganho de DPS.
+    pub slots: Vec<SlotOption>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct SlotOption {
+    /// inventoryId (ex. "Ring", "Ring2", "Weapon", "Weapon2"); None = vazio.
+    pub slot: Option<String>,
+    pub slot_label: String,
+    pub replaced_item: Option<String>,
+    /// Item substituído é "espelho" (copia o oposto, ex. Kalandra's Touch) —
+    /// não modelado, delta deste slot não fiável.
+    pub mirror: bool,
+    pub deltas: Vec<crate::calc::StatDelta>,
+}
+
+/// base_type → inventoryId(s) candidatos (o PoB/GGG usam estes nomes de slot).
+/// Rings e armas têm 2 slots → compara-se vs cada e fica o melhor.
+pub(crate) fn candidate_slots(item_type: &str) -> Vec<&'static str> {
+    let t = item_type.to_lowercase();
+    match t.as_str() {
+        "ring" => vec!["Ring", "Ring2"],
+        "amulet" => vec!["Amulet"],
+        "belt" => vec!["Belt"],
+        "helmet" | "helm" => vec!["Helm"],
+        "body armour" | "body armor" => vec!["BodyArmour"],
+        "gloves" => vec!["Gloves"],
+        "boots" => vec!["Boots"],
+        "quiver" | "shield" | "buckler" | "focus" => vec!["Offhand", "Weapon2"],
+        _ => vec!["Weapon", "Weapon2"], // armas (wand/bow/staff/mace/…)
+    }
+}
+
+/// (item_id, inventoryId, base_type) dos items equipados cujo slot está em `slots`.
+pub(crate) fn equipped_in_slots(conn: &Connection, game: &str, name: &str, slots: &[&str]) -> Vec<(String, String, String)> {
+    let Ok(data): Result<String, _> =
+        conn.query_row("SELECT data FROM characters WHERE game = ?1 AND name = ?2", (game, name), |r| r.get(0))
+    else {
+        return vec![];
+    };
+    let Ok(data): Result<JsonValue, _> = serde_json::from_str(&data) else {
+        return vec![];
+    };
+    data["equipment"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|it| {
+            let inv = it["inventoryId"].as_str()?;
+            let id = it["id"].as_str()?;
+            let base = it["baseType"].as_str().or_else(|| it["typeLine"].as_str()).unwrap_or_default();
+            slots.contains(&inv).then(|| (id.to_string(), inv.to_string(), base.to_string()))
+        })
+        .collect()
+}
+
+/// Linhas de mod ATIVAS de um item equipado (character_mod_lines), na forma
+/// (kind, text, template, values-json) — pronto para `Extra.rows`.
+fn item_lines(conn: &Connection, game: &str, name: &str, item_id: &str) -> Vec<(String, String, String, String)> {
+    conn.prepare_cached(
+        r#"SELECT kind, text, template, "values" FROM character_mod_lines
+           WHERE game = ?1 AND character = ?2 AND owner_type = 'item' AND owner_id = ?3 AND active = 1
+           ORDER BY line_index"#,
+    )
+    .and_then(|mut st| {
+        st.query_map((game, name, item_id), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map(|rs| rs.flatten().collect())
+    })
+    .unwrap_or_default()
+}
+
+/// É uma arma (vs escudo/buckler/foci/quiver, que são off-hands não-arma)?
+/// Usado para: numa arma nova, só oferecer os slots que TÊM arma (dual wield),
+/// não o slot de escudo/foci.
+fn is_weapon_type(item_type: &str) -> bool {
+    !matches!(item_type.to_lowercase().as_str(), "shield" | "buckler" | "focus" | "foci" | "quiver")
+}
+
+/// Nome legível do slot pro toggle da overlay.
+fn slot_label(inv: &str) -> &'static str {
+    match inv {
+        "Weapon" => "Arma esquerda",
+        "Weapon2" => "Arma direita",
+        "Offhand" => "Off-hand",
+        "Ring" => "Anel 1",
+        "Ring2" => "Anel 2",
+        _ => "Slot",
+    }
+}
+
+/// Ponto 2: com uma build aberta + skill fixada, comparar um item do clipboard
+/// (price check) com o que está equipado. `name`/skill vêm da **build ativa**
+/// (registada pela tab Build) quando não são passados. O slot é inferido do
+/// base do item (`replace_item_id` força um); em slots duplos (anéis/armas)
+/// compara vs cada e devolve o MELHOR. Resultado = `item novo − atual` na skill
+/// de referência + stats globais (verde/vermelho como a contribuição do PoB).
+#[tauri::command(async)]
+pub fn price_check_item_delta(
+    app: AppHandle,
+    name: Option<String>,
+    item_text: String,
+    replace_item_id: Option<String>,
+    skill_group: Option<i64>,
+    skill_name: Option<String>,
+    skill_part: Option<String>,
+    weapon_set: Option<i64>,
+) -> Result<ItemDelta, String> {
+    let parsed = crate::price_check::parser::parse_item_text(&item_text)?;
+    item_delta_from_parsed(&app, &parsed, name, replace_item_id, skill_group, skill_name, skill_part, weapon_set)
+}
+
+/// Núcleo do ponto 2 a partir de um `ParsedItem` já parseado — usado pelo
+/// comando (parseia o texto) e pelo fluxo do price check (`show_parsed_item`,
+/// que já tem o item parseado e emite o delta se houver build aberta).
+pub fn item_delta_from_parsed(
+    app: &AppHandle,
+    parsed: &crate::price_check::parser::ParsedItem,
+    name: Option<String>,
+    replace_item_id: Option<String>,
+    skill_group: Option<i64>,
+    skill_name: Option<String>,
+    skill_part: Option<String>,
+    weapon_set: Option<i64>,
+) -> Result<ItemDelta, String> {
+    use crate::account::character_link::{link_item, GameIndex};
+    let game = app.state::<crate::price_check::PriceCheckState>().game.lock().unwrap().clone();
+    // Build ativa como fallback de personagem/skill/weapon set.
+    let active = app.state::<crate::price_check::PriceCheckState>().active_build.lock().unwrap().clone();
+    let name = name
+        .or_else(|| active.as_ref().map(|a| a.character.clone()))
+        .ok_or("sem build aberta (abre uma personagem na tab Build)")?;
+    let ws = weapon_set.or_else(|| active.as_ref().map(|a| a.weapon_set)).unwrap_or(1);
+    let (sg, sn, sp) = match (skill_group, &active) {
+        (Some(g), _) => (Some(g), skill_name.clone(), skill_part.clone()),
+        (None, Some(a)) => (a.skill_group, a.skill_name.clone(), a.skill_part.clone()),
+        (None, None) => (None, None, None),
+    };
+    // JSON na shape da API GGG (o que o `link_item` espera): os mods do
+    // tooltip entram como `explicitMods` (o parser não separa implicit/explicit;
+    // para o delta o bucket não importa, só o texto → template → stat line).
+    let item = serde_json::json!({
+        "rarity": parsed.rarity.clone(),
+        "name": parsed.name.clone(),
+        "baseType": parsed.base_type.clone(),
+        "typeLine": parsed.base_type.clone().unwrap_or_else(|| parsed.name.clone()),
+        "ilvl": parsed.item_level.unwrap_or(0),
+        "explicitMods": parsed.mods.iter().map(|m| serde_json::json!({ "description": m.text })).collect::<Vec<_>>(),
+    });
+    let lines_total = parsed.mods.len();
+    let base_type = parsed.base_type.clone();
+    let (out, _, _) = with_fallback(app, |game_db| crate::db::with_read(app, |conn| {
+        let base = base_calc(app, conn, game_db, &game, &name, ws)?;
+        let tv = tree_version_of(conn, &game, &name);
+        let ix = GameIndex::load(game_db, &game, tv)?;
+        let lines = link_item(&ix, &item);
+        let lines_matched = lines.iter().filter(|l| l.stat_status.as_deref() != Some("unsupported")).count();
+        let mut added = crate::calc::Extra::default();
+        for l in &lines {
+            let vals = serde_json::to_string(&l.values).unwrap_or_else(|_| "[]".into());
+            added.rows.push(("item".into(), "pricecheck".into(), l.kind.clone(), l.text.clone(), l.template.clone(), vals));
+        }
+        // Item NOVO é um anel-espelho (Kalandra's Touch: copia o anel OPOSTO)?
+        // Não tem stats próprios → modelamos injetando as linhas do anel do
+        // outro slot (ver loop). Deteta pelo texto/nome.
+        let new_is_mirror = parsed.name.contains("Kalandra")
+            || parsed.mods.iter().any(|m| m.text.contains("Reflect") && m.text.contains("opposite"));
+        // item_type do item NOVO (pra inferir slots e saber se é arma).
+        let item_type_new: Option<String> = base_type.as_ref().and_then(|b| {
+            game_db.query_row("SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2", (&game, b), |r| r.get::<_, Option<String>>(0)).ok().flatten()
+        });
+        let all_slots = ["Ring","Ring2","Amulet","Belt","Helm","BodyArmour","Gloves","Boots","Offhand","Weapon","Weapon2"];
+        // Que item(s) comparar: (id, inventoryId). Explícito > inferido do base.
+        let targets: Vec<(Option<String>, Option<String>)> = if let Some(id) = &replace_item_id {
+            let slot = equipped_in_slots(conn, &game, &name, &all_slots)
+                .into_iter().find(|(i, _, _)| i == id).map(|(_, s, _)| s);
+            vec![(Some(id.clone()), slot)]
+        } else {
+            let slots = candidate_slots(item_type_new.as_deref().unwrap_or(""));
+            let new_is_weapon = slots.contains(&"Weapon");
+            let eq = equipped_in_slots(conn, &game, &name, &slots);
+            // Arma nova: só oferece os slots que TÊM arma (dual wield) — não o
+            // slot de escudo/buckler/foci/quiver (não se compara arma com esses).
+            let eq: Vec<_> = eq.into_iter()
+                .filter(|(_, _, base)| {
+                    if !new_is_weapon { return true; }
+                    let it: Option<String> = game_db.query_row("SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2", (&game, base), |r| r.get::<_, Option<String>>(0)).ok().flatten();
+                    it.as_deref().map_or(true, is_weapon_type)
+                })
+                .collect();
+            if eq.is_empty() {
+                vec![(None, None)] // slot (válido) vazio → só somar
+            } else {
+                eq.into_iter().map(|(id, slot, _)| (Some(id), Some(slot))).collect()
+            }
+        };
+        // Anéis equipados (pra o espelho saber o "oposto").
+        let rings = equipped_in_slots(conn, &game, &name, &["Ring", "Ring2"]);
+        // Avalia CADA alvo (anéis/dual-wield têm 2 → a overlay deixa escolher
+        // esquerda/direita); o default = o de maior ganho de DPS.
+        let mut options: Vec<SlotOption> = vec![];
+        for (rid, slot) in targets {
+            // Linhas a injetar. Normalmente = o item novo. Mas se o item novo é
+            // um espelho (Kalandra's), injeta o anel do slot OPOSTO (é o que ele
+            // copia) — assim o delta é real, não "anel vazio".
+            let mut added_target = added.clone();
+            let mut mirror = false;
+            let mut label_extra = String::new();
+            if new_is_mirror {
+                let opposite = match slot.as_deref() {
+                    Some("Ring") => rings.iter().find(|(_, s, _)| s == "Ring2"),
+                    Some("Ring2") => rings.iter().find(|(_, s, _)| s == "Ring"),
+                    _ => None,
+                };
+                match opposite {
+                    Some((opp_id, opp_slot, _)) => {
+                        added_target = crate::calc::Extra::default();
+                        for (kind, text, template, values) in item_lines(conn, &game, &name, opp_id) {
+                            added_target.rows.push(("item".into(), "pricecheck".into(), kind, text, template, values));
+                        }
+                        label_extra = format!(" (copia {})", slot_label(opp_slot));
+                    }
+                    // Sem anel no slot oposto → espelho não tem o que copiar.
+                    None => mirror = true,
+                }
+            }
+            // Slot que o item novo vai ocupar → bónus de anéis/amuleto escalam
+            // igual ao item removido (ver calc::Extra::item_slot).
+            added_target.item_slot = slot.clone();
+            let exclude: Vec<(String, String)> = rid.iter().map(|id| ("item".to_string(), id.clone())).collect();
+            let with = crate::calc::calculate_ex_added(conn, game_db, &game, &name, ws, &exclude, &added_target)?;
+            let deltas = crate::calc::contribution_deltas(&with, &base, sg, sn.as_deref(), sp.as_deref());
+            // Item SUBSTITUÍDO é espelho e o novo NÃO é — base fica imprecisa
+            // (não modelamos o que o espelho equipado copia) → avisa.
+            if !new_is_mirror {
+                mirror = rid.as_ref().is_some_and(|id| {
+                    saved_item(conn, &game, &name, id).ok().is_some_and(|it| {
+                        it["explicitMods"].as_array().into_iter().flatten().chain(it["implicitMods"].as_array().into_iter().flatten())
+                            .filter_map(|m| m.as_str().or_else(|| m["description"].as_str()))
+                            .any(|t| t.contains("Reflect") && t.contains("opposite"))
+                    })
+                });
+            }
+            options.push(SlotOption {
+                slot_label: format!("{}{label_extra}", slot.as_deref().map(slot_label).unwrap_or("Slot vazio")),
+                slot,
+                replaced_item: rid,
+                mirror,
+                deltas,
+            });
+        }
+        let score = |o: &SlotOption| o.deltas.iter().find(|d| d.stat == "CombinedDPS").or_else(|| o.deltas.first()).map(|d| d.delta).unwrap_or(0.0);
+        options.sort_by(|a, b| score(b).total_cmp(&score(a)));
+        Ok((options, lines_matched))
+    }))?;
+    let options = out.0;
+    let default = options.first();
+    Ok(ItemDelta {
+        item_class: parsed.item_class.clone(),
+        rarity: parsed.rarity.clone(),
+        name: parsed.name.clone(),
+        base_type: parsed.base_type.clone(),
+        character: name,
+        compared_slot: default.and_then(|o| o.slot.clone()),
+        replaced_item: default.and_then(|o| o.replaced_item.clone()),
+        lines_matched: out.1,
+        lines_total,
+        deltas: default.map(|o| o.deltas.clone()).unwrap_or_default(),
+        slots: options,
+    })
+}
+
 /// Item guardado da personagem (JSON da API/PoB) por id — equipamento ou jewels.
 fn saved_item(conn: &Connection, game: &str, name: &str, item_id: &str) -> Result<JsonValue, String> {
     let data: String = conn

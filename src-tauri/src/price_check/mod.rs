@@ -13,6 +13,8 @@ use trade::{IlvlFilterInput, PriceListing, StatFilterInput};
 
 pub const ITEM_PARSED_EVENT: &str = "price-check://item-parsed";
 pub const PRICE_FETCHED_EVENT: &str = "price-check://price-fetched";
+// Ponto 2: delta do item vs o equipado na build aberta (verde/vermelho).
+pub const BUILD_DELTA_EVENT: &str = "price-check://build-delta";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const POLL_TRIES: u32 = 20; // ~500ms budget, igual ao poll da app de referência
@@ -32,6 +34,22 @@ pub struct PriceCheckState {
     // Price check ligado? (toggle em Settings). Desligado = o watcher do
     // clipboard e o hotkey não fazem nada. Arranca com o do settings.json.
     pub enabled: std::sync::atomic::AtomicBool,
+    // Build aberta no momento (ponto 2): a janela de price check é um overlay
+    // separado e não conhece o equipamento/skills da personagem — a tab Build
+    // regista aqui a personagem aberta, o weapon set e a skill fixada (pin) pra
+    // o price check poder comparar o item com o equipado. `None` = sem build
+    // aberta → o price check só mostra preço, sem delta.
+    pub active_build: Mutex<Option<ActiveBuild>>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ActiveBuild {
+    pub character: String,
+    pub weapon_set: i64,
+    // Skill de referência (pin). None = usa a de maior DPS.
+    pub skill_group: Option<i64>,
+    pub skill_name: Option<String>,
+    pub skill_part: Option<String>,
 }
 
 impl PriceCheckState {
@@ -41,6 +59,7 @@ impl PriceCheckState {
             league: Mutex::new(league),
             game: Mutex::new(game),
             enabled: std::sync::atomic::AtomicBool::new(enabled),
+            active_build: Mutex::new(None),
         }
     }
 
@@ -51,6 +70,39 @@ impl PriceCheckState {
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// A tab Build regista a personagem aberta + a skill fixada (pin) pra o price
+/// check comparar o item com o equipado. Chamado ao abrir a build e ao
+/// fixar/desafixar uma skill.
+#[tauri::command]
+pub fn set_active_build(
+    app: AppHandle,
+    character: String,
+    weapon_set: Option<i64>,
+    skill_group: Option<i64>,
+    skill_name: Option<String>,
+    skill_part: Option<String>,
+) {
+    let st = app.state::<PriceCheckState>();
+    *st.active_build.lock().unwrap() = Some(ActiveBuild {
+        character,
+        weapon_set: weapon_set.unwrap_or(1),
+        skill_group,
+        skill_name,
+        skill_part,
+    });
+}
+
+/// Build fechada / sem skill fixada → price check volta a só preço.
+#[tauri::command]
+pub fn clear_active_build(app: AppHandle) {
+    *app.state::<PriceCheckState>().active_build.lock().unwrap() = None;
+}
+
+#[tauri::command]
+pub fn get_active_build(app: AppHandle) -> Option<ActiveBuild> {
+    app.state::<PriceCheckState>().active_build.lock().unwrap().clone()
 }
 
 // Escrito no clipboard depois de consumir um item — garante que repetir o
@@ -74,16 +126,18 @@ fn read_clipboard_text(app: &AppHandle) -> Result<String, String> {
 // Sem isto, um clique logo a seguir ao Ctrl+C caía no mesmo erro que o hotkey
 // tinha antes do fix (clipboard ainda não tinha chegado, lia vazio/velho).
 fn wait_for_any_item_clipboard(app: &AppHandle) -> Result<String, String> {
-    let mut last_seen = String::new();
     for _ in 0..POLL_TRIES {
         let text = read_clipboard_text(app)?;
         if looks_like_item_text(&text) {
             return Ok(text);
         }
-        last_seen = text;
         thread::sleep(POLL_INTERVAL);
     }
-    Ok(last_seen)
+    // Sem texto de item no clipboard — devolve erro em vez do conteúdo. Antes
+    // devolvia o último texto visto (não-item) e o parser falhava logando-o
+    // (`raw: ...`): isso despejava QUALQUER coisa no clipboard (passwords,
+    // chaves) no log. Agora só texto com markers de item chega ao parser.
+    Err("nenhum item no clipboard — copia um item do jogo (Ctrl+C sobre ele) e tenta outra vez".into())
 }
 
 async fn fetch_price(app: &AppHandle, parsed: &ParsedItem) -> Result<Vec<PriceListing>, String> {
@@ -163,6 +217,22 @@ fn show_parsed_item(app: &AppHandle, parse_result: Result<ParsedItem, String>) {
     // o rato está em cima, pra dar tempo de ler sem fechar a meio.
 
     if let Ok(parsed) = parse_result {
+        // Ponto 2: se houver uma build aberta (registada pela tab Build),
+        // calcula o delta do item vs o equipado e emite-o. Calc é síncrono e
+        // pesado (~260ms) → thread própria, pra não bloquear o fetch de preço.
+        if app.state::<PriceCheckState>().active_build.lock().unwrap().is_some() {
+            let app_delta = app.clone();
+            let parsed_delta = parsed.clone();
+            std::thread::spawn(move || {
+                let payload = match crate::gamedata::item_delta_from_parsed(
+                    &app_delta, &parsed_delta, None, None, None, None, None, None,
+                ) {
+                    Ok(d) => serde_json::to_value(d).unwrap_or_default(),
+                    Err(e) => serde_json::json!({ "error": e }),
+                };
+                let _ = app_delta.emit(BUILD_DELTA_EVENT, payload);
+            });
+        }
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
             let listings = fetch_price(&app_handle, &parsed).await;

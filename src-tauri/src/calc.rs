@@ -57,13 +57,19 @@ impl QueryRowCached for Connection {
 /// Linhas extra (em memória) a juntar à modlist — o "addNodes" do node power
 /// sem escrever na BD (antes inseria linhas `test` em `character_mod_lines`
 /// dentro de um SAVEPOINT: escrita + lock por cada hover).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Extra {
     /// Nós a considerar alocados (keystones).
     pub nodes: Vec<i64>,
     /// (owner_type, owner_id, kind, text, template, values) — mesmo formato
     /// das linhas de `character_mod_lines`.
     pub rows: Vec<(String, String, String, String, String, String)>,
+    /// Slot (lado PoB: "Ring"/"Ring2"/"Amulet"/…) do item sintético
+    /// "pricecheck". Dá-lhe o `bonus_slot`/`bonus` certo pra que o
+    /// multiplicador "increased bonuses gained from Equipped Rings/Amulet"
+    /// se aplique igual ao item que substitui — senão a remoção tira o valor
+    /// JÁ escalado e a adição só põe o valor base (delta falso, sempre perda).
+    pub item_slot: Option<String>,
 }
 
 // Constantes do personagem (Data/Misc.lua `characterConstants` +
@@ -1369,6 +1375,40 @@ fn calculate_with(
             }
         }
     }
+    // Ponto 2 (price check vs item equipado): itens sintéticos injetados via
+    // `added` (owner_type "item", ex. "pricecheck") não existem em
+    // character_items → sem um ItemInfo, o loop de linhas salta-os (continue no
+    // `items.get`). Registamos um ItemInfo neutro: os mods entram como globais
+    // (a defesa/dano-base do próprio item não são modelados nesta comparação).
+    for (ot, id, _, _, _, _) in &added.rows {
+        if ot == "item" && !items.contains_key(id) {
+            // Item sintético (price check): herda o bonus_slot/bonus do slot
+            // que vai ocupar, pra que o multiplicador de bónus de anéis/amuleto
+            // o escale igual ao item removido (ver `Extra::item_slot`).
+            let bonus_slot = match added.item_slot.as_deref() {
+                Some("Ring") => Some("Ring 1"),
+                Some("Ring2") => Some("Ring 2"),
+                Some("Ring3") => Some("Ring 3"),
+                Some("Amulet") => Some("Amulet"),
+                _ => None,
+            };
+            let bonus = (added.item_slot.as_deref() == Some("Amulet"))
+                .then_some("EffectOfBonusesFromAmulet");
+            items.insert(
+                id.clone(),
+                ItemInfo {
+                    label: id.clone(),
+                    has_defence: false,
+                    weapon_set: None,
+                    weapon: None,
+                    hand: 0,
+                    bonus_slot,
+                    focus: None,
+                    bonus,
+                },
+            );
+        }
+    }
     let flask_or_off: std::collections::HashSet<String> = {
         let mut st = conn
             .prepare_cached("SELECT item_id FROM character_items WHERE game = ?1 AND character = ?2 AND (slot IN ('Flask') OR container = 'skills')")
@@ -1867,7 +1907,16 @@ fn calculate_with(
     // ---- Kalandra's Touch (CalcSetup.lua): "Reflects opposite Ring" — os
     // mods do outro anel contam outra vez (se não for também Kalandra).
     {
-        let ring = |b: &str| items.values().find(|i| i.bonus_slot == Some(b));
+        // Ignora o item substituído (price check): a sua ItemInfo continua no
+        // mapa (a exclusão só salta as linhas de mod), mas o anel que ocupa o
+        // slot agora é o sintético — senão o espelho copiava o anel removido
+        // (sem mods em db.mods) e o novo não era refletido.
+        let ring = |b: &str| {
+            items
+                .iter()
+                .find(|(id, i)| i.bonus_slot == Some(b) && !is_excluded(exclude, "item", id, ""))
+                .map(|(_, i)| i)
+        };
         for (k, other) in [("Ring 1", "Ring 2"), ("Ring 2", "Ring 1")] {
             let (Some(kal), Some(o)) = (ring(k), ring(other)) else { continue };
             if !kal.label.starts_with("Kalandra's Touch") || o.label.starts_with("Kalandra's Touch") {

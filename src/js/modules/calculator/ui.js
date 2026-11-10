@@ -859,6 +859,7 @@ export function renderCalculator(container, nav, arg) {
           </div>
         </div>`;
       refreshPinHud(result);
+      syncActiveBuild();
     } catch (err) {
       result = null;
       body.innerHTML = `<p class="calc-note" style="color:var(--bad);">${esc(String(err))}</p>`;
@@ -872,6 +873,19 @@ export function renderCalculator(container, nav, arg) {
     else nameLabel.textContent = "— nenhuma personagem —";
   }
 
+  // Ponto 2: regista a build aberta + a skill fixada (pin) no backend, pra o
+  // price check (janela à parte) poder comparar um item com o equipado. A skill
+  // de referência vem do pin; sem pin, o backend usa a de maior DPS.
+  function syncActiveBuild() {
+    if (!charName) return;
+    let skillGroup = null, skillName = null, skillPart = null;
+    if (pinnedKey && result) {
+      const sk = result.skills.find((s) => `k:${s.group}:${s.name}` === pinnedKey);
+      if (sk) { skillGroup = sk.group; skillName = sk.name; skillPart = sk.part ?? null; }
+    }
+    invoke("set_active_build", { character: charName, weaponSet, skillGroup, skillName, skillPart }).catch(() => {});
+  }
+
   container.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -883,6 +897,7 @@ export function renderCalculator(container, nav, arg) {
       pinnedKey = pinnedKey === k ? null : k;
       container.querySelectorAll("[data-pin-key]").forEach((x) => x.classList.toggle("on", x.dataset.pinKey === pinnedKey));
       refreshPinHud(result);
+      syncActiveBuild();
       return;
     }
     // Volta à PERSONAGEM da build (não à lista) — senão tinha de se procurar

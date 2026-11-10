@@ -68,8 +68,32 @@ pub fn clean(text: &str) -> String {
         .into_owned()
 }
 
+// Anotação "advanced mod descriptions" do jogo: o valor atual colado ao range
+// do roll — "24(15-25)% increased…", "+53(48-60) to…", "17.9(13.1-18) …".
+// Sem a tirar, o `number_re` casa o valor E o range como dois `#` ("##%") e o
+// template não bate no das `stat_lines` ("#%") → o mod não mapeia (price check
+// deixava de contar os stats do item novo). Fica só o valor. Um range NU
+// "(15-25)" (sem dígito antes — como o Admin gera) não é tocado.
+fn adv_range_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d(?:\.\d+)?)\s*\(-?\d+(?:\.\d+)?--?\d+(?:\.\d+)?\)").unwrap())
+}
+
+// Sufixo de fonte que o jogo cola ao fim do mod ("… Energy Shield (rune)",
+// "(implicit)", "(enchant)") — não existe nas `stat_lines`, então sem o tirar o
+// template não bate e o mod não mapeia. O Admin nunca os gera, por isso é
+// seguro tirá-los sempre.
+fn source_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*\((?:rune|implicit|enchant(?:ed)?|crafted|fractured|desecrated|augmented|veiled|scourge|synthesised|synthesized)\)\s*$").unwrap()
+    })
+}
+
 fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let stripped = adv_range_re().replace_all(text, "$1");
+    let stripped = source_tag_re().replace(&stripped, "");
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn template(text: &str) -> String {

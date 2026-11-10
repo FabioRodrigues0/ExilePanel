@@ -9,6 +9,95 @@ priceBox.id = "quick-check-price";
 priceBox.style.display = "none";
 box.after(priceBox);
 
+// Ponto 2: caixa do delta vs o item equipado na build aberta (verde/vermelho),
+// entre o item e o preço. Preenchida pelo evento build-delta (só chega quando
+// há uma build aberta na tab Build).
+const deltaBox = document.createElement("div");
+deltaBox.id = "quick-check-delta";
+deltaBox.style.cssText =
+  "background:#060606;border:2px solid #5a4a2e;border-radius:3px;padding:8px 10px;margin-top:8px;font-size:0.8rem;color:#cfc6b0;display:none;";
+box.after(deltaBox);
+
+// Rótulos curtos pros stats mais comuns (a overlay não importa o poe-item.js
+// da main window); o resto mostra o nome cru.
+const DELTA_LABELS = {
+  CombinedDPS: "DPS combinado", EffectiveDPS: "DPS efetivo", TotalDPS: "DPS total",
+  Life: "Vida", EnergyShield: "Energy Shield", Mana: "Mana", Spirit: "Spirit",
+  Armour: "Armadura", Evasion: "Evasão", ChaosResistTotal: "Res. Caos",
+  FireResistTotal: "Res. Fogo", ColdResistTotal: "Res. Frio", LightningResistTotal: "Res. Raio",
+};
+const deltaLabel = (s) => DELTA_LABELS[s] || s;
+function fmtNum(v) {
+  const a = Math.abs(v);
+  if (a >= 1e6) return (v / 1e6).toFixed(a >= 1e7 ? 0 : 1) + "M";
+  if (a >= 1e3) return Math.round(v / 1e3) + "k";
+  return (Math.round(v * 10) / 10).toString();
+}
+
+// Estado do delta atual + slot escolhido (anéis/dual-wield deixam alternar
+// esquerda/direita sem voltar ao backend — vêm todas as opções).
+let deltaState = null;
+let deltaSlot = 0;
+
+function renderDelta(payload) {
+  if (!payload || payload.error) {
+    deltaBox.style.display = "none";
+    deltaState = null;
+    return;
+  }
+  // Opções por slot (do backend). Fallback: uma só, do topo do payload.
+  const options = Array.isArray(payload.slots) && payload.slots.length
+    ? payload.slots
+    : [{ slot: payload.compared_slot, slot_label: null, replaced_item: payload.replaced_item, mirror: false, deltas: payload.deltas || [] }];
+  deltaState = { payload, options };
+  deltaSlot = 0;
+  paintDelta();
+}
+
+function paintDelta() {
+  if (!deltaState) { deltaBox.style.display = "none"; return; }
+  const { payload, options } = deltaState;
+  const opt = options[deltaSlot] || options[0];
+  if (!opt || !Array.isArray(opt.deltas) || opt.deltas.length === 0) {
+    deltaBox.style.display = "none";
+    return;
+  }
+  // Toggle de slot (só quando há >1 — anéis, duas armas).
+  const toggle = options.length > 1
+    ? `<div style="display:flex;gap:4px;margin-bottom:5px;">${options
+        .map((o, i) => `<button type="button" class="mode-btn${i === deltaSlot ? " active" : ""}" data-delta-slot="${i}">${o.slot_label || o.slot || "Slot"}</button>`)
+        .join("")}</div>`
+    : "";
+  const slotTxt = options.length > 1 ? "" : (opt.slot ? ` · ${opt.slot_label || opt.slot}` : " · slot vazio");
+  const mirror = opt.mirror
+    ? `<div style="color:#b58b3a;font-size:0.7rem;margin-top:4px;">⚠ o item atual copia o anel oposto (Kalandra's Touch) — não modelado, este delta não é fiável</div>`
+    : "";
+  const matched = payload.lines_total > payload.lines_matched
+    ? `<div style="color:#b58b3a;font-size:0.7rem;margin-top:4px;">${payload.lines_matched}/${payload.lines_total} mods mapeados para o cálculo</div>`
+    : "";
+  const rows = opt.deltas.slice(0, 10).map((d) => {
+    const up = d.delta > 0;
+    const col = up ? "#5fbf5f" : (d.delta < 0 ? "#d26b6b" : "#9a9183");
+    const sign = up ? "+" : "";
+    const pct = Number.isFinite(d.pct) && d.pct !== 0 ? ` (${sign}${d.pct.toFixed(1)}%)` : "";
+    return `<div class="filter-row" style="color:${col};">
+      <span class="filter-text">${deltaLabel(d.stat)}</span>
+      <span class="filter-value" style="color:${col};">${sign}${fmtNum(d.delta)}${pct}</span>
+    </div>`;
+  }).join("");
+  deltaBox.innerHTML = `
+    <div style="color:#c8aa6e;font-weight:700;margin-bottom:4px;">vs equipado — ${payload.character ?? ""}${slotTxt}</div>
+    ${toggle}${rows}${mirror}${matched}`;
+  deltaBox.style.display = "block";
+}
+
+deltaBox.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-delta-slot]");
+  if (!b) return;
+  deltaSlot = Number(b.dataset.deltaSlot);
+  paintDelta();
+});
+
 const AUTO_HIDE_MS = 6000;
 const AUTO_HIDE_AFTER_LEAVE_MS = 1000; // grace period depois do rato sair
 const MAX_OPEN_MS = 60000; // teto absoluto — nunca fica pra sempre em cima do jogo
@@ -103,6 +192,8 @@ function renderItem(payload) {
   armMaxOpenTimer();
   maybeScheduleHide(AUTO_HIDE_MS);
   priceBox.style.display = "none";
+  deltaBox.style.display = "none";
+  deltaState = null;
   if (payload && payload.error) {
     box.innerHTML = `<span style="color:#c0392b">Erro: ${payload.error}</span>`;
     currentItem = { itemType: null, mods: [], itemLevel: null };
@@ -281,6 +372,14 @@ window.__TAURI__.event.listen("price-check://item-parsed", (event) => {
 
 window.__TAURI__.event.listen("price-check://price-fetched", (event) => {
   renderPrice(event.payload);
+});
+
+window.__TAURI__.event.listen("price-check://build-delta", (event) => {
+  try {
+    renderDelta(event.payload);
+  } catch (err) {
+    logError("quick-check.delta", err);
+  }
 });
 
 document.addEventListener("keydown", (e) => {

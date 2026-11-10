@@ -119,6 +119,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             price_check::quick_check_from_clipboard,
             price_check::search_by_stats,
+            price_check::set_active_build,
+            price_check::clear_active_build,
+            price_check::get_active_build,
             settings::get_settings,
             settings::set_language,
             settings::list_leagues,
@@ -149,6 +152,7 @@ pub fn run() {
             gamedata::calculate_character,
             gamedata::get_gem_lines,
             gamedata::source_contribution,
+            gamedata::price_check_item_delta,
             gamedata::node_power,
             gamedata::rune_lines,
             gamedata::node_power_scan,

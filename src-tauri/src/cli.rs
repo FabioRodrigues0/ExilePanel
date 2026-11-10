@@ -255,6 +255,76 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        Some("itemdelta") => {
+            // Ponto 2: price check vs item equipado. Lê o texto do item (como
+            // viria do clipboard) de <ficheiro>, mapeia os mods via stat_lines,
+            // troca-o pelo item <id> do slot e mostra o delta na skill de topo.
+            // uso: itemdelta <nome> <ficheiro-do-item> [id-do-item-atual]
+            let (name, file, replace) = match rest {
+                [name, file, rep] => (name, file.as_str(), Some(rep.clone())),
+                [name, file] => (name, file.as_str(), None),
+                _ => return Err("uso: itemdelta <nome> <ficheiro-do-item> [id-do-item-atual-no-slot]".into()),
+            };
+            let game: String = app
+                .query_row("SELECT game FROM characters WHERE name = ?1", [name], |r| r.get(0))
+                .map_err(|_| format!("'{name}' não encontrada"))?;
+            let text = std::fs::read_to_string(file).map_err(|e| format!("ler {file}: {e}"))?;
+            let parsed = crate::price_check::parser::parse_item_text(&text)?;
+            println!("Item: [{}] {} ({})  base={:?}  mods={}", parsed.item_class, parsed.name, parsed.rarity, parsed.base_type, parsed.mods.len());
+            let item = serde_json::json!({
+                "rarity": parsed.rarity.clone(),
+                "name": parsed.name.clone(),
+                "baseType": parsed.base_type.clone(),
+                "typeLine": parsed.base_type.clone().unwrap_or_else(|| parsed.name.clone()),
+                "ilvl": parsed.item_level.unwrap_or(0),
+                "explicitMods": parsed.mods.iter().map(|m| serde_json::json!({ "description": m.text })).collect::<Vec<_>>(),
+            });
+            let tv: Option<String> = app
+                .query_row("SELECT tree_version FROM character_link_status WHERE game = ?1 AND character = ?2", (&game, name), |r| r.get::<_, Option<String>>(0))
+                .ok()
+                .flatten();
+            let ix = crate::account::character_link::GameIndex::load(&admin, &game, tv)?;
+            let lines = crate::account::character_link::link_item(&ix, &item);
+            println!("Linhas do item (mapeadas vs stat_lines):");
+            for l in &lines {
+                println!("  [{}] {}  {:?}  status={:?}", l.kind, l.text, l.values, l.stat_status);
+            }
+            let mut added = crate::calc::Extra::default();
+            for l in &lines {
+                let vals = serde_json::to_string(&l.values).unwrap_or_else(|_| "[]".into());
+                added.rows.push(("item".into(), "pricecheck".into(), l.kind.clone(), l.text.clone(), l.template.clone(), vals));
+            }
+            let base = crate::calc::calculate(&app, &admin, &game, name, 1)?;
+            // Sem id explícito → infere o slot do base (como o comando da app).
+            let replace = replace.or_else(|| {
+                let it: Option<String> = parsed.base_type.as_ref().and_then(|b| {
+                    admin.query_row("SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2", (&game, b), |r| r.get::<_, Option<String>>(0)).ok().flatten()
+                });
+                let slots = crate::gamedata::candidate_slots(it.as_deref().unwrap_or(""));
+                let eq = crate::gamedata::equipped_in_slots(&app, &game, name, &slots);
+                println!("Slot inferido: item_type={:?} slots={:?} equipados={:?}", it, slots, eq);
+                eq.into_iter().next().map(|(id, _, _)| id)
+            });
+            println!("A substituir item: {:?}", replace);
+            let exclude: Vec<(String, String)> = replace.iter().map(|id| ("item".to_string(), id.clone())).collect();
+            // slot do item substituído → bónus de anéis/amuleto e espelho
+            // (Kalandra's Touch) tratam o item novo igual ao que remove.
+            added.item_slot = replace.as_ref().and_then(|id| {
+                app.query_row("SELECT slot FROM character_items WHERE game = ?1 AND character = ?2 AND item_id = ?3", (&game, name, id), |r| r.get::<_, Option<String>>(0)).ok().flatten()
+            });
+            let with = crate::calc::calculate_ex_added(&app, &admin, &game, name, 1, &exclude, &added)?;
+            // SKILL=<grupo> força a skill de referência (senão = maior DPS).
+            let (g, n, p) = match std::env::var("SKILL").ok().and_then(|s| s.parse::<i64>().ok()) {
+                Some(gr) => base.skills.iter().find(|s| s.group == gr).map_or((None, None, None), |s| (Some(s.group), Some(s.name.clone()), s.part.clone())),
+                None => crate::calc::top_skill(&base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p)),
+            };
+            println!("Skill de referência: {:?}", n);
+            println!("Delta (item novo − atual) na skill de referência + stats globais:");
+            for d in crate::calc::contribution_deltas(&with, &base, g, n.as_deref(), p.as_deref()) {
+                println!("  {:<28} {:+.1}  ({:+.2}%)   base {:.1}", d.stat, d.delta, d.pct, d.base);
+            }
+            Ok(())
+        }
         Some("sync") => {
             let n = reimport(&mut app, &admin, &cache, &[])?;
             println!("{n} build(s) do PoB reimportada(s)");
@@ -271,6 +341,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("comandos: religar [nome...] | importar-pob <ficheiro> <nome> | reimportar-pob [nome...] | calc <nome> | sync".into()),
+        _ => Err("comandos: religar [nome...] | importar-pob <ficheiro> <nome> | reimportar-pob [nome...] | calc <nome> | itemdelta <nome> <ficheiro> [id] | sync".into()),
     }
 }
