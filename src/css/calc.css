@@ -110,6 +110,8 @@
 .calc-supports span { font-size: var(--fs-xs); color: var(--c-gem); border: 1px solid color-mix(in oklab, var(--c-gem) 35%, transparent); border-radius: var(--r-1); padding: 1px 6px; }
 .calc-supports span.off { color: var(--fg-4); border-color: var(--line-1); text-decoration: line-through; }
 .calc-supports span.minion { color: var(--c-es); border-color: color-mix(in oklab, var(--c-es) 35%, transparent); border-style: dashed; }
+.calc-supports .sup-dps { color: var(--c-good, #6bd089); font-weight: 600; }
+.calc-supports .sup-dps.on { margin-left: 2px; }
 .calc-row .k.note { color: var(--warn); font-size: var(--fs-xs); }
 .calc-row {
   display: flex; justify-content: space-between; align-items: baseline; padding: 2px 8px; font-size: var(--fs-sm); cursor: default;

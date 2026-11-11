@@ -3,6 +3,7 @@
 // (src-tauri/src/calc.rs) e só lê as tabelas ligadas no import
 // (character_mod_lines & cia.) — esta tab só mostra.
 import { logError } from "../../log.js";
+import { t } from "../../i18n.js";
 import { contributionHtml, esc, itemTooltipHtml, placeTip, rarityOf } from "../../poe-item.js";
 
 const invoke = (...a) => window.__TAURI__.core.invoke(...a);
@@ -22,7 +23,7 @@ const signed = (v, d = 0) => (v > 0 ? `+${fmt(v, d)}` : fmt(v, d));
 
 // Caixas grandes do topo, como a janela "Character" do PoE2: [chave, rótulo, classe css].
 const RESOURCES = [
-  ["Life", "Vida", "life"],
+  ["Life", "Life", "life"],
   ["EnergyShield", "Energy Shield", "es"],
   ["Mana", "Mana", "mana"],
   ["Spirit", "Spirit", "spirit"],
@@ -33,11 +34,11 @@ const DEFENCES = [
   ["Evasion", "Evasion", "evasion"],
   ["Block", "Block", "block"],
 ];
-const DAMAGE_TYPES = { Physical: ["Físico", "phys"], Fire: ["Fogo", "fire"], Cold: ["Frio", "cold"], Lightning: ["Raio", "lightning"], Chaos: ["Chaos", "chaos"] };
+const DAMAGE_TYPES = { Physical: ["Physical", "phys"], Fire: ["Fire", "fire"], Cold: ["Cold", "cold"], Lightning: ["Lightning", "lightning"], Chaos: ["Chaos", "chaos"] };
 const RESISTS = [
-  ["Fire", "Fogo", "fire"],
-  ["Cold", "Frio", "cold"],
-  ["Lightning", "Raio", "lightning"],
+  ["Fire", "Fire", "fire"],
+  ["Cold", "Cold", "cold"],
+  ["Lightning", "Lightning", "lightning"],
   ["Chaos", "Chaos", "chaos"],
 ];
 
@@ -49,18 +50,18 @@ function row(key, label, cls, value) {
 function section(title, rows, key = `s:${title}`) {
   const body = rows.filter(Boolean).join("");
   return body
-    ? `<details class="calc-section" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}><summary class="calc-section-title">${esc(title)}</summary>${body}</details>`
+    ? `<details class="calc-section" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}><summary class="calc-section-title">${esc(t(title))}</summary>${body}</details>`
     : "";
 }
 
-const critLabel = (r) => (r.game === "poe2" ? "Bónus de dano crítico" : "Multiplicador de crítico");
+const critLabel = (r) => (r.game === "poe2" ? t("Critical damage bonus") : t("Critical strike multiplier"));
 const critValue = (r, v) => (r.game === "poe2" ? `+${fmt(v)}%` : `${fmt(100 + v)}%`);
 const damageRows = (prefix, damage) =>
   damage.map((d) => {
     const [label, cls] = DAMAGE_TYPES[d.type] ?? [d.type, ""];
     return row(`${prefix}${d.type}`, `Dano ${label === "Chaos" ? "de Chaos" : label.toLowerCase()}`, cls, `${fmt(d.min)}–${fmt(d.max)}`);
   });
-const SKILL_KIND = { attack: "Ataque", spell: "Feitiço", other: "Outro" };
+const SKILL_KIND = { attack: "Attack", spell: "Spell", other: "Other" };
 // Origem da gem: slot do item; as dos slots de skills / da arma não precisam de nota.
 const slotLabel = (src) =>
   !src || ["skills", "SkillSlots"].includes(src) ? "" : ` · ${src === "DefaultAttackSkills" ? "dada pela arma" : esc(src)}`;
@@ -93,12 +94,12 @@ function panelHtml(r) {
       <div class="calc-name">${esc(r.character)}</div>
       <div class="calc-header">
         <div class="calc-ident">
-          <div>Nível ${r.level} ${esc(asc ?? r.base_class ?? r.class)}</div>
+          <div>${t("Level")} ${r.level} ${esc(asc ?? r.base_class ?? r.class)}</div>
           ${asc ? `<div>${esc(r.base_class ?? "")}</div>` : ""}
           ${r.league ? `<div>${esc(r.league)}</div>` : ""}
         </div>
         <div class="calc-attrs">
-          ${[["Str", "Força", "str"], ["Dex", "Destreza", "dex"], ["Int", "Inteligência", "int"]]
+          ${[["Str", t("Strength"), "str"], ["Dex", t("Dexterity"), "dex"], ["Int", t("Intelligence"), "int"]]
             .map(([k, label, cls]) => `<div class="calc-attr ${cls}" data-stat="${k}"><span class="k">${label}</span><span class="v">${fmt(s(k))}</span></div>`)
             .join("")}
         </div>
@@ -108,31 +109,31 @@ function panelHtml(r) {
       ${r.weapons
         .map((w) => {
           const dps = s(`${w.hand}DPS`);
-          return `<div class="calc-weapon" data-stat="${w.hand}DPS"><span class="k">${w.hand === "MainHand" ? "Mão principal" : "Mão secundária"} · ${esc(w.kind)}</span><span class="v">${fmt(dps, 1)} <small>DPS sem skill</small></span></div>`;
+          return `<div class="calc-weapon" data-stat="${w.hand}DPS"><span class="k">${w.hand === "MainHand" ? t("Main hand") : t("Off hand")} · ${esc(w.kind)}</span><span class="v">${fmt(dps, 1)} <small>DPS sem skill</small></span></div>`;
         })
         .join("")}
-      <div class="calc-band">Resistências</div>
+      <div class="calc-band">${t("Resistances")}</div>
       <div class="calc-resists">${RESISTS.map(resBox).join("")}</div>
       <div class="calc-details">
-        ${section("Vida", [
-          row("Life", "Vida máxima", "life", fmt(s("Life"))),
+        ${section("Life", [
+          row("Life", t("Maximum life"), "life", fmt(s("Life"))),
           has("LifeReserved") ? row("LifeReserved", "Vida reservada", "life", `${fmt(s("LifeReserved"))} (livre ${fmt(s("LifeUnreserved"))})`) : "",
-          row("LifeRegen", "Regeneração de vida por segundo", "life", fmt(s("LifeRegen"), 1)),
+          row("LifeRegen", t("Life regen per second"), "life", fmt(s("LifeRegen"), 1)),
           has("LifeRecoup") ? row("LifeRecoup", "Recoup de vida (do dano recebido, em 8s)", "life", `${fmt(s("LifeRecoup"), 1)}%`) : "",
         ])}
         ${has("EnergyShield") && s("EnergyShield") > 0
           ? section("Energy Shield", [
-              row("EnergyShield", "Energy Shield máximo", "es", fmt(s("EnergyShield"))),
-              row("EnergyShieldRecharge", "Recarga de Energy Shield por segundo", "es", fmt(s("EnergyShieldRecharge"), 1)),
+              row("EnergyShield", t("Maximum Energy Shield"), "es", fmt(s("EnergyShield"))),
+              row("EnergyShieldRecharge", t("Energy Shield recharge per second"), "es", fmt(s("EnergyShieldRecharge"), 1)),
               row("EnergyShieldRechargeDelay", "Atraso da recarga de Energy Shield", "es", `${fmt(s("EnergyShieldRechargeDelay"), 2)}s`),
-              has("EnergyShieldRegen") ? row("EnergyShieldRegen", "Regeneração de Energy Shield por segundo", "es", fmt(s("EnergyShieldRegen"), 1)) : "",
+              has("EnergyShieldRegen") ? row("EnergyShieldRegen", t("Energy Shield regen per second"), "es", fmt(s("EnergyShieldRegen"), 1)) : "",
               has("EnergyShieldRecoup") ? row("EnergyShieldRecoup", "Recoup de Energy Shield", "es", `${fmt(s("EnergyShieldRecoup"), 1)}%`) : "",
             ])
           : ""}
         ${section("Mana", [
-          row("Mana", "Mana máxima", "mana", fmt(s("Mana"))),
+          row("Mana", t("Maximum mana"), "mana", fmt(s("Mana"))),
           has("ManaReserved") ? row("ManaReserved", "Mana reservada", "mana", `${fmt(s("ManaReserved"))} (livre ${fmt(s("ManaUnreserved"))})`) : "",
-          row("ManaRegen", "Regeneração de mana por segundo", "mana", fmt(s("ManaRegen"), 1)),
+          row("ManaRegen", t("Mana regen per second"), "mana", fmt(s("ManaRegen"), 1)),
           has("ManaRecoup") ? row("ManaRecoup", "Recoup de mana", "mana", `${fmt(s("ManaRecoup"), 1)}%`) : "",
         ])}
         ${has("Spirit") ? section("Spirit", [
@@ -140,56 +141,56 @@ function panelHtml(r) {
           has("SpiritReserved") ? row("SpiritReserved", "Spirit reservado", "spirit", `${fmt(s("SpiritReserved"))} (livre ${fmt(s("SpiritUnreserved"))})`) : "",
         ]) : ""}
         ${has("Ward") ? section("Ward", [row("Ward", "Ward", "ward", fmt(s("Ward")))]) : ""}
-        ${section("Defesas", [
+        ${section("Defences", [
           ...defences.filter(([k]) => k !== "Block").map(([k, l, c]) => row(k, l, c, fmt(s(k)))),
           has("Block") ? row("Block", "Chance de block", "block", `${fmt(s("Block"))}%${s("BlockTotal") > s("Block") ? ` (${fmt(s("BlockTotal"))}%)` : ""}`) : "",
-          has("Block") ? row("BlockMax", "Chance de block máxima", "block", `${fmt(s("BlockMax"))}%`) : "",
+          has("Block") ? row("BlockMax", t("Maximum block chance"), "block", `${fmt(s("BlockMax"))}%`) : "",
         ])}
-        ${section("Defesas extra", [
+        ${section("Extra defences", [
           has("StunThreshold") ? row("StunThreshold", "Stun threshold", "", fmt(s("StunThreshold"))) : "",
           has("AilmentThreshold") ? row("AilmentThreshold", "Ailment threshold", "", fmt(s("AilmentThreshold"))) : "",
           has("DeflectionRating") ? row("DeflectionRating", "Deflection rating", "evasion", fmt(s("DeflectionRating"))) : "",
           has("DeflectEffect") ? row("DeflectEffect", "Dano evitado num deflect", "evasion", `${fmt(s("DeflectEffect"))}%`) : "",
-          ...RESISTS.map(([k, l, c]) => (has(`ArmourAppliesTo${k}`) ? row(`ArmourAppliesTo${k}`, `Armour também contra ${l.toLowerCase()}`, c, `${fmt(s(`ArmourAppliesTo${k}`))}%`) : "")),
+          ...RESISTS.map(([k, l, c]) => (has(`ArmourAppliesTo${k}`) ? row(`ArmourAppliesTo${k}`, t("Armour also applies to {x}", { x: l.toLowerCase() }), c, `${fmt(s(`ArmourAppliesTo${k}`))}%`) : "")),
           has("SpellSuppressionChance") ? row("SpellSuppressionChance", "Spell suppression", "", `${fmt(s("SpellSuppressionChance"))}% (${fmt(s("SpellSuppressionEffect"))}% menos dano)`) : "",
-          `<div class="calc-row sub"><span class="k note">Redução de dano físico/elemental em % e chance de deflect dependem do inimigo — vêm com a Configuração.</span></div>`,
+          `<div class="calc-row sub"><span class="k note">${t("Physical/elemental damage reduction % and deflect chance depend on the enemy — they come with Config.")}</span></div>`,
         ])}
-        ${section("Charges e Rage", [
+        ${section("Charges & Rage", [
           ...["Power", "Frenzy", "Endurance"].map((c) =>
-            row(`${c}ChargesMax`, `${c} charges (máx.)`, "", `${fmt(s(`${c}ChargesMax`))}${has(`${c}ChargesMin`) ? ` (mín. ${fmt(s(`${c}ChargesMin`))})` : ""}`)
+            row(`${c}ChargesMax`, t("{c} charges (max)", { c }), "", `${fmt(s(`${c}ChargesMax`))}${has(`${c}ChargesMin`) ? ` (${t("min")} ${fmt(s(`${c}ChargesMin`))})` : ""}`)
           ),
-          has("MaximumRage") ? row("MaximumRage", "Rage máxima", "", fmt(s("MaximumRage"))) : "",
+          has("MaximumRage") ? row("MaximumRage", t("Maximum rage"), "", fmt(s("MaximumRage"))) : "",
         ])}
-        ${has("ThornsMax") ? section("Thorns", [row("ThornsMax", "Dano físico de thorns", "phys", `${fmt(s("ThornsMin"))}–${fmt(s("ThornsMax"))}`)]) : ""}
-        ${r.flasks?.length ? section("Frascos e charms", r.flasks.map(flaskRow)) : ""}
+        ${has("ThornsMax") ? section("Thorns", [row("ThornsMax", t("Thorns physical damage"), "phys", `${fmt(s("ThornsMin"))}–${fmt(s("ThornsMax"))}`)]) : ""}
+        ${r.flasks?.length ? section("Flasks & charms", r.flasks.map(flaskRow)) : ""}
         ${section(
-          "Resistências",
+          t("Resistances"),
           RESISTS.flatMap(([k, l, c]) => [
-            row(`${k}Resist`, `Resistência a ${l}`, c, `${fmt(s(`${k}Resist`))}%`),
-            row(`${k}ResistMax`, `Resistência máxima a ${l}`, c, `${fmt(s(`${k}ResistMax`))}%`),
+            row(`${k}Resist`, t("Resistance to {x}", { x: l }), c, `${fmt(s(`${k}Resist`))}%`),
+            row(`${k}ResistMax`, t("Maximum resistance to {x}", { x: l }), c, `${fmt(s(`${k}ResistMax`))}%`),
           ])
         )}
         ${r.weapons
           .map((w) =>
-            section(`Ataque — ${w.hand === "MainHand" ? "mão principal" : "mão secundária"}`, [
+            section(`${t("Attack")} — ${w.hand === "MainHand" ? t("main hand") : t("off hand")}`, [
               `<div class="calc-row sub"><span class="k">${esc(w.label)}</span></div>`,
               ...damageRows(w.hand, w.damage),
-              row(`${w.hand}Speed`, "Ataques por segundo", "", fmt(s(`${w.hand}Speed`), 2)),
-              row(`${w.hand}CritChance`, "Chance de crítico", "", `${fmt(s(`${w.hand}CritChance`), 2)}%`),
+              row(`${w.hand}Speed`, t("Attacks per second"), "", fmt(s(`${w.hand}Speed`), 2)),
+              row(`${w.hand}CritChance`, t("Critical strike chance"), "", `${fmt(s(`${w.hand}CritChance`), 2)}%`),
               row(`${w.hand}CritMultiplier`, critLabel(r), "", critValue(r, s(`${w.hand}CritMultiplier`))),
               row(`${w.hand}Accuracy`, "Accuracy", "", fmt(s(`${w.hand}Accuracy`))),
               row(`${w.hand}DPS`, "DPS (golpe base, sem skill)", "dps", fmt(s(`${w.hand}DPS`), 1)),
             ])
           )
           .join("")}
-        ${section("Feitiços", [
-          row("SpellDamageInc", "Dano de feitiços aumentado", "", `${signed(s("SpellDamageInc"))}%`),
+        ${section(t("Spells"), [
+          row("SpellDamageInc", t("Increased spell damage"), "", `${signed(s("SpellDamageInc"))}%`),
           row("ElementalSpellDamageInc", "Dano elemental aumentado", "", `${signed(s("ElementalSpellDamageInc"))}%`),
           row("CastSpeedInc", "Velocidade de cast aumentada", "", `${signed(s("CastSpeedInc"))}%`),
-          row("SpellCritChanceInc", "Chance de crítico de feitiços aumentada", "", `${signed(s("SpellCritChanceInc"))}%`),
+          row("SpellCritChanceInc", t("Increased spell critical strike chance"), "", `${signed(s("SpellCritChanceInc"))}%`),
           row("SpellCritMultiplier", critLabel(r), "", critValue(r, s("SpellCritMultiplier"))),
         ])}
-        ${section("Diversos", [row("MovementSpeedInc", "Velocidade de movimento aumentada", "", `${signed(s("MovementSpeedInc"))}%`)])}
+        ${section("Misc", [row("MovementSpeedInc", t("Increased movement speed"), "", `${signed(s("MovementSpeedInc"))}%`)])}
       </div>
     </div>`;
 }
@@ -204,59 +205,59 @@ function skillBody(r, sk, i) {
   const head = (t) => `<div class="calc-sub-head">${esc(t)}</div>`;
   const block = (title, rows) => {
     const body = rows.filter(Boolean);
-    return body.length ? head(title) + body.join("") : "";
+    return body.length ? head(t(title)) + body.join("") : "";
   };
   const costs = Object.keys(sk.stats)
     .filter((k) => k.startsWith("Cost"))
-    .map((k) => row(k, `Custo (${k.slice(4)})`, "", fmt(s(k), 1)));
+    .map((k) => row(k, t("Cost ({x})", { x: k.slice(4) }), "", fmt(s(k), 1)));
   return `<div data-skill="${i}">
-    <div class="calc-row sub"><span class="k">${esc(SKILL_KIND[sk.kind] ?? sk.kind)} · nível ${sk.level}${sk.quality ? ` · ${sk.quality}% qualidade` : ""}${slotLabel(sk.source)}</span></div>
-    ${has("GemLevel") ? row("GemLevel", "Nível da gem (com bónus)", "", fmt(s("GemLevel"))) : ""}
-    ${has("GemQuality") ? row("GemQuality", "Qualidade (com bónus)", "", `${fmt(s("GemQuality"))}%`) : ""}
-    ${block("Dano", [
-      has("DPS") ? row("DPS", "Dano por segundo (hit)", "dps", fmt(s("DPS"), 1)) : "",
+    <div class="calc-row sub"><span class="k">${esc(t(SKILL_KIND[sk.kind] ?? sk.kind))} · ${t("level")} ${sk.level}${sk.quality ? ` · ${sk.quality}% ${t("quality")}` : ""}${slotLabel(sk.source)}</span></div>
+    ${has("GemLevel") ? row("GemLevel", t("Gem level (with bonus)"), "", fmt(s("GemLevel"))) : ""}
+    ${has("GemQuality") ? row("GemQuality", t("Quality (with bonus)"), "", `${fmt(s("GemQuality"))}%`) : ""}
+    ${block("Damage", [
+      has("DPS") ? row("DPS", t("Damage per second (hit)"), "dps", fmt(s("DPS"), 1)) : "",
       has("DPSWithHit") && s("DPSWithHit") !== s("DPS") ? row("DPSWithHit", "DPS com chance de acerto", "dps", fmt(s("DPSWithHit"), 1)) : "",
-      has("AverageDamage") ? row("AverageDamage", "Dano médio (com crítico)", "dps", fmt(s("AverageDamage"), 1)) : "",
+      has("AverageDamage") ? row("AverageDamage", t("Average damage (with crit)"), "dps", fmt(s("AverageDamage"), 1)) : "",
       has("EffectiveDPS") ? row("EffectiveDPS", "DPS efetivo contra o inimigo (como o PoB)", "dps", fmt(s("EffectiveDPS"), 1)) : "",
-      has("EffectiveAverageDamage") ? row("EffectiveAverageDamage", "Dano médio efetivo contra o inimigo", "dps", fmt(s("EffectiveAverageDamage"), 1)) : "",
-      has("TotemDPS") ? row("TotemDPS", "DPS total dos totens (dano × cast rate do totem × nº de totens)", "dps", fmt(s("TotemDPS"), 1)) : "",
-      has("AverageHit") ? row("AverageHit", "Dano médio por golpe", "", fmt(s("AverageHit"), 1)) : "",
+      has("EffectiveAverageDamage") ? row("EffectiveAverageDamage", t("Effective average damage vs enemy"), "dps", fmt(s("EffectiveAverageDamage"), 1)) : "",
+      has("TotemDPS") ? row("TotemDPS", t("Total totem DPS (damage × totem cast rate × totems)"), "dps", fmt(s("TotemDPS"), 1)) : "",
+      has("AverageHit") ? row("AverageHit", t("Average damage per hit"), "", fmt(s("AverageHit"), 1)) : "",
       ...damageRows("", sk.damage),
       has("DoubleDamageChance") ? row("DoubleDamageChance", "Chance de dano duplo", "", `${fmt(s("DoubleDamageChance"), 2)}%`) : "",
       has("TripleDamageChance") ? row("TripleDamageChance", "Chance de dano triplo", "", `${fmt(s("TripleDamageChance"), 2)}%`) : "",
-      has("ProjectileCount") ? row("ProjectileCount", "Projéteis", "", fmt(s("ProjectileCount"), 2)) : "",
+      has("ProjectileCount") ? row("ProjectileCount", t("Projectiles"), "", fmt(s("ProjectileCount"), 2)) : "",
     ])}
-    ${block("Ailments e DoT", [
+    ${block("Ailments & DoT", [
       ...[["Bleed", "Bleed", "phys"], ["Poison", "Poison", "chaos"], ["Ignite", "Ignite", "fire"]].flatMap(([k, l, c]) =>
         has(`${k}DPS`) && s(`${k}DPS`) >= 0.1
           ? [
               row(`${k}DPS`, `${l} (DPS)`, c, fmt(s(`${k}DPS`), 1)),
               row(`${k}Chance`, `Chance de ${l.toLowerCase()} por golpe`, "", `${fmt(s(`${k}Chance`), 2)}%`),
-              row(`${k}Duration`, `Duração do ${l.toLowerCase()}`, "", `${fmt(s(`${k}Duration`), 2)}s`),
+              row(`${k}Duration`, t("{x} duration", { x: l.toLowerCase() }), "", `${fmt(s(`${k}Duration`), 2)}s`),
             ]
           : []
       ),
-      ...["Physical", "Fire", "Cold", "Lightning", "Chaos"].map((t) => (has(`${t}Dot`) ? row(`${t}Dot`, `DoT de ${DAMAGE_TYPES[t][0].toLowerCase()} (por segundo)`, DAMAGE_TYPES[t][1], fmt(s(`${t}Dot`), 1)) : "")),
+      ...["Physical", "Fire", "Cold", "Lightning", "Chaos"].map((dt) => (has(`${dt}Dot`) ? row(`${dt}Dot`, t("{x} DoT (per second)", { x: DAMAGE_TYPES[dt][0].toLowerCase() }), DAMAGE_TYPES[dt][1], fmt(s(`${dt}Dot`), 1)) : "")),
       has("TotalDot") && s("TotalDot") !== s("PhysicalDot") ? row("TotalDot", "DoT total", "dps", fmt(s("TotalDot"), 1)) : "",
       has("CombinedDPS") && s("CombinedDPS") - (s("DPSWithHit") ?? s("DPS") ?? 0) >= 0.1 ? row("CombinedDPS", "DPS combinado (golpes + ailments + DoT)", "dps", fmt(s("CombinedDPS"), 1)) : "",
-      has("CombinedAvg") ? row("CombinedAvg", "Dano médio combinado (golpe + ailments)", "dps", fmt(s("CombinedAvg"), 1)) : "",
+      has("CombinedAvg") ? row("CombinedAvg", t("Combined average damage (hit + ailments)"), "dps", fmt(s("CombinedAvg"), 1)) : "",
     ])}
-    ${block("Uso", [
-      has("Speed") ? row("Speed", sk.kind === "attack" ? "Ataques por segundo" : "Casts por segundo", "", fmt(s("Speed"), 2)) : "",
+    ${block("Usage", [
+      has("Speed") ? row("Speed", sk.kind === "attack" ? t("Attacks per second") : t("Casts per second"), "", fmt(s("Speed"), 2)) : "",
       has("Speed") && s("Speed") > 0 ? `<div class="calc-row"><span class="k">${sk.kind === "attack" ? "Tempo de ataque" : "Tempo de cast"}</span><span class="v">${fmt(1 / s("Speed"), 2)}s</span></div>` : "",
       has("Cooldown") ? row("Cooldown", "Cooldown", "", `${fmt(s("Cooldown"), 2)}s`) : "",
-      has("Duration") ? row("Duration", "Duração", "", `${fmt(s("Duration"), 2)}s`) : "",
-      has("DurationSecondary") ? row("DurationSecondary", "Duração secundária", "", `${fmt(s("DurationSecondary"), 2)}s`) : "",
+      has("Duration") ? row("Duration", t("Duration"), "", `${fmt(s("Duration"), 2)}s`) : "",
+      has("DurationSecondary") ? row("DurationSecondary", t("Secondary duration"), "", `${fmt(s("DurationSecondary"), 2)}s`) : "",
     ])}
-    ${block("Crítico", [
-      has("CritChance") ? row("CritChance", "Chance de crítico", "", `${fmt(s("CritChance"), 2)}%`) : "",
+    ${block(t("Critical"), [
+      has("CritChance") ? row("CritChance", t("Critical strike chance"), "", `${fmt(s("CritChance"), 2)}%`) : "",
       has("CritMultiplier") ? row("CritMultiplier", critLabel(r), "", critValue(r, s("CritMultiplier"))) : "",
     ])}
     ${block("Accuracy", [
       has("Accuracy") ? row("Accuracy", "Accuracy", "", fmt(s("Accuracy"))) : "",
-      has("HitChance") ? row("HitChance", "Chance de acerto (inimigo da Configuração)", "", `${fmt(s("HitChance"), 2)}%`) : "",
+      has("HitChance") ? row("HitChance", t("Hit chance (enemy from Config)"), "", `${fmt(s("HitChance"), 2)}%`) : "",
     ])}
-    ${block("Custo e reserva", [
+    ${block("Cost & reservation", [
       ...costs,
       has("ReservationSpirit") ? row("ReservationSpirit", "Reserva de Spirit", "spirit", fmt(s("ReservationSpirit"))) : "",
       has("ReservationMana") ? row("ReservationMana", "Reserva de mana", "mana", fmt(s("ReservationMana"))) : "",
@@ -337,7 +338,7 @@ function skillStatLine(sk) {
   const pr = g("ProjectileCount");
   if (pr != null && pr > 1) l2.push(`${fmt(pr)} proj`);
   const du = g("Duration");
-  if (du != null) l2.push(`${fmt(du, 1)}s duração`);
+  if (du != null) l2.push(`${fmt(du, 1)}s ${t("duration")}`);
   const cd = g("Cooldown");
   if (cd != null && cd > 0) l2.push(`${fmt(cd, 1)}s cd`);
   const mana = g("CostMana");
@@ -369,11 +370,11 @@ function pinHudHtml(r, sk) {
   const h = skillHeadline(sk);
   const sg = (k) => r.stats[k]?.value;
   const big = h.dmg
-    ? `<div class="calc-pin-dps"><span class="n">${fmtShort(h.val)}</span><span class="u">${h.avg ? "dano médio" : "DPS"}</span></div>`
+    ? `<div class="calc-pin-dps"><span class="n">${fmtShort(h.val)}</span><span class="u">${h.avg ? t("average damage") : "DPS"}</span></div>`
     : `<div class="calc-pin-dps"><span class="n">${esc(skillRole(sk) || "—")}</span></div>`;
   const srow = (label, v, d = 0) => (v != null ? `<div class="r"><span class="s">${esc(label)}</span><span class="n">${fmt(v, d)}</span></div>` : "");
   const build = [
-    srow("Vida", sg("Life")),
+    srow("Life", sg("Life")),
     sg("EnergyShield") > 0 ? srow("Energy Shield", sg("EnergyShield")) : "",
     srow("Mana", sg("Mana")),
     sg("Spirit") ? srow("Spirit", sg("Spirit")) : "",
@@ -382,12 +383,12 @@ function pinHudHtml(r, sk) {
   return `
     <div class="calc-pin-head">
       <span class="calc-pin-title">${skillIcon(sk)}<span>${esc(sk.name)}</span></span>
-      <button class="calc-pin-close" title="Desafixar">×</button>
+      <button class="calc-pin-close" title="${t("Unpin")}">×</button>
     </div>
     <div class="calc-pin-body">
       ${big}
       <div class="calc-pin-stats">${build}</div>
-      <div class="calc-pin-ref">skill de referência p/ a contribuição (hover nos items/nós/supports/auras)</div>
+      <div class="calc-pin-ref">${t("reference skill for the contribution (hover items/nodes/supports/auras)")}</div>
     </div>`;
 }
 
@@ -478,7 +479,8 @@ function skillsHtml(r) {
             .map((x, si) => {
               const bonus = (x.level_bonus ?? []).reduce((a, c) => a + c.value, 0);
               const cls = !x.applies ? "off" : x.minion ? "minion" : "";
-              return `<span class="${cls}" data-sup="${sel}:${si}">${esc(x.name)}${x.minion ? " <small>(minion)</small>" : ""}${bonus ? ` <small>+${bonus}</small>` : ""}</span>`;
+              const dps = x.id && x.applies ? `<small class="sup-dps" data-supdps="${sel}:${si}" title="${esc(t("DPS this support adds"))}"></small>` : "";
+              return `<span class="${cls}" data-sup="${sel}:${si}">${esc(x.name)}${x.minion ? " <small>(minion)</small>" : ""}${bonus ? ` <small>+${bonus}</small>` : ""}${dps}</span>`;
             })
             .join("")}</div>`
         : "";
@@ -516,14 +518,6 @@ function skillsHtml(r) {
 // Configuração (tab Configuration do PoB): opções relevantes pro build por
 // secção; `showAllConfig` mostra também as escondidas.
 let showAllConfig = false;
-const SECTION_LABEL = {
-  General: "Geral",
-  "Skill Options": "Opções de skills",
-  "When In Combat": "Em combate",
-  "For Effective DPS": "Pro DPS efetivo",
-  "Enemy Stats": "Inimigo",
-  "Custom Modifiers": "Mods personalizados",
-};
 function configInput(o) {
   const attrs = `data-cfg="${esc(o.var)}" data-kind="${esc(o.type)}"`;
   const tip = o.tooltip ? ` title="${esc(o.tooltip)}"` : "";
@@ -562,13 +556,13 @@ function configHtml(r) {
     .map((g) => {
       const key = `cfg:${g.title}`;
       const rows = g.items.map(configInput).join("");
-      return `<details class="calc-section" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}><summary class="calc-section-title">${esc(SECTION_LABEL[g.title] ?? g.title)}</summary>${rows}</details>`;
+      return `<details class="calc-section" data-key="${esc(key)}" ${openKeys.has(key) ? "open" : ""}><summary class="calc-section-title">${esc(t(g.title))}</summary>${rows}</details>`;
     })
     .join("");
   const key = "cfg";
   return `
     <details class="calc-panel calc-config" data-key="${key}" ${openKeys.has(key) ? "open" : ""}>
-      <summary class="calc-name">Configuração${userCount ? ` <small>(${userCount} alteradas)</small>` : ""}</summary>
+      <summary class="calc-name">${t("Config")}${userCount ? ` <small>(${userCount} ${t("changed")})</small>` : ""}</summary>
       <div class="calc-cfg-tools">
         <label><input type="checkbox" data-action="cfg-all" ${showAllConfig ? "checked" : ""}> mostrar todas</label>
         <button data-action="cfg-reset" class="btn">Repor tudo</button>
@@ -587,7 +581,7 @@ function ignoredHtml(r) {
     .join(" · ");
   return `
     <details class="calc-ignored">
-      <summary>Linhas ainda não contabilizadas (${r.ignored.length})</summary>
+      <summary>${t("Lines not yet counted ({n})", { n: r.ignored.length })}</summary>
       <div style="margin-top:4px;">${esc(summary)}</div>
       <table>${r.ignored
         .map((i) => `<tr><td>${esc(i.text)}</td><td style="color:var(--fg-3);">${esc(i.source)}</td><td class="why">${esc(i.reason)}</td></tr>`)
@@ -606,7 +600,7 @@ function tipHtml(stats, key) {
     ? rows
         .map((c) => `<div class="r"><span class="t">${label[c.type] ?? c.type}</span><span class="s">${esc(c.source)}</span><span class="n ${c.value < 0 ? "neg" : ""}">${val(c)}</span></div>`)
         .join("")
-    : `<div class="r"><span class="s">sem contribuições</span></div>`;
+    : `<div class="r"><span class="s">${t("no contributions")}</span></div>`;
   const totals = ["BASE", "INC", "MORE"]
     .map((t) => [t, rows.filter((c) => c.type === t)])
     .filter(([, l]) => l.length)
@@ -652,15 +646,15 @@ function calcStatsBlock(sk) {
   const rows = [];
   const add = (l, v) => v != null && v !== "" && rows.push(prop(l, v));
   const h = skillHeadline(sk);
-  if (g("AverageHit") != null) add("Golpe médio", fmt(g("AverageHit")));
-  if (h.avg) add("Dano médio", fmt(h.val));
+  if (g("AverageHit") != null) add(t("Average hit"), fmt(g("AverageHit")));
+  if (h.avg) add(t("Average damage"), fmt(h.val));
   else {
     const eff = g("EffectiveDPS") ?? g("DPS");
     add("DPS", eff != null ? fmt(eff) : null);
     const comb = g("CombinedDPS");
     if (comb != null && eff != null && Math.round(comb) !== Math.round(eff)) add("Combinado", fmt(comb));
   }
-  if (g("CritChance") != null) add("Crítico", `${fmt(g("CritChance"))}% / ${fmt(g("CritMultiplier") ?? 0)}%`);
+  if (g("CritChance") != null) add(t("Critical"), `${fmt(g("CritChance"))}% / ${fmt(g("CritMultiplier") ?? 0)}%`);
   if (g("Speed") != null) add("Velocidade", `${fmt(g("Speed"), 2)}/s`);
   const supl = (sk.supports ?? []).filter((x) => x.applies).map((x) => esc(x.name));
   const parts = [
@@ -669,7 +663,7 @@ function calcStatsBlock(sk) {
     supl.length ? `<div class="poe-descr">Supports: ${supl.join(", ")}</div>` : "",
   ].filter(Boolean);
   if (!parts.length) return "";
-  return `<div class="poe-tooltip gem calc-gemtip calc-extras"><div class="poe-header"><div>Cálculo</div></div><div class="poe-body">${parts.join('<div class="poe-sep"></div>')}</div></div>`;
+  return `<div class="poe-tooltip gem calc-gemtip calc-extras"><div class="poe-header"><div>${t("Calculation")}</div></div><div class="poe-body">${parts.join('<div class="poe-sep"></div>')}</div></div>`;
 }
 
 function skillTipHtml(sk) {
@@ -692,8 +686,8 @@ function skillTipHtml(sk) {
     g("CostMana") ? prop("Cost", `${fmt(g("CostMana"))} Mana${chan ? "/s" : ""}`) : "",
     g("Cooldown") ? prop("Cooldown Time", `${fmt(g("Cooldown"), 2)} sec`) : "",
     g("Speed") != null ? prop("Velocidade", `${fmt(g("Speed"), 2)} /s`) : "",
-    g("CritChance") != null ? prop("Crítico", `${fmt(g("CritChance"))}% / ${fmt(g("CritMultiplier") ?? 0)}%`) : "",
-    g("Duration") != null ? prop("Duração", `${fmt(g("Duration"), 1)} sec`) : "",
+    g("CritChance") != null ? prop(t("Critical"), `${fmt(g("CritChance"))}% / ${fmt(g("CritMultiplier") ?? 0)}%`) : "",
+    g("Duration") != null ? prop(t("Duration"), `${fmt(g("Duration"), 1)} sec`) : "",
   ].filter(Boolean).join("");
   const lines = (sk.stat_lines ?? []).map((l) => `<div class="poe-mod explicit ${lineDmgClass(l)}">${esc(l)}</div>`).join("");
   const dmg = (sk.damage ?? [])
@@ -703,8 +697,8 @@ function skillTipHtml(sk) {
   const rows = [];
   const add = (l, v) => v != null && v !== "" && rows.push(prop(l, v));
   const h = skillHeadline(sk);
-  if (g("AverageHit") != null) add("Golpe médio", fmt(g("AverageHit")));
-  if (h.avg) add("Dano médio", fmt(h.val));
+  if (g("AverageHit") != null) add(t("Average hit"), fmt(g("AverageHit")));
+  if (h.avg) add(t("Average damage"), fmt(h.val));
   else {
     const eff = g("EffectiveDPS") ?? g("DPS");
     add("DPS", eff != null ? fmt(eff) : null);
@@ -729,9 +723,9 @@ function skillTipHtml(sk) {
 }
 function supportTipHtml(x) {
   const bonus = (x.level_bonus ?? []).map((c) => `+${c.value} ${esc(c.source)}`).join(", ");
-  const status = !x.applies ? "não suporta esta skill" : x.minion ? "suporta o minion (ainda não calculado)" : "aplica a esta skill";
+  const status = !x.applies ? t("does not support this skill") : x.minion ? t("supports the minion (not yet calculated)") : t("applies to this skill");
   return `<div class="h">${esc(x.name)}</div><div class="b">
-    <div class="tip-sub">Support · nível ${x.level}</div>
+    <div class="tip-sub">Support · ${t("level")} ${x.level}</div>
     <div class="r"><span class="s">${status}</span></div>
     ${bonus ? `<div class="f">${bonus}</div>` : ""}
   </div>`;
@@ -764,7 +758,7 @@ function warningsHtml(r, data) {
       const need = Number(req.values?.[0]?.[0] ?? 0);
       if (!need) continue;
       if (req.name === "Level") {
-        if (level && level < need) warns.push(`${label}: requer nível ${need} (tens ${level}).`);
+        if (level && level < need) warns.push(t("{label}: requires level {need} (you have {level}).", { label, need, level }));
       } else {
         const key = /^str/i.test(req.name) ? "Str" : /^dex/i.test(req.name) ? "Dex" : /^int/i.test(req.name) ? "Int" : null;
         if (key && attr[key] < need) warns.push(`${label}: requer ${need} ${key} (tens ${Math.round(attr[key])}).`);
@@ -784,7 +778,7 @@ function warningsHtml(r, data) {
   const manaAvail = r.stats?.ManaUnreserved?.value ?? r.stats?.Mana?.value ?? 0;
   for (const sk of r.skills ?? []) {
     const cost = sk.stats?.CostMana?.value;
-    if (cost != null && manaAvail && cost > manaAvail) warns.push(`${sk.name}: custa ${Math.round(cost)} mana, só tens ${Math.round(manaAvail)} livres.`);
+    if (cost != null && manaAvail && cost > manaAvail) warns.push(t("{name}: costs {cost} mana, you only have {avail} free.", { name: sk.name, cost: Math.round(cost), avail: Math.round(manaAvail) }));
   }
   const uniq = [...new Set(warns)];
   if (!uniq.length) return ""; // sem avisos → não mostra card nenhum
@@ -799,7 +793,7 @@ export function renderCalculator(container, nav, arg) {
     <div class="calc">
       <h2 style="margin-top:0;">Build</h2>
       <div class="calc-toolbar">
-        <button data-action="back" class="btn" title="Voltar à personagem">← Personagem</button>
+        <button data-action="back" class="btn" title=t("Back to character")>← Personagem</button>
         <strong id="calc-charname" class="calc-charname"></strong>
         <div class="poe-swap" id="calc-swap" style="display:none;"><button data-set="1" class="active">I</button><button data-set="2">II</button></div>
         <button data-action="recalc" class="btn">Recalcular</button>
@@ -832,7 +826,7 @@ export function renderCalculator(container, nav, arg) {
     if (!name) return;
     lastCharacter = name;
     supContribCache.clear();
-    setStatus("a calcular...");
+    setStatus(t("calculating..."));
     try {
       result = await invoke("calculate_character", { name, weaponSet });
       // Gems cruas (p/ tooltip estilo jogo) + avisos (atributos/mana).
@@ -844,8 +838,8 @@ export function renderCalculator(container, nav, arg) {
       }
       gemMap = savedData ? buildGemMap(savedData, result.game) : new Map();
       nameLabel.textContent = `${name} · nv ${savedData?.level ?? "?"} ${savedData?.class ?? ""}`.trim();
-      const src = result.source === "pack" ? ` · dados de jogo do pacote offline (${result.fallback_reason ?? ""})` : "";
-      setStatus(`ligada ${result.linked_at ?? "?"} · ${result.lines_used} linhas usadas${src}`);
+      const src = result.source === "pack" ? ` · ${t("game data from offline pack")} (${result.fallback_reason ?? ""})` : "";
+      setStatus(t("linked {at} · {n} lines used", { at: result.linked_at ?? "?", n: result.lines_used }) + src);
       body.innerHTML = `
         ${warningsHtml(result, savedData)}
         <div class="calc-layout">
@@ -854,12 +848,13 @@ export function renderCalculator(container, nav, arg) {
             ${configHtml(result)}
             ${skillsHtml(result)}
             ${result.notes.map((n) => `<p class="calc-note warn">${esc(n)}</p>`).join("")}
-            <p class="calc-note">Passa o rato numa stat pra ver de onde vem. Penalidade de resistências, inimigo, charges e condições: painel Configuração (como no PoB). O DPS das skills ainda não conta o inimigo (resistências/armour).</p>
+            <p class="calc-note">${t("Hover a stat to see where it comes from. Resistance penalty, enemy, charges and conditions: Config panel (like PoB). Skill DPS doesn't count the enemy yet (resistances/armour).")}</p>
             ${ignoredHtml(result)}
           </div>
         </div>`;
       refreshPinHud(result);
       syncActiveBuild();
+      fillSupportDeltas();
     } catch (err) {
       result = null;
       body.innerHTML = `<p class="calc-note" style="color:var(--bad);">${esc(String(err))}</p>`;
@@ -951,6 +946,46 @@ export function renderCalculator(container, nav, arg) {
   // support. `source_contribution` com owner ("support", id).
   const supContribCache = new Map();
   let lastSupKey = null;
+
+  // DPS que cada support acrescenta à sua skill (override-diff tirando o
+  // support). Mostra "+X%" inline no chip, preenchido async. delta/sem =
+  // quanto MAIS dá (não a quota do total). Reusa supContribCache por item_id.
+  function supDpsIncrease(deltas) {
+    if (!Array.isArray(deltas)) return null;
+    const d = deltas.find((x) => ["CombinedDPS", "EffectiveDPS", "DPS", "AverageDamage"].includes(x.stat));
+    if (!d) return null;
+    const without = d.base - d.delta;
+    if (!(without > 0) || !(d.delta > 0)) return null;
+    return (d.delta / without) * 100;
+  }
+  async function fillSupportDeltas() {
+    if (!result || !charName) return;
+    for (const el of body.querySelectorAll(".sup-dps[data-supdps]")) {
+      const [si, xi] = el.dataset.supdps.split(":").map(Number);
+      const x = result.skills?.[si]?.supports?.[xi];
+      if (!x || !x.id || !x.applies) continue;
+      let deltas = supContribCache.get(x.id);
+      if (!Array.isArray(deltas)) {
+        try {
+          const sk = result.skills[si];
+          deltas = await invoke("source_contribution", {
+            name: charName, ownerType: "support", ownerId: x.id,
+            skillGroup: sk.group, skillName: sk.name, skillPart: sk.part ?? null, weaponSet,
+          });
+          supContribCache.set(x.id, deltas || []);
+        } catch (err) {
+          supContribCache.set(x.id, []);
+          logError("calculator.supdelta", err);
+          continue;
+        }
+      }
+      const inc = supDpsIncrease(deltas);
+      if (inc != null && isFinite(inc)) {
+        el.textContent = ` +${inc >= 100 ? Math.round(inc) : inc.toFixed(1)}%`;
+        el.classList.add("on");
+      }
+    }
+  }
   function showSupTip(si, xi, cx, cy) {
     const x = result?.skills?.[si]?.supports?.[xi];
     if (!x) {
