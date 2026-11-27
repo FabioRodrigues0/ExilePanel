@@ -1,0 +1,4932 @@
+//! ExilePanel — app GPUI nativo (Wave 2).
+//!
+//! Liga a UI nativa (crate `ui`, componentes reutilizáveis) à lógica pura
+//! (crate `core`, sem Tauri) por chamada de função direta — sem IPC. O ecrã
+//! Price Check renderiza um item REAL parseado por `core::price_check::parser`.
+
+mod auth;
+mod gems_screen;
+mod icons;
+mod items_screen;
+mod overview_screen;
+mod passive_tree;
+
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use core::account::character::{
+    list_builds, list_characters, list_saved, most_recent_build, touch_last_opened, BuildEntry,
+    CharacterSummary,
+};
+use core::account::stash::{list_tabs, StashTab};
+use core::calc::{calculate, CalcResult};
+use core::settings::AppSettings;
+
+use gpui::{
+    div, prelude::*, px, size, AnyElement, App, Bounds, Context, Entity, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions,
+};
+use gpui_platform::application;
+
+use core::price_check::parser::{is_gem, parse_item_text, ParsedItem};
+use core::price_check::trade::{
+    search_by_type_fuzzy, search_gem_price, search_item_price_with_ranges, GemFilterInput,
+    PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
+};
+use ui::{
+    components::*, theme::Theme, NumberInput, NumberInputEvent, TextEdit, TextEditEvent, FONT,
+};
+
+const FONTIN: &[u8] = include_bytes!("../../src/fonts/fontin-smallcaps.ttf");
+
+// Item de exemplo (texto de clipboard do jogo) para o ecrã renderizar sem o
+// jogo a correr. Em runtime o clipboard-watcher (R3) substitui isto.
+#[allow(dead_code)] // item de referência p/ dev; não usado em runtime
+const SAMPLE_ITEM: &str = "Item Class: Boots\n\
+Rarity: Rare\n\
+Rage Hoof\n\
+Serpentscale Boots\n\
+--------\n\
+Requirements:\n\
+Level: 55\n\
+Str: 40\n\
+Dex: 40\n\
+--------\n\
+Sockets: R-G-B W\n\
+--------\n\
+Item Level: 72\n\
+--------\n\
++86 to maximum Life\n\
+58% increased Armour and Evasion\n\
++34% to Cold Resistance\n\
++28% to Lightning Resistance\n\
+30% increased Movement Speed\n";
+
+// Ordem da sidebar: Builds em cima, Overview a seguir, Settings sempre em baixo
+// (renderizado colado ao fundo). O dispatch do conteúdo é por NOME (não índice),
+// logo reordenar aqui é seguro.
+const NAV_ITEMS: &[(&str, &str)] = &[
+    ("🧱", "Builds"),
+    ("📊", "Overview"),
+    ("🛡", "Items"),
+    ("💎", "Gems"),
+    ("💰", "Price Check"),
+    ("📦", "Stashes"),
+    ("🌳", "Árvore"),
+    ("⚙", "Settings"),
+];
+
+/// Índice de uma tab pelo nome (0 se não existir). Desacopla a ordem da sidebar
+/// da identidade do ecrã.
+pub(crate) fn nav_index(label: &str) -> usize {
+    NAV_ITEMS.iter().position(|(_, l)| *l == label).unwrap_or(0)
+}
+
+struct ExileApp {
+    theme: Theme,
+    active_tab: usize,
+    // Price Check: tab ativa (false = card do item, true = resultados do trade).
+    pc_show_trades: bool,
+    price: Entity<PriceCheck>,
+    stash_load: StashLoad,
+    char_load: CharLoad,
+    calc_load: CalcLoad,
+    /// Ecrã Gems: grupo de socket selecionado (mostra o detalhe de dano ao lado).
+    selected_skill: Option<i64>,
+    /// Ecrã Overview: grupo da skill principal escolhida (None = auto, a de maior
+    /// DPS). O header mostra o DPS dela e a lista de skills marca-a com o badge.
+    overview_main_group: Option<i64>,
+    /// Ecrã Items: item selecionado (mostra o detalhe/edição ao lado).
+    selected_item: Option<String>,
+    /// Ecrã Items: sub-tab ativa (0 = Equipar, 1 = Disponíveis).
+    items_subtab: u8,
+    passive_tree: passive_tree::PassiveTree,
+    /// Personagem cuja árvore real está carregada (p/ recarregar só quando muda).
+    /// Sentinela inicial garante que o 1º abrir do separador Árvore carrega a real.
+    tree_for_char: Option<String>,
+    /// Última posição do rato durante o arrasto da árvore (pan). None = não arrasta.
+    tree_pan_last: Option<gpui::Point<gpui::Pixels>>,
+    settings: AppSettings,
+    theme_name: String,
+    /// Ecrã Builds: builds guardadas, ordenadas por última abertura.
+    builds: Vec<BuildEntry>,
+    /// Conta GGG ligada (nome), se houver login.
+    account: Option<String>,
+    /// Linha de estado do ecrã Builds (erro de login/import ou "A importar…").
+    builds_status: Option<String>,
+    /// Login ou import a decorrer → desativa botões + mostra spinner.
+    busy: bool,
+    /// Caixa de pesquisa do ecrã Builds (criada à 1ª vez que se abre a tab).
+    builds_filter_input: Option<Entity<TextEdit>>,
+    /// Texto de filtro atual das builds (nome/classe, case-insensitive).
+    builds_filter: String,
+    /// Build à espera de confirmação de apagar (mostra Sim/Não na linha).
+    pending_delete: Option<String>,
+    /// Caixa de pesquisa da lista de personagens da conta (import API).
+    api_filter_input: Option<Entity<TextEdit>>,
+    api_filter: String,
+    /// A lista de personagens da conta (import) está expandida? Separa a
+    /// visibilidade no ecrã Builds do `char_load` (partilhado com Personagens).
+    api_list_open: bool,
+}
+
+enum TradeLoad {
+    Idle,
+    Loading,
+    Done(TradeSearch),
+    Err(String),
+}
+
+type TradeSlot = Arc<Mutex<Option<Result<TradeSearch, String>>>>;
+
+/// Direção do filtro de um stat na pesquisa: `Min` = itens com pelo menos aquele
+/// valor, `Max` = no máximo. Default `Min`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatMode {
+    Min,
+    Max,
+}
+
+/// Seleção de pesquisa de um stat: direção (min/max) + valor pesquisado. O valor
+/// arranca no roll do item; clicar [min]/[max] troca-o pela banda do tier.
+#[derive(Clone, Copy)]
+struct StatSel {
+    /// `None` = mod incluído na pesquisa SEM valor (procura "tem este mod",
+    /// qualquer valor). `Some(Min/Max)` = com limite (min=valor / só topo-tier).
+    bound: Option<StatMode>,
+    value: f64,
+}
+
+/// Estado partilhado do price-check entre a janela principal (tab 0) e a janela
+/// overlay (PopUp sobre o jogo). Um só clipboard-watcher alimenta ambas.
+struct PriceCheck {
+    item: Option<ParsedItem>,
+    parse_error: Option<String>,
+    trade_load: TradeLoad,
+    /// Mods INCLUÍDOS na pesquisa (índice → direção + valor). Ausente = desmarcado.
+    /// Reset a cada item novo; só mods com `stat_id` entram. Default = (Min, roll).
+    stat_modes: std::collections::HashMap<usize, StatSel>,
+    /// Banda do tier (lo, hi) por mod filtrável (resolvida da game DB no load).
+    /// Usada p/ os botões [min]/[max] porem o valor no fundo/topo do tier.
+    tier_bands: std::collections::HashMap<usize, (f64, f64)>,
+    /// Caixa de valor EDITÁVel por mod filtrável (ui::NumberInput). Criada no
+    /// load; o valor é a fonte da verdade da UI, sincronizado com stat_modes.
+    mod_inputs: std::collections::HashMap<usize, gpui::Entity<NumberInput>>,
+    /// Filtros de sockets / links do item (direção + quantidade). None = off.
+    sockets_sel: Option<(StatMode, u32)>,
+    links_sel: Option<(StatMode, u32)>,
+    quality_on: bool,
+    /// Campos de topo como toggle: incluir ou não na pesquisa. `base_on` liga o
+    /// tipo-base exato (default ligado); `ilvl_on`/`rarity_on` começam desligados.
+    /// Desligar o base → pesquisa só por stats (resultados muito mais largos).
+    base_on: bool,
+    class_on: bool,
+    ilvl_on: bool,
+    rarity_on: bool,
+    /// Filtros mudaram desde a última pesquisa (mostra "pesquisar de novo" no
+    /// botão). Evita re-pesquisar a cada clique (rate-limit).
+    filters_dirty: bool,
+    /// Weapon Filters: campo ("dps"/"pdps"/"edps"/"crit"/"aps"/"damage") →
+    /// (direção, valor do item). Ausente = não filtra por esse campo.
+    weapon_filters: std::collections::HashMap<&'static str, (StatMode, f64)>,
+    /// Filtros de GEM: nível / qualidade / corrupção (checkbox on/off).
+    gem_level_on: bool,
+    gem_quality_on: bool,
+    gem_corrupted_on: bool,
+    gem_imbued_on: bool,
+    /// Delta do item vs o equipado da personagem ativa (ponto 2).
+    delta_load: DeltaLoad,
+    /// Personagem contra quem se compara (definida no Calculator). None = sem delta.
+    active_char: Option<String>,
+    theme: Theme,
+}
+
+/// Resultado do delta HÍBRIDO (igual ao PoB): `local` = comparação item-vs-item
+/// dos stats LOCAIS do item (armour/evasion/ES, flat/increased locais) — ver
+/// `equipped_compare`; `build` = recalc da build com o item trocado p/ os stats
+/// GLOBAIS (DPS, dano, EHP, vida, resist…) cujo valor real depende da build —
+/// ver `item_delta_from_parsed`.
+struct DeltaResult {
+    local: Option<core::gamedata::EquippedCompare>,
+    build: Option<core::gamedata::ItemDelta>,
+    /// Delta inline por linha de mod (índice em ParsedItem.mods → (delta, pct)).
+    /// LOCAL → item-vs-item; GLOBAL → impacto na personagem (recalc). Linhas de
+    /// defesa local e globais não-aditivas (dano/DoT) não entram (o resumo cobre).
+    line_deltas: std::collections::HashMap<usize, (f64, f64)>,
+}
+
+/// Estado do cálculo do delta vs equipado.
+enum DeltaLoad {
+    Idle,
+    Computing,
+    Done(Box<DeltaResult>),
+    Err(String),
+}
+
+type DeltaSlot = Arc<Mutex<Option<Result<DeltaResult, String>>>>;
+
+impl DeltaLoad {
+    /// Comparação LOCAL item-vs-item (inline no card), quando calculada e existe.
+    fn compare(&self) -> Option<&core::gamedata::EquippedCompare> {
+        match self {
+            DeltaLoad::Done(d) => d.local.as_ref(),
+            _ => None,
+        }
+    }
+    /// Recalc da build (impacto global), quando calculado e existe.
+    fn build(&self) -> Option<&core::gamedata::ItemDelta> {
+        match self {
+            DeltaLoad::Done(d) => d.build.as_ref(),
+            _ => None,
+        }
+    }
+    /// Delta inline (delta, pct) da linha de mod `i`, já resolvido local/global.
+    fn line_delta_at(&self, i: usize) -> Option<(f64, f64)> {
+        match self {
+            DeltaLoad::Done(d) => d.line_deltas.get(&i).copied(),
+            _ => None,
+        }
+    }
+}
+
+impl PriceCheck {
+    fn new(theme: Theme) -> Self {
+        // Começa VAZIO (sem item de teste): o overlay só aparece ao copiar um
+        // item no jogo, e a tab mostra o aviso "Copia um item (Ctrl+C)…".
+        Self {
+            item: None,
+            parse_error: None,
+            trade_load: TradeLoad::Idle,
+            stat_modes: std::collections::HashMap::new(),
+            tier_bands: std::collections::HashMap::new(),
+            mod_inputs: std::collections::HashMap::new(),
+            sockets_sel: None,
+            links_sel: None,
+            quality_on: false,
+            base_on: true,
+            class_on: true,
+            ilvl_on: false,
+            rarity_on: false,
+            filters_dirty: false,
+            weapon_filters: std::collections::HashMap::new(),
+            gem_level_on: false,
+            gem_quality_on: false,
+            gem_corrupted_on: false,
+            gem_imbued_on: false,
+            delta_load: DeltaLoad::Idle,
+            active_char: None,
+            theme,
+        }
+    }
+
+    /// Parseia texto de clipboard do jogo e atualiza o item mostrado.
+    fn set_item_from_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        match parse_item_text(text, &auth::game()) {
+            Ok(it) => {
+                // Resolve a banda do tier de cada mod filtrável (game DB) e mete
+                // todos em Min com o valor = roll. property.* (defesas) também.
+                let game = auth::game();
+                let db = core::db::open_file(auth::game_db_path()).ok();
+                self.stat_modes.clear();
+                self.tier_bands.clear();
+                self.mod_inputs.clear();
+                self.filters_dirty = false;
+                let theme = self.theme.clone();
+                for (i, m) in it.mods.iter().enumerate() {
+                    let (Some(sid), Some(roll)) = (m.stat_id.as_deref(), m.value) else {
+                        continue;
+                    };
+                    // Banda do tier: 1º a game DB; senão a gama mostrada no texto
+                    // ("9(6-13)%" com advanced mod descriptions ligado); senão o
+                    // roll (sem banda → max = min). Sem isto, o botão [max] não
+                    // tinha para onde saltar e ficava igual ao [min].
+                    let band = db
+                        .as_ref()
+                        .and_then(|d| core::gamedata::tier_range_for_stat(d, &game, sid, roll))
+                        .or_else(|| parse_shown_band(&m.text))
+                        .unwrap_or((roll, roll));
+                    self.tier_bands.insert(i, band);
+                    // Mod LIGADO por defeito mas SEM valor (bound None) = procura
+                    // "tem este mod", qualquer valor. (Antes metia min=roll →
+                    // exigia todos os mods ≥ roll = ~0 resultados.) O user mete
+                    // valor clicando [min]/[max].
+                    self.stat_modes.insert(
+                        i,
+                        StatSel {
+                            bound: None,
+                            value: roll,
+                        },
+                    );
+                    // Caixa editável com o roll. Changed → atualiza o valor;
+                    // Committed (Enter) → repesquisa.
+                    let input = NumberInput::new(cx, roll);
+                    input.update(cx, |f, _| f.set_theme(theme.clone()));
+                    cx.subscribe(&input, move |pc, inp, ev, cx| {
+                        let v = match ev {
+                            NumberInputEvent::Changed(v) => (*v, false),
+                            NumberInputEvent::Committed(v) => (*v, true),
+                        };
+                        if let (Some(val), commit) = v {
+                            if let Some(sel) = pc.stat_modes.get_mut(&i) {
+                                sel.value = val;
+                            }
+                            if commit {
+                                if let Some(item) = pc.item.clone() {
+                                    pc.start_trade_search(item, cx);
+                                }
+                            }
+                        }
+                        let _ = inp;
+                    })
+                    .detach();
+                    self.mod_inputs.insert(i, input);
+                }
+                self.sockets_sel = None;
+                self.links_sel = None;
+                self.quality_on = false;
+                self.weapon_filters.clear();
+                self.gem_level_on = it.gem_level.is_some();
+                self.gem_quality_on = false;
+                self.gem_corrupted_on = true; // filtra sempre pela corrupção do item
+                self.gem_imbued_on = it.imbued; // só filtra imbued se a gem o for
+                self.item = Some(it);
+                self.parse_error = None;
+                self.trade_load = TradeLoad::Idle;
+                self.delta_load = DeltaLoad::Idle;
+            }
+            Err(e) => {
+                self.item = None;
+                self.parse_error = Some(e);
+                self.delta_load = DeltaLoad::Idle;
+            }
+        }
+    }
+
+    /// Se já houve pesquisa, repesquisa com a seleção atual (lista só muda ao
+    /// mexer num filtro). Depois `cx.notify()`.
+    /// Mudança de filtro (checkbox / min-max / toggle de topo): só atualiza a UI.
+    /// NÃO re-pesquisa — antes re-pesquisava a cada mudança e dava rate-limit
+    /// (429) na trade API. Agora cada nova pesquisa é explícita (botão
+    /// "Pesquisar no Trade"). Marca que os filtros mudaram desde a última busca.
+    fn research_if_searched(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.trade_load, TradeLoad::Idle) {
+            self.filters_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// Valor inicial (roll) de um mod filtrável — p/ repor ao marcar.
+    fn mod_roll(&self, i: usize) -> f64 {
+        self.item
+            .as_ref()
+            .and_then(|it| it.mods.get(i))
+            .and_then(|m| m.value)
+            .unwrap_or(0.0)
+    }
+
+    /// Alterna um mod (checkbox): inclui (Min, roll) / exclui o índice `i`.
+    fn toggle_mod(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.stat_modes.remove(&i).is_none() {
+            let value = self.mod_roll(i);
+            self.stat_modes.insert(i, StatSel { bound: None, value });
+        }
+        self.research_if_searched(cx);
+    }
+
+    /// Alterna um GRUPO de mods (linhas do mesmo affix, um só checkbox): se
+    /// alguma está incluída → tira todas; senão → inclui todas (Min, roll).
+    fn toggle_group(&mut self, indices: &[usize], cx: &mut Context<Self>) {
+        let any = indices.iter().any(|i| self.stat_modes.contains_key(i));
+        for &i in indices {
+            if any {
+                self.stat_modes.remove(&i);
+            } else {
+                let value = self.mod_roll(i);
+                self.stat_modes.insert(i, StatSel { bound: None, value });
+            }
+        }
+        self.research_if_searched(cx);
+    }
+
+    /// Botão [min]/[max] de um mod. AMBOS procuram itens com o stat PELO MENOS no
+    /// valor (bound `min` na API) — a diferença é o VALOR: `min` usa o roll do
+    /// item; `max` usa o TOPO do tier (só itens com o roll no máximo). Antes o
+    /// `max` punha o bound `max`=topo → trazia tudo (incl. abaixo) — bug.
+    fn set_mode(&mut self, i: usize, mode: StatMode, cx: &mut Context<Self>) {
+        let value = match mode {
+            StatMode::Min => self.mod_roll(i),
+            StatMode::Max => self
+                .tier_bands
+                .get(&i)
+                .map(|(_, hi)| *hi)
+                .unwrap_or_else(|| self.mod_roll(i)),
+        };
+        self.stat_modes.insert(
+            i,
+            StatSel {
+                bound: Some(mode),
+                value,
+            },
+        );
+        // Sincroniza a caixa editável com o novo valor.
+        if let Some(input) = self.mod_inputs.get(&i).cloned() {
+            input.update(cx, |f, cx| f.set_value(value, cx));
+        }
+        self.research_if_searched(cx);
+    }
+
+    /// Toggle dos campos de topo (tipo-base / item level / raridade): incluir ou
+    /// não na pesquisa. Desligar o base alarga muito (só por stats).
+    fn toggle_base(&mut self, cx: &mut Context<Self>) {
+        self.base_on = !self.base_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_class(&mut self, cx: &mut Context<Self>) {
+        self.class_on = !self.class_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_ilvl(&mut self, cx: &mut Context<Self>) {
+        self.ilvl_on = !self.ilvl_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_rarity(&mut self, cx: &mut Context<Self>) {
+        self.rarity_on = !self.rarity_on;
+        self.research_if_searched(cx);
+    }
+
+    /// Checkbox dos sockets: liga (Min, nº de sockets) / desliga.
+    fn toggle_sockets(&mut self, cx: &mut Context<Self>) {
+        self.sockets_sel = match self.sockets_sel {
+            Some(_) => None,
+            None => Some((
+                StatMode::Min,
+                self.item.as_ref().map_or(0, |i| i.socket_count),
+            )),
+        };
+        self.research_if_searched(cx);
+    }
+    fn set_sockets_mode(&mut self, mode: StatMode, cx: &mut Context<Self>) {
+        let n = self.item.as_ref().map_or(0, |i| i.socket_count);
+        self.sockets_sel = Some((mode, n));
+        self.research_if_searched(cx);
+    }
+    fn toggle_links(&mut self, cx: &mut Context<Self>) {
+        self.links_sel = match self.links_sel {
+            Some(_) => None,
+            None => Some((
+                StatMode::Min,
+                self.item.as_ref().map_or(0, |i| i.link_count),
+            )),
+        };
+        self.research_if_searched(cx);
+    }
+    fn set_links_mode(&mut self, mode: StatMode, cx: &mut Context<Self>) {
+        let n = self.item.as_ref().map_or(0, |i| i.link_count);
+        self.links_sel = Some((mode, n));
+        self.research_if_searched(cx);
+    }
+    fn toggle_quality(&mut self, cx: &mut Context<Self>) {
+        self.quality_on = !self.quality_on;
+        self.research_if_searched(cx);
+    }
+    /// Weapon filter: liga (Min, valor do item) / desliga o campo.
+    fn toggle_weapon(&mut self, field: &'static str, value: f64, cx: &mut Context<Self>) {
+        if self.weapon_filters.remove(field).is_none() {
+            self.weapon_filters.insert(field, (StatMode::Min, value));
+        }
+        self.research_if_searched(cx);
+    }
+    /// Weapon filter: define a direção (min/max) do campo, incluindo-o.
+    fn set_weapon_mode(
+        &mut self,
+        field: &'static str,
+        mode: StatMode,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.weapon_filters.insert(field, (mode, value));
+        self.research_if_searched(cx);
+    }
+    fn toggle_gem_level(&mut self, cx: &mut Context<Self>) {
+        self.gem_level_on = !self.gem_level_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_gem_quality(&mut self, cx: &mut Context<Self>) {
+        self.gem_quality_on = !self.gem_quality_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_gem_imbued(&mut self, cx: &mut Context<Self>) {
+        self.gem_imbued_on = !self.gem_imbued_on;
+        self.research_if_searched(cx);
+    }
+    fn toggle_gem_corrupted(&mut self, cx: &mut Context<Self>) {
+        self.gem_corrupted_on = !self.gem_corrupted_on;
+        self.research_if_searched(cx);
+    }
+
+    /// Mods incluídos na pesquisa → (stat_id, valor, direção). Valor e banda já
+    /// resolvidos (não precisa de DB no worker).
+    fn selected_mods(&self) -> Vec<(String, f64, Option<StatMode>)> {
+        let Some(item) = &self.item else {
+            return vec![];
+        };
+        self.stat_modes
+            .iter()
+            .filter_map(|(i, sel)| {
+                let id = item.mods.get(*i)?.stat_id.clone()?;
+                Some((id, sel.value, sel.bound))
+            })
+            .collect()
+    }
+
+    /// Calcula o delta do item atual vs o equipado da personagem ativa (thread,
+    /// ~260ms — não bloqueia a UI). Precisa de `active_char`.
+    fn start_delta(&mut self, cx: &mut Context<Self>) {
+        let (Some(name), Some(item)) = (self.active_char.clone(), self.item.clone()) else {
+            return;
+        };
+        // Flasks/gems não são gear equipável num slot comparável → comparar à
+        // build não faz sentido (comparava à arma por defeito). Sem delta.
+        let class = item.item_class.to_lowercase();
+        if class.contains("flask") || class.contains("gem") {
+            self.delta_load = DeltaLoad::Idle;
+            return;
+        }
+        self.delta_load = DeltaLoad::Computing;
+        let slot: DeltaSlot = Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        let game = auth::game();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                // Report híbrido por-linha: LOCAL (item-vs-item) + GLOBAL (recalc
+                // da build, com weapon set corrigido + DoT/skill principal).
+                let rep = core::gamedata::item_line_deltas(
+                    &conn, &game_db, &game, &item, &name, 0, None, None, None, None,
+                )?;
+                // Lookup inline por linha: defesas locais ficam de fora (já no
+                // total property.*); locais → item-vs-item; globais → char_delta.
+                let mut line_deltas = std::collections::HashMap::new();
+                for ld in &rep.lines {
+                    if is_local_defence(&ld.text) {
+                        continue;
+                    }
+                    let d = if ld.local {
+                        ld.local_delta
+                    } else {
+                        ld.char_delta.as_ref().map(|s| (s.delta, s.pct))
+                    };
+                    if let Some(v) = d {
+                        line_deltas.insert(ld.index, v);
+                    }
+                }
+                Ok(DeltaResult {
+                    local: rep.local,
+                    build: Some(rep.build),
+                    line_deltas,
+                })
+            })();
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |pc, cx| {
+                    pc.delta_load = match res {
+                        Ok(r) => DeltaLoad::Done(Box::new(r)),
+                        Err(e) => DeltaLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// R3 — observa o clipboard: a cada 700ms lê; se mudou e parece item do jogo
+    /// ("Rarity:"), re-parseia via `core` e notifica. Sem IPC. Corre uma vez.
+    fn start_clipboard_watch(&mut self, cx: &mut Context<Self>) {
+        // Tempo que o overlay fica visível após o último item (a não ser que o
+        // rato esteja por cima — pausa a leitura).
+        const OVERLAY_TIMEOUT: Duration = Duration::from_secs(12);
+        // Partilhado com a OverlayView: true enquanto o rato está sobre o card.
+        let hovered = Arc::new(AtomicBool::new(false));
+        // Contador de "copiou agora" (XFIXES). Sobe a cada Ctrl+C mesmo com texto
+        // igual → re-check do mesmo item re-dispara. Se o XFIXES falhar, o
+        // contador fica a 0 e cai-se no dedup de texto (itens diferentes ok).
+        let clip_gen = spawn_clipboard_monitor();
+
+        cx.spawn(async move |this, cx| {
+            let mut last = String::new();
+            let mut last_gen = clip_gen.load(Ordering::Relaxed);
+            let mut overlay: Option<gpui::WindowHandle<OverlayView>> = None;
+            let mut shown_at: Option<Instant> = None;
+
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+
+                // Se o overlay foi fechado pelo utilizador (botão ✕), o handle
+                // fica morto → limpa p/ poder reabrir no próximo item copiado.
+                if let Some(h) = overlay.as_ref() {
+                    let alive = cx.update(|app| h.update(app, |_, _, _| ()).is_ok());
+                    if !alive {
+                        overlay = None;
+                        shown_at = None;
+                    }
+                }
+
+                // Auto-hide: fecha o overlay passado o timeout (se não estiver sob o rato).
+                if let (Some(h), Some(t)) = (overlay.as_ref(), shown_at) {
+                    if t.elapsed() > OVERLAY_TIMEOUT && !hovered.load(Ordering::Relaxed) {
+                        let h = *h;
+                        let _ = cx.update(|app| {
+                            let _ = h.update(app, |_, window, _| window.remove_window());
+                        });
+                        overlay = None;
+                        shown_at = None;
+                    }
+                }
+
+                let text = cx.update(|app| app.read_from_clipboard().and_then(|c| c.text()));
+                let Some(t) = text else { continue };
+                // Dispara se: o clipboard foi RE-COPIADO (gen subiu, via XFIXES —
+                // apanha o mesmo item outra vez) OU o texto mudou (fallback sem
+                // XFIXES). Idle (nada mudou) não dispara.
+                let gen = clip_gen.load(Ordering::Relaxed);
+                let triggered = gen != last_gen || t != last;
+                last_gen = gen;
+                // "Item Class:" está em TODOS os items copiados (até os sem
+                // "Rarity:", ex. Viscera) → marcador universal de texto de item.
+                if !triggered || !t.contains("Item Class:") {
+                    continue;
+                }
+                last = t.clone();
+                if this
+                    .update(cx, |pc, cx| {
+                        pc.set_item_from_text(&t, cx);
+                        pc.start_delta(cx); // delta vs equipado (se houver char ativa)
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+
+                // Abre o overlay (sobre o jogo) se ainda não estiver aberto.
+                if overlay.is_none() {
+                    let Some(price) = this.upgrade() else { break };
+                    let hov = hovered.clone();
+                    overlay = cx.update(|app| {
+                        app.open_window(overlay_window_options(app), move |_, cx| {
+                            cx.new(|cx| OverlayView::new(price, hov, cx))
+                        })
+                        .ok()
+                    });
+                }
+                shown_at = Some(Instant::now());
+            }
+        })
+        .detach();
+    }
+
+    /// Busca preços no Trade oficial (sem auth) p/ o item atual, filtrando pelos
+    /// mods MARCADOS (checkboxes). Desmarcar um mod → repesquisa sem ele.
+    fn start_trade_search(&mut self, parsed: ParsedItem, cx: &mut Context<Self>) {
+        self.trade_load = TradeLoad::Loading;
+        self.filters_dirty = false;
+        let mods = self.selected_mods();
+        let item_type = parsed
+            .base_type
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| parsed.name.clone());
+        // Modo de pesquisa: gem (misc_filters por nome), por-nome (base não é um
+        // `type` válido, ex. Viscera), ou normal (base + ranges por tier).
+        let gem_mode = is_gem(&parsed.item_class);
+        // Viscera (PoE1, mecânica Wickerman): o NOME é a base pesquisável no
+        // trade ("Goatman's Horn"); a linha a seguir ("Head") é a parte do
+        // corpo, NÃO um `type` válido. Pesquisa-se por NOME mas COM os filtros
+        // de stat (o implicit) — por isso vai pelo caminho normal (stats), não
+        // pelo fuzzy (que ignora stats).
+        let is_viscera = parsed.item_class.to_lowercase().contains("viscera");
+        let has_base = parsed.base_type.as_deref().is_some_and(|s| !s.is_empty());
+        let gem_name = parsed.name.clone();
+        let gem_filter = GemFilterInput {
+            gem_level: self.gem_level_on.then_some(parsed.gem_level).flatten(),
+            quality: self.gem_quality_on.then_some(parsed.quality).flatten(),
+            corrupted: self.gem_corrupted_on.then_some(parsed.corrupted),
+            imbued: self.gem_imbued_on.then_some(parsed.imbued),
+        };
+        // Sockets/links do item (checkbox + min/max): monta se algum ligado. A
+        // trade API usa um só modo p/ os dois → usa o dos sockets se existir.
+        let socket_filter = (self.sockets_sel.is_some() || self.links_sel.is_some()).then(|| {
+            let mode = self
+                .sockets_sel
+                .or(self.links_sel)
+                .map(|(m, _)| m)
+                .unwrap_or(StatMode::Min);
+            SocketFilterInput {
+                sockets: self.sockets_sel.map(|(_, n)| n),
+                links: self.links_sel.map(|(_, n)| n),
+                mode: match mode {
+                    StatMode::Min => "min",
+                    StatMode::Max => "max",
+                }
+                .into(),
+            }
+        });
+        // Ranges dos mods (valor já resolvido com a banda do tier no load/clique):
+        // Min → só `min`, Max → só `max`.
+        // bound None → sem valor (só "tem este mod"). Some(Min/Max) → min=valor
+        // (o valor já vem resolvido: Min=roll, Max=topo do tier). Assim "max" =
+        // só itens com o roll no máximo; checked sem min/max = qualquer valor.
+        let ranges: Vec<StatRangeInput> = mods
+            .iter()
+            .map(|(id, value, bound)| StatRangeInput {
+                id: id.clone(),
+                min: bound.map(|_| *value),
+                max: None,
+            })
+            .collect();
+        // Filtro de qualidade do ITEM (checkbox) → misc_filters.quality (reusa
+        // GemFilterInput, que só preenche misc_filters; o type continua a base).
+        let item_misc = self.quality_on.then(|| GemFilterInput {
+            gem_level: None,
+            quality: parsed.quality,
+            corrupted: None,
+            imbued: None,
+        });
+        // Weapon Filters (DPS/pDPS/eDPS/APS/Crit/Damage) a partir do estado.
+        let weapon_filter = (!self.weapon_filters.is_empty()).then(|| {
+            let mut wf = core::price_check::trade::WeaponFilterInput::default();
+            for (field, (mode, value)) in &self.weapon_filters {
+                let range = match mode {
+                    StatMode::Min => (Some(*value), None),
+                    StatMode::Max => (None, Some(*value)),
+                };
+                match *field {
+                    "dps" => wf.dps = Some(range),
+                    "pdps" => wf.pdps = Some(range),
+                    "edps" => wf.edps = Some(range),
+                    "crit" => wf.crit = Some(range),
+                    "aps" => wf.aps = Some(range),
+                    "damage" => wf.damage = Some(range),
+                    _ => {}
+                }
+            }
+            wf
+        });
+        // Campos de topo como toggle: base só entra se `base_on`; ilvl só se
+        // `ilvl_on` (mínimo = ilvl do item).
+        // Viscera: o `type` de trade é o NOME ("Goatman's Horn"), não a base
+        // "Head" (que o parser lê na linha a seguir). As partes Viscera são
+        // `type` válidos na categoria "viscera" (confirmado na API PoE1), por
+        // isso NÃO é name_search — vai no campo `type`, com os stats.
+        let base_type_arg = if is_viscera {
+            self.base_on.then(|| parsed.name.clone())
+        } else {
+            self.base_on.then(|| item_type.clone())
+        };
+        let name_search = false;
+        let ilvl_filter = self
+            .ilvl_on
+            .then_some(parsed.item_level)
+            .flatten()
+            .map(|lv| core::price_check::trade::IlvlFilterInput {
+                value: lv as u32,
+                mode: "min".into(),
+            });
+        // Categoria (ex. "weapon.wand") p/ manter a pesquisa no mesmo tipo de
+        // item mesmo sem o base exato — senão uma arma trazia amuletos.
+        let category_arg = self
+            .class_on
+            .then(|| {
+                core::price_check::trade::category_for_class(&auth::game(), &parsed.item_class)
+            })
+            .flatten();
+        let slot: TradeSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        let league = auth::league();
+        let game = auth::game();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::new();
+                if gem_mode {
+                    search_gem_price(&client, &league, &game, &gem_name, &gem_filter).await
+                } else if !has_base {
+                    search_by_type_fuzzy(&client, &league, &game, &gem_name).await
+                } else {
+                    search_item_price_with_ranges(
+                        &client,
+                        &league,
+                        &game,
+                        base_type_arg.as_deref(),
+                        &ranges,
+                        ilvl_filter.as_ref(),
+                        socket_filter.as_ref(),
+                        item_misc.as_ref(),
+                        weapon_filter.as_ref(),
+                        category_arg,
+                        name_search,
+                    )
+                    .await
+                }
+            });
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |pc, cx| {
+                    pc.trade_load = match res {
+                        Ok(v) => TradeLoad::Done(v),
+                        Err(e) => TradeLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+}
+
+/// Estado do ecrã Calculator: escolher personagem (DB local) → calcular (core::calc).
+pub(crate) enum CalcLoad {
+    Idle,
+    Pick(Vec<CharacterSummary>),
+    Calculating(String),
+    Done(Box<CalcResult>),
+    Err(String),
+}
+
+type CalcSlot = Arc<Mutex<Option<Result<CalcResult, String>>>>;
+
+/// Estado de carregamento dos stashes live (API GGG via core::account).
+enum StashLoad {
+    Idle,
+    Loading,
+    Done(Vec<StashTab>),
+    Err(String),
+}
+
+enum CharLoad {
+    Idle,
+    Loading,
+    Done(Vec<CharacterSummary>),
+    Err(String),
+}
+
+type StashSlot = Arc<Mutex<Option<Result<Vec<StashTab>, String>>>>;
+type CharSlot = Arc<Mutex<Option<Result<Vec<CharacterSummary>, String>>>>;
+
+impl ExileApp {
+    fn new(price: Entity<PriceCheck>, initial_tab: usize) -> Self {
+        let theme_name = auth::theme_name();
+        let mut app = Self {
+            theme: Theme::by_name(&theme_name),
+            theme_name,
+            active_tab: initial_tab,
+            pc_show_trades: false,
+            price,
+            stash_load: StashLoad::Idle,
+            char_load: CharLoad::Idle,
+            calc_load: CalcLoad::Idle,
+            selected_skill: None,
+            overview_main_group: None,
+            selected_item: None,
+            items_subtab: 0,
+            passive_tree: passive_tree::PassiveTree::load_from_core(&auth::game(), None)
+                .unwrap_or_else(|e| {
+                    eprintln!("[tree] load_from_core falhou (fallback sintético): {e}");
+                    passive_tree::PassiveTree::new()
+                }),
+            tree_for_char: Some("\0__unloaded__".to_string()),
+            tree_pan_last: None,
+            settings: auth::settings(),
+            builds: vec![],
+            account: auth::account_name(),
+            builds_status: None,
+            busy: false,
+            builds_filter_input: None,
+            builds_filter: String::new(),
+            pending_delete: None,
+            api_filter_input: None,
+            api_filter: String::new(),
+            api_list_open: false,
+        };
+        app.reload_builds();
+        app
+    }
+
+    /// Relê as builds guardadas da DB local (sync, rápido). Mantém a lista do
+    /// ecrã Builds ordenada por última abertura.
+    fn reload_builds(&mut self) {
+        let game = auth::game();
+        self.builds = core::db::open_file(auth::user_db_path())
+            .and_then(|conn| list_builds(&conn, &game))
+            .unwrap_or_default();
+    }
+
+    /// Abre uma build: marca-a como aberta agora, define-a como personagem ativa,
+    /// arranca o cálculo e salta para a Personagens (a "overview" da build).
+    fn open_build(&mut self, name: String, cx: &mut Context<Self>) {
+        let game = auth::game();
+        if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
+            let _ = touch_last_opened(&conn, &game, &name);
+        }
+        self.reload_builds();
+        self.start_calc(name, cx); // define active_char + calcula (p/ Overview)
+        self.active_tab = nav_index("Overview");
+        cx.notify();
+    }
+
+    /// Apaga uma build (snapshot + ligações + config). `pending_delete` dá a
+    /// confirmação Sim/Não na linha antes de chegar aqui.
+    fn delete_build(&mut self, name: String, cx: &mut Context<Self>) {
+        let game = auth::game();
+        if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
+            match core::account::character::delete_character(&conn, &game, &name) {
+                Ok(_) => self.builds_status = Some(format!("Build '{name}' apagada.")),
+                Err(e) => self.builds_status = Some(format!("Erro a apagar: {e}")),
+            }
+        }
+        self.pending_delete = None;
+        // Se era a personagem ativa, deixa de o ser.
+        self.price.update(cx, |pc, _| {
+            if pc.active_char.as_deref() == Some(name.as_str()) {
+                pc.active_char = None;
+            }
+        });
+        self.reload_builds();
+        cx.notify();
+    }
+
+    /// Fecha a lista de personagens da conta (mostra só as builds guardadas).
+    fn collapse_api_list(&mut self, cx: &mut Context<Self>) {
+        self.api_list_open = false;
+        self.api_filter_input = None;
+        self.api_filter.clear();
+        cx.notify();
+    }
+
+    /// Login OAuth (abre o browser do sistema). Numa thread com runtime tokio.
+    fn start_login(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.builds_status = Some("A abrir o browser para ligares a conta GGG…".into());
+        let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("runtime: {e}"))?;
+                rt.block_on(auth::login())
+            })();
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.busy = false;
+                    match res {
+                        Ok(name) => {
+                            app.account = if name.is_empty() {
+                                auth::account_name()
+                            } else {
+                                Some(name)
+                            };
+                            app.builds_status = Some("Conta ligada.".into());
+                        }
+                        Err(e) => app.builds_status = Some(format!("Login falhou: {e}")),
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn do_logout(&mut self, cx: &mut Context<Self>) {
+        auth::logout();
+        self.account = None;
+        self.builds_status = Some("Sessão terminada.".into());
+        cx.notify();
+    }
+
+    /// Importa a build do código PoB que está no clipboard (sem precisar de campo
+    /// de texto). Nome = ascendência/classe do XML, ou timestamp se não der.
+    fn import_pob_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(code) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.builds_status = Some("Clipboard vazio — copia o código PoB primeiro.".into());
+            cx.notify();
+            return;
+        };
+        let code = code.trim().to_string();
+        if code.is_empty() {
+            self.builds_status = Some("Clipboard vazio — copia o código PoB primeiro.".into());
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.builds_status = Some("A importar build do PoB…".into());
+        let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let mut conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                let xml = core::account::pob_import::decode(&code)?;
+                // Nome vem do XML (ascendência/classe), único na DB.
+                let name = unique_build_name(&conn, &pob_build_name(&xml));
+                let mut build = core::account::pob_import::convert(&xml, &game_db, &name)?;
+                core::account::pob_import::fill_icons(&conn, &build.game, &mut build.data);
+                build.data["pobCode"] = serde_json::Value::String(code.clone());
+                core::account::character::save_character(&conn, &build.game, &build.data)?;
+                conn.execute(
+                    "INSERT INTO character_config (game, character, input) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(game, character) DO UPDATE SET input = excluded.input",
+                    (
+                        &build.game,
+                        &name,
+                        serde_json::Value::Object(build.config.clone()).to_string(),
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+                let link = core::gamedata::link_saved_character(
+                    &mut conn,
+                    &game_db,
+                    &build.game,
+                    &name,
+                    "admin",
+                );
+                // Marca aberta agora (fica em topo da lista).
+                let _ = touch_last_opened(&conn, &build.game, &name);
+                match link {
+                    Ok(_) => Ok(name.clone()),
+                    // A build fica guardada mesmo sem ligar (relink depois).
+                    Err(e) => Err(format!("build '{name}' importada mas não ligada: {e}")),
+                }
+            })();
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.busy = false;
+                    app.reload_builds();
+                    match res {
+                        Ok(name) => {
+                            app.builds_status = Some(format!("Build '{name}' importada."));
+                            app.open_build(name, cx);
+                        }
+                        Err(e) => app.builds_status = Some(e),
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Importa uma personagem da conta GGG (API) pelo nome e liga-a.
+    fn import_api_char(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.builds_status = Some(format!("A importar '{name}' da conta…"));
+        let game = auth::game();
+        let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("runtime: {e}"))?;
+                let data = rt.block_on(async {
+                    let client = reqwest::Client::new();
+                    let token = auth::access_token(&client).await?;
+                    core::account::character::fetch_character(&client, &token, &game, &name).await
+                })?;
+                let mut conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                core::account::character::save_character(&conn, &game, &data)?;
+                let link = core::gamedata::link_saved_character(
+                    &mut conn, &game_db, &game, &name, "admin",
+                );
+                let _ = touch_last_opened(&conn, &game, &name);
+                match link {
+                    Ok(_) => Ok(name.clone()),
+                    Err(e) => Err(format!("'{name}' importada mas não ligada: {e}")),
+                }
+            })();
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.busy = false;
+                    app.reload_builds();
+                    match res {
+                        Ok(name) => {
+                            app.builds_status = Some(format!("'{name}' importada."));
+                            app.collapse_api_list(cx); // fecha a lista da conta
+                            app.open_build(name, cx);
+                        }
+                        Err(e) => app.builds_status = Some(e),
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Dispara o fetch dos stashes live numa thread com runtime tokio próprio
+    /// (reqwest é async e não corre no executor do gpui). O resultado chega por
+    /// um slot partilhado que um poll no executor do gpui lê e passa ao estado.
+    fn start_stash_fetch(&mut self, cx: &mut Context<Self>) {
+        self.stash_load = StashLoad::Loading;
+        let slot: StashSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::new();
+                let token = auth::access_token(&client).await?;
+                let league = auth::league();
+                list_tabs(&client, &token, &league).await
+            });
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let done = this.update(cx, |app, cx| {
+                    app.stash_load = match res {
+                        Ok(tabs) => StashLoad::Done(tabs),
+                        Err(e) => StashLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                let _ = done;
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Fetch de personagens live (mesmo padrão thread-tokio + poll do stash).
+    fn start_char_fetch(&mut self, cx: &mut Context<Self>) {
+        self.char_load = CharLoad::Loading;
+        let slot: CharSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::new();
+                let token = auth::access_token(&client).await?;
+                let game = auth::game();
+                list_characters(&client, &token, &game).await
+            });
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.char_load = match res {
+                        Ok(chars) => CharLoad::Done(chars),
+                        Err(e) => CharLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn render_characters(&self) -> impl IntoElement {
+        let th = &self.theme;
+        match &self.char_load {
+            CharLoad::Idle | CharLoad::Loading => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(spinner(th, Some("A carregar personagens…")))
+                .into_any_element(),
+            CharLoad::Err(e) => div()
+                .p_3()
+                .text_color(th.bad)
+                .font_family(FONT)
+                .child(e.clone())
+                .into_any_element(),
+            CharLoad::Done(chars) => {
+                let mut col = div().flex().flex_col().gap_1().p_3().child(
+                    div()
+                        .text_color(th.c_rare)
+                        .font_family(FONT)
+                        .text_size(px(15.0))
+                        .pb_1()
+                        .child(format!("Personagens ({})", chars.len())),
+                );
+                for c in chars {
+                    let league = c.league.clone().unwrap_or_default();
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(th.line_0)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_color(if c.current { th.c_rare } else { th.fg_0 })
+                                            .font_family(FONT)
+                                            .child(c.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(th.ramp_3)
+                                            .font_family(FONT)
+                                            .text_size(px(11.0))
+                                            .child(format!("Nv {} {}", c.level, c.class)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(th.ramp_3)
+                                    .font_family(FONT)
+                                    .text_size(px(11.0))
+                                    .child(league),
+                            ),
+                    );
+                }
+                col.into_any_element()
+            }
+        }
+    }
+
+    /// Ecrã Builds (estilo pob-redux): login GGG + import (API/PoB) + lista de
+    /// builds guardadas ordenada por última abertura (abrir = ir à Personagens).
+    fn render_builds(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        let busy = self.busy;
+
+        // ── Bloco da conta (login/logout) ──
+        let account_block = match &self.account {
+            Some(name) => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT)
+                        .text_color(th.fg_0)
+                        .child(format!("Conta GGG: {name}")),
+                )
+                .child(builds_btn(
+                    th,
+                    "logout",
+                    "Terminar sessão",
+                    !busy,
+                    cx.listener(|app, _, _, cx| app.do_logout(cx)),
+                )),
+            None => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT)
+                        .text_color(th.ramp_3)
+                        .child("Sem conta ligada"),
+                )
+                .child(builds_btn(
+                    th,
+                    "login",
+                    "Ligar conta GGG",
+                    !busy,
+                    cx.listener(|app, _, _, cx| app.start_login(cx)),
+                )),
+        };
+
+        // ── Bloco de import ──
+        let mut import_block =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().flex().items_center().gap_2().child(builds_btn(
+                    th,
+                    "imp-pob",
+                    "Importar código PoB (do clipboard)",
+                    !busy,
+                    cx.listener(|app, _, _, cx| app.import_pob_from_clipboard(cx)),
+                )));
+        if self.account.is_some() {
+            // Import da conta: lista de personagens live com botão Importar.
+            let api_section = if !self.api_list_open {
+                div().child(builds_btn(
+                    th,
+                    "load-api",
+                    "Carregar personagens da conta",
+                    !busy,
+                    cx.listener(|app, _, _, cx| {
+                        app.api_list_open = true;
+                        if matches!(app.char_load, CharLoad::Idle) {
+                            app.start_char_fetch(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }),
+                ))
+            } else {
+                match &self.char_load {
+                    CharLoad::Idle | CharLoad::Loading => {
+                        div().child(spinner(th, Some("A carregar personagens…")))
+                    }
+                    CharLoad::Err(e) => div().text_color(th.bad).font_family(FONT).child(e.clone()),
+                    CharLoad::Done(chars) => {
+                        // Muitas personagens → pesquisa + lista scrollável.
+                        let f = self.api_filter.trim().to_lowercase();
+                        let shown: Vec<&CharacterSummary> = chars
+                            .iter()
+                            .filter(|c| {
+                                f.is_empty()
+                                    || c.name.to_lowercase().contains(&f)
+                                    || c.class.to_lowercase().contains(&f)
+                            })
+                            .collect();
+                        let header = div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(FONT)
+                                    .text_size(px(12.0))
+                                    .text_color(th.ramp_3)
+                                    .child(format!(
+                                        "Personagens da conta ({}/{})",
+                                        shown.len(),
+                                        chars.len()
+                                    )),
+                            )
+                            .child(div().w(px(200.0)).child(match &self.api_filter_input {
+                                Some(inp) => inp.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            }));
+                        let mut list = div()
+                            .id("api-list")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_h(px(220.0))
+                            .overflow_y_scroll();
+                        for c in shown {
+                            let name = c.name.clone();
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px_2()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(th.line_0)
+                                    .child(div().font_family(FONT).text_color(th.fg_0).child(
+                                        format!("{}  ·  Nv {} {}", c.name, c.level, c.class),
+                                    ))
+                                    .child(builds_btn(
+                                        th,
+                                        SharedString::from(format!("imp-api-{name}")),
+                                        "Importar",
+                                        !busy,
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.import_api_char(name.clone(), cx)
+                                        }),
+                                    )),
+                            );
+                        }
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(header)
+                            .child(list)
+                            .child(builds_btn(
+                                th,
+                                "api-close",
+                                "Fechar lista",
+                                true,
+                                cx.listener(|app, _, _, cx| app.collapse_api_list(cx)),
+                            ))
+                    }
+                }
+            };
+            import_block = import_block.child(api_section);
+        }
+
+        // ── Topo fixo: título + conta + import + estado ──
+        let mut top = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .font_family(FONT)
+                    .text_color(th.c_rare)
+                    .text_size(px(16.0))
+                    .child("Builds"),
+            )
+            .child(account_block)
+            .child(sep(th))
+            .child(import_block);
+        if let Some(msg) = &self.builds_status {
+            top = top.child(
+                div()
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .text_color(if msg.contains("falh") || msg.contains("não lig") {
+                        th.bad
+                    } else {
+                        th.ramp_3
+                    })
+                    .child(msg.clone()),
+            );
+        }
+
+        // ── Pesquisa + contagem ──
+        let filter = self.builds_filter.trim().to_lowercase();
+        let visible: Vec<&BuildEntry> = self
+            .builds
+            .iter()
+            .filter(|b| {
+                filter.is_empty()
+                    || b.name.to_lowercase().contains(&filter)
+                    || b.class.to_lowercase().contains(&filter)
+            })
+            .collect();
+        let search_box = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .font_family(FONT)
+                    .text_color(th.c_rare)
+                    .text_size(px(14.0))
+                    .child(format!(
+                        "Builds guardadas ({}/{})",
+                        visible.len(),
+                        self.builds.len()
+                    )),
+            )
+            .child(div().w(px(240.0)).child(match &self.builds_filter_input {
+                Some(inp) => inp.clone().into_any_element(),
+                None => div().into_any_element(),
+            }));
+
+        // ── Lista scrollável das builds (ordenada por recente) ──
+        let mut list = div()
+            .id("builds-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .overflow_y_scroll()
+            .pt_1();
+        if visible.is_empty() {
+            list = list.child(
+                div()
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .text_color(th.ramp_3)
+                    .child(if self.builds.is_empty() {
+                        "Nenhuma ainda — importa da conta ou por código PoB.".to_string()
+                    } else {
+                        "Sem resultados para a pesquisa.".to_string()
+                    }),
+            );
+        }
+        for b in visible {
+            let name = b.name.clone();
+            let when = b
+                .last_opened
+                .clone()
+                .map(|t| format!("aberta {}", short_date(&t)))
+                .or_else(|| {
+                    b.imported_at
+                        .clone()
+                        .map(|t| format!("importada {}", short_date(&t)))
+                })
+                .unwrap_or_default();
+            let league = b.league.clone().unwrap_or_default();
+            let tag = if b.from_pob { "PoB" } else { "API" };
+            let confirming = self.pending_delete.as_deref() == Some(name.as_str());
+
+            // Área clicável (esquerda) = abrir a build.
+            let open_name = name.clone();
+            let left = div()
+                .id(SharedString::from(format!("open-{name}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| app.open_build(open_name.clone(), cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(FONT)
+                                .text_color(th.fg_0)
+                                .child(b.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .px_1()
+                                .rounded_xs()
+                                .bg(th.bg_0)
+                                .text_size(px(9.0))
+                                .text_color(th.ramp_3)
+                                .child(tag),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .text_color(th.ramp_3)
+                        .child(format!("Nv {} {}  ·  {league}", b.level, b.class)),
+                );
+
+            // Lado direito: confirmação de apagar OU data + botão 🗑.
+            let right = if confirming {
+                let yes = name.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .text_color(th.bad)
+                            .child("Apagar?"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("yes-{name}")))
+                            .px_1()
+                            .rounded_xs()
+                            .bg(th.bg_0)
+                            .text_size(px(11.0))
+                            .text_color(th.bad)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(th.bg_hover))
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.delete_build(yes.clone(), cx)),
+                            )
+                            .child("Sim"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("no-{name}")))
+                            .px_1()
+                            .rounded_xs()
+                            .bg(th.bg_0)
+                            .text_size(px(11.0))
+                            .text_color(th.ramp_2)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(th.bg_hover))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.pending_delete = None;
+                                cx.notify();
+                            }))
+                            .child("Não"),
+                    )
+            } else {
+                let del = name.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .text_color(th.ramp_2)
+                            .child(when),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("del-{name}")))
+                            .px_1()
+                            .rounded_xs()
+                            .text_size(px(12.0))
+                            .text_color(th.ramp_2)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(th.bad))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.pending_delete = Some(del.clone());
+                                cx.notify();
+                            }))
+                            .child("🗑"),
+                    )
+            };
+
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_b_1()
+                    .border_color(th.line_0)
+                    .hover(|s| s.bg(th.bg_hover))
+                    .child(left)
+                    .child(right),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_3()
+            .gap_3()
+            .child(top)
+            .child(sep(th))
+            .child(search_box)
+            .child(list)
+    }
+
+    fn render_stashes(&self) -> impl IntoElement {
+        let th = &self.theme;
+        match &self.stash_load {
+            StashLoad::Idle | StashLoad::Loading => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(spinner(th, Some("A carregar stashes da conta…")))
+                .into_any_element(),
+            StashLoad::Err(e) => div()
+                .p_3()
+                .text_color(th.bad)
+                .font_family(FONT)
+                .child(e.clone())
+                .into_any_element(),
+            StashLoad::Done(tabs) => {
+                let mut col = div().flex().flex_col().gap_1().p_3().child(
+                    div()
+                        .text_color(th.c_rare)
+                        .font_family(FONT)
+                        .text_size(px(15.0))
+                        .pb_1()
+                        .child(format!("Stashes ({})", tabs.len())),
+                );
+                for t in tabs {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(th.line_0)
+                            .child(
+                                div()
+                                    .text_color(th.fg_0)
+                                    .font_family(FONT)
+                                    .child(t.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(th.ramp_3)
+                                    .font_family(FONT)
+                                    .text_size(px(11.0))
+                                    .child(t.type_line.clone()),
+                            ),
+                    );
+                }
+                col.into_any_element()
+            }
+        }
+    }
+
+    fn render_price_check(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        let show_trades = self.pc_show_trades;
+
+        // Tabs Item | Trades — cada zona ocupa a altura toda e faz scroll só
+        // dentro de si (antes empilhava tudo e os resultados ficavam cortados).
+        let tab = |label: &'static str,
+                   active: bool,
+                   to_trades: bool,
+                   th: &Theme,
+                   cx: &mut Context<Self>| {
+            let (bg, fg, bc) = if active {
+                (th.bg_2, th.fg_0, th.focus)
+            } else {
+                (th.bg_0, th.ramp_2, th.line_0)
+            };
+            div()
+                .id(SharedString::from(format!("pc-tab-{label}")))
+                .px_3()
+                .py_1p5()
+                .rounded_xs()
+                .border_b_2()
+                .border_color(bc)
+                .bg(bg)
+                .text_color(fg)
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(|s| s.text_color(th.fg_0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pc_show_trades = to_trades;
+                    cx.notify();
+                }))
+                .child(label.to_string())
+        };
+        let tabs = div()
+            .flex()
+            .gap_2()
+            .child(tab("Item", !show_trades, false, th, cx))
+            .child(tab("Trades", show_trades, true, th, cx));
+
+        // Lê o pc só agora: read(cx) prende cx, e as tabs acima precisavam de
+        // cx.listener (mutável). Depois das tabs, cx está livre.
+        let pc = self.price.read(cx);
+        let cmp = pc.delta_load.compare();
+
+        let body = if show_trades {
+            // Zona Trade: botão de pesquisa + resultados scrolláveis.
+            let mut z = div().flex().flex_col().flex_1().gap_2().w(px(CARD_W));
+            if let Some(item) = pc.item.clone() {
+                z = z.child(trade_search_button(th, &self.price, item, pc.filters_dirty));
+            }
+            z.child(
+                div()
+                    .id("pc-trade-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(trade_results(
+                        th,
+                        &pc.trade_load,
+                        pc.item.as_ref().is_some_and(|it| is_gem(&it.item_class)),
+                    )),
+            )
+            .into_any_element()
+        } else {
+            // Zona Item: card + delta, scrollável.
+            let mut z = div()
+                .id("pc-card-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .overflow_y_scroll()
+                .gap_2()
+                .w(px(CARD_W))
+                .child(item_hover_body(
+                    th,
+                    &pc.item,
+                    &pc.parse_error,
+                    cmp,
+                    &self.price,
+                    pc,
+                ));
+            if let Some(d) = delta_extra(th, &pc.delta_load, &pc.item) {
+                z = z.child(d);
+            }
+            z.into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .child(tabs)
+            .child(body)
+    }
+
+    /// Lê as personagens já importadas na DB local (sync, rápido).
+    fn load_calc_picklist(&mut self) {
+        let game = auth::game();
+        let res =
+            core::db::open_file(auth::user_db_path()).and_then(|conn| list_saved(&conn, &game));
+        self.calc_load = match res {
+            Ok(list) if list.is_empty() => {
+                CalcLoad::Err("sem personagens importadas — importa uma na app".into())
+            }
+            Ok(list) => CalcLoad::Pick(list),
+            Err(e) => CalcLoad::Err(e),
+        };
+    }
+
+    /// Corre `core::calc::calculate` (síncrono, sem rede) numa thread p/ não
+    /// bloquear a UI; abre a DB de personagens + a DB de dados de jogo.
+    /// Nome da personagem ativa (definida ao abrir uma build / calcular). Fallback
+    /// à build mais recente. Usado pelos ecrãs Overview/Items/Gems.
+    pub(crate) fn active_char_name(&self, cx: &mut Context<Self>) -> Option<String> {
+        self.price.read(cx).active_char.clone().or_else(|| {
+            most_recent_build(
+                &core::db::open_file(auth::user_db_path()).ok()?,
+                &self.settings.game,
+            )
+        })
+    }
+
+    /// Snapshot JSON cru (equipment/skills/…) da personagem ativa, lido da DB
+    /// local. `None` se não houver personagem ativa ou falhar o load.
+    pub(crate) fn active_snapshot(&self, cx: &mut Context<Self>) -> Option<serde_json::Value> {
+        let name = self.active_char_name(cx)?;
+        let conn = core::db::open_file(auth::user_db_path()).ok()?;
+        core::account::character::load_character(&conn, &self.settings.game, &name)
+            .ok()
+            .flatten()
+            .map(|s| s.data)
+    }
+
+    pub(crate) fn start_calc(&mut self, name: String, cx: &mut Context<Self>) {
+        // A personagem calculada passa a ser a ATIVA p/ o delta do price-check.
+        let active = name.clone();
+        self.price.update(cx, |pc, _| pc.active_char = Some(active));
+        self.prefetch_icons(name.clone(), cx);
+        self.calc_load = CalcLoad::Calculating(name.clone());
+        let slot: CalcSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        let game = auth::game();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                calculate(&conn, &game_db, &game, &name, 0)
+            })();
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.calc_load = match res {
+                        Ok(r) => CalcLoad::Done(Box::new(r)),
+                        Err(e) => CalcLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    // ── Edição de build — API usada pelos ecrãs Items/Gems/Árvore. ──
+    //
+    // Modelo (2026-11-25): edita-se a PRÓPRIA personagem importada (as tabelas
+    // normalizadas que o `calc` lê). SEM rascunho escondido. Os ecrãs desenham
+    // de `core::build_view` (mesmas tabelas) → o edit reflete-se logo no que se
+    // vê E no que se calcula. Para não perder tweaks num re-import, o user
+    // guarda uma VARIANTE (cópia marcada `keep`) — ver `save_variant`.
+
+    /// Conexão à DB local (personagens). `None` se falhar abrir.
+    pub(crate) fn user_conn(&self) -> Option<core::rusqlite::Connection> {
+        core::db::open_file(auth::user_db_path()).ok()
+    }
+
+    /// Descarrega para a cache local os ícones (arte) dos items da personagem,
+    /// numa thread, e re-renderiza quando acabam. Só faz algo nas personagens da
+    /// API (que trazem URLs GGG); as de PoB não têm URL (arte derivada = futuro).
+    pub(crate) fn prefetch_icons(&mut self, name: String, cx: &mut Context<Self>) {
+        let game = auth::game();
+        // Varre o snapshot inteiro da personagem (items, gems, supports, runas).
+        let urls: Vec<String> = self
+            .user_conn()
+            .and_then(|conn| {
+                core::account::character::load_character(&conn, &game, &name)
+                    .ok()
+                    .flatten()
+            })
+            .map(|saved| icons::collect_all(&saved.data))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| icons::cached(u).is_none())
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        std::thread::spawn(move || {
+            icons::download_all(&urls);
+            d2.store(true, Ordering::SeqCst);
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            if done.load(Ordering::SeqCst) {
+                let _ = this.update(cx, |_, cx| cx.notify());
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Aplica uma edição à personagem ativa e recalcula. `f` recebe a conexão da
+    /// DB local e o nome da personagem.
+    pub(crate) fn apply_edit<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&core::rusqlite::Connection, &str) -> Result<(), String>,
+    {
+        let Some(ch) = self.active_char_name(cx) else {
+            return;
+        };
+        let r = self
+            .user_conn()
+            .ok_or_else(|| "DB local indisponível".to_string())
+            .and_then(|conn| f(&conn, &ch));
+        match r {
+            Ok(()) => self.start_calc(ch, cx),
+            Err(e) => {
+                self.calc_load = CalcLoad::Err(e);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Adicionar um item ao POOL (Disponíveis) colando o texto do jogo. Lê o
+    /// clipboard, parseia (parser do price-check) e insere via build_edit como
+    /// item 'pool' (não entra no calc) com item_id "user:…" (apagável). Os stats
+    /// do item só contribuem quando o importer texto→template existir — até lá o
+    /// item mostra-se e é gerível, mas não soma DPS.
+    pub(crate) fn add_item_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.calc_load = CalcLoad::Err("Clipboard vazio — copia o item no jogo primeiro.".into());
+            cx.notify();
+            return;
+        };
+        let game = auth::game();
+        let parsed = match core::price_check::parser::parse_item_text(&text, &game) {
+            Ok(p) => p,
+            Err(e) => {
+                self.calc_load = CalcLoad::Err(format!("Não parece um item do jogo: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.apply_edit(cx, move |conn, ch| {
+            core::build_edit::add_pool_item(conn, &game, ch, &parsed).map(|_| ())
+        });
+    }
+
+    /// Item sets da personagem ativa: (nome, ativo). Vazio se não houver build.
+    pub(crate) fn item_sets(&mut self, cx: &mut Context<Self>) -> Vec<(String, bool)> {
+        let Some(ch) = self.active_char_name(cx) else {
+            return Vec::new();
+        };
+        self.user_conn()
+            .and_then(|c| core::build_edit::list_sets(&c, &auth::game(), &ch).ok())
+            .unwrap_or_default()
+    }
+
+    /// Duplica o item set atual (passa a editar-se a cópia; o anterior congela).
+    pub(crate) fn duplicate_item_set(&mut self, cx: &mut Context<Self>) {
+        let Some(ch) = self.active_char_name(cx) else {
+            return;
+        };
+        if let Some(conn) = self.user_conn() {
+            match core::build_edit::duplicate_set(&conn, &auth::game(), &ch) {
+                Ok(_) => self.start_calc(ch, cx),
+                Err(e) => {
+                    self.calc_load = CalcLoad::Err(e);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Troca para outro item set.
+    pub(crate) fn switch_item_set(&mut self, target: String, cx: &mut Context<Self>) {
+        let Some(ch) = self.active_char_name(cx) else {
+            return;
+        };
+        if let Some(conn) = self.user_conn() {
+            match core::build_edit::switch_set(&conn, &auth::game(), &ch, &target) {
+                Ok(()) => {
+                    self.selected_item = None;
+                    self.start_calc(ch, cx);
+                }
+                Err(e) => {
+                    self.calc_load = CalcLoad::Err(e);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn render_calculator(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        match &self.calc_load {
+            CalcLoad::Idle => div().p_3().child("…").into_any_element(),
+            CalcLoad::Err(e) => div()
+                .p_3()
+                .text_color(th.bad)
+                .font_family(FONT)
+                .child(e.clone())
+                .into_any_element(),
+            CalcLoad::Calculating(name) => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(spinner(th, Some(&format!("A calcular {name}…"))))
+                .into_any_element(),
+            CalcLoad::Pick(list) => {
+                let mut col = div().flex().flex_col().gap_1().p_3().child(
+                    div()
+                        .text_color(th.c_rare)
+                        .font_family(FONT)
+                        .text_size(px(15.0))
+                        .pb_1()
+                        .child("Calculator — escolhe personagem"),
+                );
+                for c in list {
+                    let name = c.name.clone();
+                    col = col.child(
+                        div()
+                            .id(SharedString::from(format!("calc-{name}")))
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .px_2()
+                            .py_1p5()
+                            .border_b_1()
+                            .border_color(th.line_0)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(th.bg_hover))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.start_calc(name.clone(), cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_color(th.fg_0)
+                                    .font_family(FONT)
+                                    .child(c.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(th.ramp_3)
+                                    .font_family(FONT)
+                                    .text_size(px(11.0))
+                                    .child(format!("Nv {} {}", c.level, c.class)),
+                            ),
+                    );
+                }
+                col.into_any_element()
+            }
+            CalcLoad::Done(r) => {
+                let mut col = div().flex().flex_col().gap_1().p_3();
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .pb_1()
+                        .child(
+                            div()
+                                .text_color(th.c_rare)
+                                .font_family(FONT)
+                                .text_size(px(16.0))
+                                .child(r.character.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(th.ramp_2)
+                                .font_family(FONT)
+                                .text_size(px(12.0))
+                                .child(format!(
+                                    "Nv {} {}{}",
+                                    r.level,
+                                    r.class,
+                                    r.ascendancy
+                                        .as_ref()
+                                        .map(|a| format!(" / {a}"))
+                                        .unwrap_or_default()
+                                )),
+                        ),
+                );
+                // Stats-chave (as que existirem no mapa).
+                let keys = [
+                    "Life",
+                    "EnergyShield",
+                    "Mana",
+                    "Ward",
+                    "Armour",
+                    "Evasion",
+                    "TotalEHP",
+                    "FireResist",
+                    "ColdResist",
+                    "LightningResist",
+                    "ChaosResist",
+                    "CombinedDPS",
+                    "TotalDPS",
+                    "EffectiveDPS",
+                    "AverageDamage",
+                ];
+                for k in keys {
+                    if let Some(st) = r.stats.get(k) {
+                        col =
+                            col.child(stat_row(th, false, k, fmt_num(st.value), None, None, None));
+                    }
+                }
+                // Skills calculadas.
+                col = col.child(
+                    div()
+                        .pt_2()
+                        .text_color(th.ramp_2)
+                        .font_family(FONT)
+                        .text_size(px(12.0))
+                        .child(format!("Skills ({})", r.skills.len())),
+                );
+                for sk in &r.skills {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(th.line_0)
+                            .child(
+                                div()
+                                    .text_color(th.fg_0)
+                                    .font_family(FONT)
+                                    .child(sk.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(th.ramp_3)
+                                    .font_family(FONT)
+                                    .text_size(px(11.0))
+                                    .child(format!("Nv {} · {}", sk.level, sk.kind)),
+                            ),
+                    );
+                }
+                col.into_any_element()
+            }
+        }
+    }
+
+    /// Overview = resumo pob-redux da personagem ATIVA (ofensa/defesa/resists),
+    /// a partir do mesmo cálculo (`calc_load`) que o Calculator usa.
+    fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.theme;
+        let active = self.active_char_name(cx);
+        let main_sel = self.overview_main_group;
+        match &self.calc_load {
+            CalcLoad::Done(r) => {
+                let items = items_screen::load_items(&active);
+                let gear = items_screen::doll(th, &items, &None, cx);
+                let main_group = overview_screen::resolve_main_group(r, main_sel);
+                let skills_card = overview_skills_card(th, r, main_group, cx);
+                overview_screen::render(th, r, main_group, gear, skills_card)
+            }
+            CalcLoad::Calculating(name) => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(spinner(th, Some(&format!("A calcular {name}…"))))
+                .into_any_element(),
+            CalcLoad::Err(e) => div()
+                .p_3()
+                .text_color(th.bad)
+                .font_family(FONT)
+                .child(e.clone())
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .child(
+                    div()
+                        .text_color(th.c_rare)
+                        .font_family(FONT)
+                        .text_size(px(16.0))
+                        .child("Overview"),
+                )
+                .child(
+                    div()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .text_size(px(12.0))
+                        .child("Abre uma build no separador Builds."),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn save_settings(&self) {
+        let _ = core::settings::save_to_path(auth::settings_path(), &self.settings);
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+
+        // Linha só-leitura.
+        let ro_row = |k: &str, v: String| {
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .px_2()
+                .py_1p5()
+                .border_b_1()
+                .border_color(th.line_0)
+                .child(
+                    div()
+                        .text_color(th.ramp_2)
+                        .font_family(FONT)
+                        .child(k.to_string()),
+                )
+                .child(div().text_color(th.ramp_3).font_family(FONT).child(v))
+        };
+
+        // Linha clicável (toggle) — grava settings.json ao mudar.
+        let toggle_row =
+            |id: &str, k: &str, v: String, cx: &mut Context<Self>, f: fn(&mut ExileApp)| {
+                div()
+                    .id(SharedString::from(id.to_string()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px_2()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(th.line_0)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(th.bg_hover))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        f(app);
+                        app.save_settings();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_color(th.ramp_2)
+                            .font_family(FONT)
+                            .child(k.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.focus)
+                            .font_family(FONT)
+                            .child(format!("{v}  ⟳")),
+                    )
+            };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .w(px(440.0))
+            .child(
+                div()
+                    .text_color(th.c_rare)
+                    .font_family(FONT)
+                    .text_size(px(15.0))
+                    .pb_1()
+                    .child("Settings"),
+            )
+            .child({
+                let mut row = div().flex().flex_col().gap_1().pb_2().child(
+                    div()
+                        .text_color(th.ramp_2)
+                        .font_family(FONT)
+                        .text_size(px(12.0))
+                        .child("Tema (cores) — muda a app toda ao vivo"),
+                );
+                let mut chips = div().flex().gap_2().flex_wrap();
+                for (name, _) in Theme::presets() {
+                    let selected = name == self.theme_name;
+                    let nm = name.to_string();
+                    chips = chips.child(
+                        div()
+                            .id(SharedString::from(format!("theme-{name}")))
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if selected { th.focus } else { th.line_1 })
+                            .bg(if selected { th.bg_2 } else { th.bg_0 })
+                            .text_color(if selected { th.fg_0 } else { th.ramp_2 })
+                            .font_family(FONT)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(th.bg_hover).text_color(th.fg_0))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.theme_name = nm.clone();
+                                app.theme = Theme::by_name(&nm);
+                                auth::save_theme_name(&nm);
+                                cx.notify();
+                            }))
+                            .child(name.to_string()),
+                    );
+                }
+                row = row.child(chips);
+                row
+            })
+            .child(toggle_row(
+                "set-game",
+                "Jogo",
+                self.settings.game.clone(),
+                cx,
+                |app| {
+                    // Troca o jogo lembrando a liga de cada jogo (uma liga PoE1
+                    // não fica ativa em PoE2 e vice-versa).
+                    let next = if app.settings.game == "poe1" { "poe2" } else { "poe1" };
+                    app.settings.switch_game(next);
+                },
+            ))
+            .child(toggle_row(
+                "set-pc",
+                "Price-check",
+                if self.settings.price_check_enabled { "ligado" } else { "desligado" }.into(),
+                cx,
+                |app| app.settings.price_check_enabled = !app.settings.price_check_enabled,
+            ))
+            .child(toggle_row(
+                "set-lang",
+                "Idioma",
+                self.settings.language.clone(),
+                cx,
+                |app| {
+                    app.settings.language =
+                        if app.settings.language == "en" { "pt".into() } else { "en".into() };
+                },
+            ))
+            .child(ro_row("Liga", self.settings.league.clone()))
+            .child(ro_row("Hotkey", self.settings.hotkey.clone()))
+            .child(
+                div()
+                    .pt_2()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child("Clica Jogo/Price-check/Idioma p/ alternar (grava já). Liga/Hotkey: edição de texto por ligar."),
+            )
+    }
+
+    fn render_placeholder(&self, label: &str) -> impl IntoElement {
+        let th = &self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(th.c_rare)
+                    .font_family(FONT)
+                    .text_size(px(18.0))
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child("Ecrã por migrar (ver GPUI_SCREEN_MAP.md)"),
+            )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        let mut sidebar = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(180.0))
+            .bg(th.bg_0)
+            .border_r_1()
+            .border_color(th.line_1)
+            .p_2()
+            .child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .mb_2()
+                    .border_b_1()
+                    .border_color(th.line_2)
+                    .text_color(th.c_rare)
+                    .font_family(FONT)
+                    .text_size(px(14.0))
+                    .child("EXILEPANEL"),
+            );
+
+        let active = self.active_tab;
+        let nav_item = |icon: &str, label: &str, cx: &mut Context<Self>| {
+            let idx = nav_index(label);
+            let is_active = idx == active;
+            let bg_color = if is_active { th.bg_2 } else { th.bg_0 };
+            let border_color = if is_active { th.focus } else { th.line_0 };
+            let text_color = if is_active { th.fg_0 } else { th.ramp_2 };
+            div()
+                .id(SharedString::from(format!("nav-{idx}")))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded_xs()
+                .border_l_2()
+                .border_color(border_color)
+                .bg(bg_color)
+                .text_color(text_color)
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(th.bg_hover).text_color(th.fg_0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active_tab = idx;
+                    cx.notify();
+                }))
+                .child(div().w(px(16.0)).child(icon.to_string()))
+                .child(div().child(label.to_string()))
+        };
+
+        // Todos menos Settings (fica colado em baixo).
+        for (icon, label) in NAV_ITEMS.iter().filter(|(_, l)| *l != "Settings") {
+            sidebar = sidebar.child(nav_item(icon, label, cx));
+        }
+        // Empurra Settings para o fundo.
+        sidebar = sidebar.child(div().flex_1());
+        if let Some((icon, label)) = NAV_ITEMS.iter().find(|(_, l)| *l == "Settings") {
+            sidebar = sidebar.child(nav_item(icon, label, cx));
+        }
+        sidebar
+    }
+}
+
+impl Render for ExileApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Lazy-load por ecrã (por NOME, independente da ordem da sidebar).
+        let cur = NAV_ITEMS.get(self.active_tab).map(|x| x.1).unwrap_or("");
+        if cur == "Stashes" && matches!(self.stash_load, StashLoad::Idle) {
+            self.start_stash_fetch(cx);
+        }
+        if cur == "Calculator" && matches!(self.calc_load, CalcLoad::Idle) {
+            self.load_calc_picklist();
+        }
+        // Overview/Items/Gems operam sobre a personagem ativa; se nada calculado
+        // ainda, calcula a ativa (ou a mais recente) ao entrar no Overview.
+        if (cur == "Overview" || cur == "Items" || cur == "Gems")
+            && matches!(self.calc_load, CalcLoad::Idle)
+        {
+            if let Some(name) = self.active_char_name(cx) {
+                self.start_calc(name, cx);
+            }
+        }
+        // Caixa de pesquisa das builds: cria à 1ª vez que se abre a tab.
+        if cur == "Builds" && self.builds_filter_input.is_none() {
+            let theme = self.theme.clone();
+            let input = TextEdit::new(cx);
+            input.update(cx, |f, _| {
+                f.set_theme(theme);
+                f.set_placeholder("Pesquisar build (nome ou classe)…");
+            });
+            cx.subscribe(&input, |app, _inp, ev, cx| {
+                let s = match ev {
+                    TextEditEvent::Changed(s) | TextEditEvent::Committed(s) => s,
+                };
+                app.builds_filter = s.clone();
+                cx.notify();
+            })
+            .detach();
+            self.builds_filter_input = Some(input);
+        }
+        // Caixa de pesquisa da lista de personagens da conta (quando carregada).
+        if cur == "Builds"
+            && self.api_list_open
+            && matches!(self.char_load, CharLoad::Done(_))
+            && self.api_filter_input.is_none()
+        {
+            let theme = self.theme.clone();
+            let input = TextEdit::new(cx);
+            input.update(cx, |f, _| {
+                f.set_theme(theme);
+                f.set_placeholder("Pesquisar personagem…");
+            });
+            cx.subscribe(&input, |app, _inp, ev, cx| {
+                let s = match ev {
+                    TextEditEvent::Changed(s) | TextEditEvent::Committed(s) => s,
+                };
+                app.api_filter = s.clone();
+                cx.notify();
+            })
+            .detach();
+            self.api_filter_input = Some(input);
+        }
+        let sidebar = self.render_sidebar(cx);
+        let content = match cur {
+            "Builds" => self.render_builds(cx).into_any_element(),
+            "Overview" => self.render_overview(cx).into_any_element(),
+"Items" => {
+                    let active = self.active_char_name(cx);
+                    let selected = self.selected_item.clone();
+                    let subtab = self.items_subtab;
+                    items_screen::render(&self.theme, &self.settings.game, active, selected, subtab, cx)
+                        .into_any_element()
+                }
+            "Gems" => {
+                let active = self.active_char_name(cx);
+                let selected = self.selected_skill;
+                gems_screen::render(
+                    &self.theme,
+                    &self.settings.game,
+                    active,
+                    selected,
+                    &self.calc_load,
+                    cx,
+                )
+                .into_any_element()
+            }
+            "Price Check" => self.render_price_check(cx).into_any_element(),
+            "Stashes" => self.render_stashes().into_any_element(),
+            "Calculator" => self.render_calculator(cx).into_any_element(),
+            "Árvore" => {
+                // Carrega a árvore REAL (do game DB) com os alocados da personagem
+                // ativa; só recarrega quando a personagem muda (ou no 1º abrir).
+                let ch = self.active_char_name(cx);
+                if self.tree_for_char != ch {
+                    let game = auth::game();
+                    if let Ok(t) = passive_tree::PassiveTree::load_from_core(&game, ch.as_deref()) {
+                        self.passive_tree = t;
+                    }
+                    self.tree_for_char = ch;
+                }
+                let tree = self.passive_tree.render(&self.theme).into_any_element();
+                // Viewport: arrastar (botão esq.) = pan; roda do rato = zoom.
+                div()
+                    .id("tree-viewport")
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
+                            this.tree_pan_last = Some(ev.position);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _w, cx| {
+                        if let Some(last) = this.tree_pan_last {
+                            this.passive_tree.pan.x += f32::from(ev.position.x - last.x);
+                            this.passive_tree.pan.y += f32::from(ev.position.y - last.y);
+                            this.tree_pan_last = Some(ev.position);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseUpEvent, _w, cx| {
+                            this.tree_pan_last = None;
+                            cx.notify();
+                        }),
+                    )
+                    .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _w, cx| {
+                        let dy = match ev.delta {
+                            gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
+                            gpui::ScrollDelta::Lines(p) => p.y,
+                        };
+                        if dy != 0.0 {
+                            let factor = if dy > 0.0 { 1.1 } else { 0.9 };
+                            this.passive_tree.zoom =
+                                (this.passive_tree.zoom * factor).clamp(0.1, 10.0);
+                            cx.notify();
+                        }
+                    }))
+                    .child(tree)
+                    .into_any_element()
+            }
+            "Settings" => self.render_settings(cx).into_any_element(),
+            other => self.render_placeholder(other).into_any_element(),
+        };
+        let th = &self.theme;
+        div()
+            .flex()
+            .size_full()
+            .bg(th.panel_bg)
+            .font_family(FONT)
+            .child(sidebar)
+            .child(div().flex_1().overflow_hidden().child(content))
+    }
+}
+
+/// Corpo do price-check: o item renderizado como o HOVER do jogo/PoB (header
+/// por raridade, requisitos, sockets, item level, mods como stat rows), ou um
+/// aviso quando não há item / o parse falhou. Partilhado pela janela principal
+/// (tab 0) e pela janela overlay.
+/// Substring (lowercase) que liga um stat de output do delta a uma linha de mod
+/// do item → o ganho/perda aparece INLINE à frente do stat (pedido do user). Os
+/// Card de skills do Overview: lista clicável por grupo de socket. A skill
+/// principal (`main_group`) leva o badge "MAIN SKILL" + o número de dano; as
+/// outras só o nome. Clicar numa linha torna-a a principal (set
+/// `overview_main_group`). Interativo (usa `cx.listener`), por isso vive aqui
+/// e não no `overview_screen` (que é puro).
+fn overview_skills_card(
+    th: &Theme,
+    r: &CalcResult,
+    main_group: Option<i64>,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    let skills = overview_screen::unique_skills(r);
+    if skills.is_empty() {
+        return div()
+            .px_3()
+            .py_2()
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_sm()
+            .text_color(th.ramp_3)
+            .font_family(FONT)
+            .text_size(px(12.0))
+            .child("Sem skills de dano.")
+            .into_any_element();
+    }
+    let n = skills.len();
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .bg(th.bg_1)
+        .border_1()
+        .border_color(th.line_1)
+        .rounded_sm();
+    for (i, s) in skills.into_iter().enumerate() {
+        let is_main = Some(s.group) == main_group;
+        let group = s.group;
+        let (bg, name_color) = if is_main {
+            (th.bg_2, th.c_rare)
+        } else {
+            (th.bg_1, th.fg_0)
+        };
+        let mut row = div()
+            .id(SharedString::from(format!("ov-skill-{group}")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_1p5()
+            .bg(bg)
+            .cursor_pointer()
+            .hover(|st| st.bg(th.bg_2))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.overview_main_group = Some(group);
+                cx.notify();
+            }));
+        if i + 1 < n {
+            row = row.border_b_1().border_color(th.line_0);
+        }
+        let mut left = div().flex().items_center().gap_2().child(
+            div()
+                .text_color(name_color)
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .child(s.name.clone()),
+        );
+        if is_main {
+            left = left.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_xs()
+                    .bg(th.focus)
+                    .text_color(th.bg_0)
+                    .font_family(FONT)
+                    .text_size(px(9.0))
+                    .child("MAIN SKILL"),
+            );
+        }
+        left = left.child(
+            div()
+                .text_color(th.ramp_3)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(format!("Nv {} · {}", s.level, s.kind)),
+        );
+        row = row.child(left);
+        if is_main {
+            row = row.child(
+                div()
+                    .text_color(th.fg_0)
+                    .font_family(FONT)
+                    .text_size(px(13.0))
+                    .child(overview_screen::fmt_num(s.dps)),
+            );
+        }
+        list = list.child(row);
+    }
+    list.into_any_element()
+}
+
+/// stats sem linha (DPS, EHP, totais, Str/Dex, StunThreshold…) ficam nas sobras.
+/// Mods de defesa LOCAL (flat/increased Armour/Evasion/Energy Shield) já estão
+/// embutidos no total mostrado do item (property.ar/ev/es) — comparar esses
+/// totais já cobre tudo. Mostrar estes mods à parte (inline OU nas sobras) seria
+/// dupla contagem, por isso não lhes pomos delta. A linha continua visível, só
+/// sem chip. Resistências/vida/atributos/velocidade NÃO entram aqui.
+fn is_local_defence(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("to armour")
+        || t.contains("to evasion rating")
+        || t.contains("to maximum energy shield")
+        || t.contains("increased armour")
+        || t.contains("increased evasion")
+        || t.contains("increased energy shield")
+}
+
+/// Delta LOCAL de uma linha de mod: `(novo − equipado, pct)`. `None` quando não
+/// há mudança (delta 0). Quando o equipado não tem o stat (old=0), o delta é o
+/// valor todo do mod novo (ganho) e a pct fica infinita (não se mostra).
+fn line_delta(
+    cmp: &core::gamedata::EquippedCompare,
+    stat_id: &str,
+    new_value: f64,
+) -> Option<(f64, f64)> {
+    let old = cmp.get(stat_id).map(|s| s.value).unwrap_or(0.0);
+    let delta = new_value - old;
+    if delta == 0.0 {
+        return None;
+    }
+    let pct = if old != 0.0 {
+        delta / old * 100.0
+    } else {
+        f64::INFINITY
+    };
+    Some((delta, pct))
+}
+
+/// Número curto p/ chips de delta (ex.: 1.2M, 45k, 729).
+fn fmt_short(v: f64) -> String {
+    let a = v.abs();
+    if a >= 1e6 {
+        format!("{:.1}M", v / 1e6)
+    } else if a >= 1e3 {
+        format!("{}k", (v / 1e3).round() as i64)
+    } else {
+        fmt_num((v * 10.0).round() / 10.0)
+    }
+}
+
+/// Chip de delta (verde=ganho / vermelho=perda) com valor curto + percentagem.
+fn inline_delta_chip(th: &Theme, delta: f64, pct: f64) -> impl IntoElement {
+    let color = if delta > 0.0 {
+        th.ok
+    } else if delta < 0.0 {
+        th.bad
+    } else {
+        th.ramp_3
+    };
+    let sign = if delta > 0.0 { "+" } else { "" };
+    let pct = if pct.is_finite() && pct != 0.0 {
+        format!(" ({sign}{:.1}%)", pct)
+    } else {
+        String::new()
+    };
+    div()
+        .font_family(FONT)
+        .text_size(px(12.0))
+        .text_color(color)
+        .child(format!("{sign}{}{pct}", fmt_short(delta)))
+}
+
+/// Fundo preto quase-opaco do tooltip (estilo jogo) — legível sobre o jogo no
+/// overlay (o panel_bg translúcido mal se via).
+fn tip_bg() -> gpui::Hsla {
+    gpui::hsla(0.0, 0.0, 0.03, 0.97)
+}
+
+/// Separador fino estilo tooltip do jogo (linha ténue a toda a largura).
+fn sep(th: &Theme) -> impl IntoElement {
+    div().h(px(1.0)).mx_3().my_1().bg(th.line_1)
+}
+
+/// Botão do ecrã Builds (ligar conta, importar, etc.). Desativado = esbatido e
+/// sem clique. `on_click` já vem adaptado (ex. `cx.listener(...)`).
+fn builds_btn(
+    th: &Theme,
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let base = div()
+        .id(id.into())
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(th.line_1)
+        .font_family(FONT)
+        .text_size(px(12.0))
+        .child(label.to_string());
+    if enabled {
+        base.text_color(th.fg_0)
+            .bg(th.bg_0)
+            .cursor_pointer()
+            .hover(|s| s.bg(th.bg_hover))
+            .on_click(on_click)
+            .into_any_element()
+    } else {
+        base.text_color(th.ramp_2).into_any_element()
+    }
+}
+
+/// Nome de uma build a partir do XML do PoB: ascendência, senão classe, senão
+/// um nome genérico. Lê os atributos do elemento `<Build …>`.
+fn pob_build_name(xml: &str) -> String {
+    let attr = |key: &str| -> Option<String> {
+        let pat = format!("{key}=\"");
+        let start = xml.find(&pat)? + pat.len();
+        let rest = &xml[start..];
+        let end = rest.find('"')?;
+        let v = rest[..end].trim();
+        (!v.is_empty() && v != "None").then(|| v.to_string())
+    };
+    attr("ascendClassName")
+        .or_else(|| attr("className"))
+        .unwrap_or_else(|| "Build PoB".to_string())
+}
+
+/// Garante um nome único na tabela `characters` (acrescenta " 2", " 3"… se já
+/// existir), para duas builds da mesma classe não se sobreporem.
+fn unique_build_name(conn: &core::rusqlite::Connection, base: &str) -> String {
+    let exists = |name: &str| -> bool {
+        conn.query_row("SELECT 1 FROM characters WHERE name = ?1", [name], |_| {
+            Ok(())
+        })
+        .is_ok()
+    };
+    if !exists(base) {
+        return base.to_string();
+    }
+    for n in 2..100 {
+        let candidate = format!("{base} {n}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    base.to_string()
+}
+
+/// "YYYY-MM-DD HH:MM:SS" → "YYYY-MM-DD HH:MM" (tira segundos).
+fn short_date(t: &str) -> String {
+    if t.len() >= 16 {
+        t[..16].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// Botão pequeno "min"/"max" (ativo = realçado `[min]`). `on` corre no clique.
+fn mm_btn(
+    th: &Theme,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    active: bool,
+    on: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id.into())
+        .px_1()
+        .rounded_xs()
+        .font_family(FONT)
+        .text_size(px(10.0))
+        .text_color(if active { th.fg_0 } else { th.ramp_3 })
+        .cursor_pointer()
+        .hover(|s| s.text_color(th.fg_0))
+        .on_click(move |_ev, _window, app| on(app))
+        .child(if active {
+            format!("[{label}]")
+        } else {
+            label.to_string()
+        })
+        .into_any_element()
+}
+
+/// Caixa pequena com o valor pesquisado (estilo textbox). Edição por teclado
+/// ainda não (gpui input = passo seguinte); por agora os botões min/max mudam-no.
+fn value_box(th: &Theme, value: f64) -> AnyElement {
+    div()
+        .min_w(px(34.0))
+        .px_1()
+        .rounded_xs()
+        .border_1()
+        .border_color(th.line_1)
+        .bg(th.bg_0)
+        .font_family(FONT)
+        .text_size(px(11.0))
+        .text_color(th.fg_0)
+        .text_align(gpui::TextAlign::Center)
+        .child(fmt_num(value))
+        .into_any_element()
+}
+
+/// Controlo [min] [valor] [max] de um stat filtrável. Clicar min/max define a
+/// direção E põe o valor na banda do tier (fundo/topo).
+fn minmax_control(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    kind: &'static str,
+    i: usize,
+    sel: StatSel,
+    input: Option<&gpui::Entity<NumberInput>>,
+) -> AnyElement {
+    let p1 = price.clone();
+    let p2 = price.clone();
+    // COM valor (bound Some): caixa editável (NumberInput) + direção ativa.
+    // SEM valor (bound None): caixa esbatida "–" (qualquer valor) — clicar
+    // min/max mete o valor (set_mode).
+    let value_el: AnyElement = if sel.bound.is_some() {
+        match input {
+            Some(inp) => inp.clone().into_any_element(),
+            None => value_box(th, sel.value),
+        }
+    } else {
+        div()
+            .min_w(px(34.0))
+            .px_1()
+            .rounded_xs()
+            .border_1()
+            .border_color(th.line_0)
+            .bg(th.bg_0)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .text_color(th.ramp_3)
+            .text_align(gpui::TextAlign::Center)
+            .child("–")
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .child(mm_btn(
+            th,
+            (kind, i * 2),
+            "min",
+            sel.bound == Some(StatMode::Min),
+            move |app| {
+                p1.update(app, |pc, cx| pc.set_mode(i, StatMode::Min, cx));
+            },
+        ))
+        .child(value_el)
+        .child(mm_btn(
+            th,
+            (kind, i * 2 + 1),
+            "max",
+            sel.bound == Some(StatMode::Max),
+            move |app| {
+                p2.update(app, |pc, cx| pc.set_mode(i, StatMode::Max, cx));
+            },
+        ))
+        .into_any_element()
+}
+
+/// Uma linha de mod do item (azul, à esquerda): checkbox + texto · [min/max] ·
+/// valor · delta. `sel = Some((entity, i, mode))` quando filtrável (tem stat_id);
+/// `mode = Some` quando incluído na pesquisa. Clicar no texto/checkbox alterna.
+fn mod_row(
+    th: &Theme,
+    sel: Option<(&Entity<PriceCheck>, usize, Option<StatSel>)>,
+    input: Option<&gpui::Entity<NumberInput>>,
+    text: &str,
+    value: &str,
+    roll: f64,
+    delta: Option<(f64, f64)>,
+) -> AnyElement {
+    let checked = sel.is_some_and(|(_, _, m)| m.is_some());
+    let text_color = if sel.is_some() && !checked {
+        th.ramp_2 // fora da pesquisa → esbatido
+    } else {
+        th.c_magic // mod explícito/implícito → azul
+    };
+    // Esquerda (clicável = toggle): checkbox + texto que faz WORD-WRAP (flex_1 →
+    // ocupa a largura disponível, texto longo quebra em vez de sair do card).
+    let text_el = div()
+        .flex_1()
+        .font_family(FONT)
+        .text_size(px(13.0))
+        .text_color(text_color)
+        .child(text.to_string());
+    let left_inner = div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .flex_1()
+        .child(checkbox(th, checked, None::<SharedString>))
+        .child(text_el);
+    let left = match sel {
+        Some((price, i, _)) => {
+            let price = price.clone();
+            left_inner
+                .id(("modtxt", i))
+                .cursor_pointer()
+                .on_click(move |_ev, _window, app| {
+                    price.update(app, |pc, cx| pc.toggle_mod(i, cx));
+                })
+                .into_any_element()
+        }
+        None => left_inner.into_any_element(),
+    };
+    // Direita (não encolhe): valor (se não houver control) · delta · [min/val/max]
+    // SEMPRE por último (alinha os controls todos à direita).
+    let mut right = div().flex().items_center().gap_2().flex_shrink_0();
+    // Filtrável (tem stat_id) → mostra sempre o controlo [min/val/max], mesmo
+    // desligado (caixa esbatida); senão mostra o valor estático.
+    let has_ctrl = sel.is_some();
+    if !has_ctrl && !value.is_empty() {
+        right = right.child(
+            div()
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .text_color(th.fg_0)
+                .child(value.to_string()),
+        );
+    }
+    if let Some((d, pct)) = delta {
+        right = right.child(inline_delta_chip(th, d, pct));
+    }
+    if let Some((price, i, inner)) = sel {
+        let display = inner.unwrap_or(StatSel {
+            bound: None,
+            value: roll,
+        });
+        let inp = if display.bound.is_some() { input } else { None };
+        right = right.child(minmax_control(th, price, "mm", i, display, inp));
+    }
+    div()
+        .flex()
+        .w_full()
+        .justify_between()
+        .items_start()
+        .gap_2()
+        .px_2()
+        .py_0p5()
+        .rounded_xs()
+        .hover(|s| s.bg(th.bg_hover))
+        .child(left)
+        .child(right)
+        .into_any_element()
+}
+
+/// Largura do card do item/gem (e da coluna do price-check). Alargado p/ caber
+/// min/max + valores sem apertar; o Trade fica por baixo (não ao lado).
+const CARD_W: f32 = 510.0;
+
+/// Extrai a banda do tier mostrada no texto do mod quando o jogo tem "advanced
+/// mod descriptions" ligado, ex. "9(6-13)% increased Armour" → (6.0, 13.0);
+/// "+123(121-150) to Armour" → (121.0, 150.0). `None` se não houver "(lo-hi)".
+fn parse_shown_band(text: &str) -> Option<(f64, f64)> {
+    let start = text.find('(')?;
+    let rel_end = text[start + 1..].find(')')?;
+    let inner = &text[start + 1..start + 1 + rel_end];
+    // Separa "lo-hi" respeitando um '-' inicial (lo negativo).
+    let bytes = inner.as_bytes();
+    let mut i = usize::from(bytes.first() == Some(&b'-'));
+    while i < bytes.len() {
+        if bytes[i] == b'-' {
+            let lo: f64 = inner[..i].trim().parse().ok()?;
+            let hi: f64 = inner[i + 1..].trim().parse().ok()?;
+            return Some((lo, hi));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Botão "Pesquisar no Trade" (partilhado janela principal + overlay). on_click
+/// recebe `&mut App` → `price.update(app, …)` direto, sem cx.listener.
+fn trade_search_button(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    item: ParsedItem,
+    dirty: bool,
+) -> AnyElement {
+    let price = price.clone();
+    div()
+        .id("trade-search")
+        .px_3()
+        .py_1p5()
+        .rounded_sm()
+        .bg(if dirty { th.focus } else { th.bg_2 })
+        .border_1()
+        .border_color(if dirty { th.focus } else { th.line_2 })
+        .text_color(th.fg_0)
+        .font_family(FONT)
+        .cursor_pointer()
+        .hover(|s| s.bg(th.bg_hover))
+        .on_click(move |_ev, _window, app| {
+            let item = item.clone();
+            price.update(app, |pc, cx| pc.start_trade_search(item, cx));
+        })
+        .child(if dirty {
+            "🔍 Pesquisar de novo (filtros mudaram)"
+        } else {
+            "🔍 Pesquisar no Trade"
+        })
+        .into_any_element()
+}
+
+/// Moldura do card estilo tooltip do jogo (fundo preto quase-opaco, borda
+/// cor-da-raridade esbatida). Partilhada por item/gem/seller p/ MESMO aspeto.
+fn card_frame(rc: gpui::Hsla, width_px: f32) -> gpui::Div {
+    let mut border = rc;
+    border.a = 0.55;
+    div()
+        .flex()
+        .flex_col()
+        .w(px(width_px))
+        .bg(tip_bg())
+        .border_1()
+        .border_color(border)
+        .rounded_md()
+        .shadow_lg()
+        .font_family(FONT)
+        .text_size(px(14.0))
+}
+
+/// Cabeçalho do card: nome na cor da raridade sobre fundo tingido escuro +
+/// subtítulo opcional (base/tags), centrado — igual ao tooltip do jogo.
+fn card_header(rc: gpui::Hsla, name: &str, subtitle: Option<AnyElement>) -> gpui::Div {
+    let mut hbg = rc;
+    hbg.l = 0.09;
+    hbg.a = 1.0;
+    let mut hborder = rc;
+    hborder.a = 0.5;
+    let mut h = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .w_full()
+        .px_3()
+        .py_2()
+        .bg(hbg)
+        .border_b_1()
+        .border_color(hborder)
+        .child(
+            div()
+                .text_color(rc)
+                .font_family(FONT)
+                .text_size(px(16.0))
+                .child(name.to_string()),
+        );
+    if let Some(s) = subtitle {
+        h = h.child(s);
+    }
+    h
+}
+
+/// Linha propriedade: label (cinza) à esquerda, valor (branco) à direita.
+fn prop_row(th: &Theme, label: &str, value: &str) -> AnyElement {
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .px_3()
+        .py_0p5()
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .text_color(th.ramp_2)
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .text_color(th.fg_0)
+                .child(value.to_string()),
+        )
+        .into_any_element()
+}
+
+/// Card de gem no estilo tooltip do jogo/PoB: cor gem, tags no subtítulo,
+/// nível/qualidade (com checkbox p/ filtrar na pesquisa) + propriedades,
+/// descrição itálico, stat lines azuis, corrupted/imbued (corrupted filtrável).
+fn gem_hover_card(
+    th: &Theme,
+    item: &ParsedItem,
+    price: &Entity<PriceCheck>,
+    pc: &PriceCheck,
+) -> AnyElement {
+    let rc = th.c_gem;
+    let subtitle = (!item.gem_tags.is_empty()).then(|| {
+        div()
+            .text_size(px(11.0))
+            .text_color(rc)
+            .child(item.gem_tags.join(", "))
+            .into_any_element()
+    });
+    let mut card = card_frame(rc, CARD_W).child(card_header(rc, &item.name, subtitle));
+
+    // Nível / Qualidade = linhas-toggle (checkbox filtra na pesquisa).
+    let mut filter_block = div().flex().flex_col().py_1();
+    let mut has_filter = false;
+    if let Some(lv) = item.gem_level {
+        has_filter = true;
+        filter_block = filter_block.child(toggle_row(
+            th,
+            price,
+            "gem-lv",
+            pc.gem_level_on,
+            format!("Level {lv}"),
+            PriceCheck::toggle_gem_level,
+        ));
+    }
+    if let Some(q) = item.quality {
+        if q > 0.0 {
+            has_filter = true;
+            filter_block = filter_block.child(toggle_row(
+                th,
+                price,
+                "gem-q",
+                pc.gem_quality_on,
+                format!("Quality +{}%", fmt_num(q)),
+                PriceCheck::toggle_gem_quality,
+            ));
+        }
+    }
+    if has_filter {
+        card = card.child(filter_block).child(sep(th));
+    }
+
+    // Propriedades extra (Cost, Attack Speed…) sem filtro.
+    if !item.gem_properties.is_empty() {
+        let mut block = div().flex().flex_col().py_1();
+        for (k, v) in &item.gem_properties {
+            block = block.child(prop_row(th, k, v));
+        }
+        card = card.child(block).child(sep(th));
+    }
+
+    // Requirements (uma linha), se houver.
+    let req_pairs: Vec<(String, String)> = item
+        .requirements
+        .iter()
+        .map(|r| match r.split_once(':') {
+            Some((k, v)) => (k.trim().to_string(), v.trim().to_string()),
+            None => (r.trim().to_string(), String::new()),
+        })
+        .collect();
+    let req_refs: Vec<(&str, &str)> = req_pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if !req_refs.is_empty() {
+        card = card.child(requirements_line(th, &req_refs)).child(sep(th));
+    }
+
+    // Descrição (itálico cinza).
+    if let Some(desc) = &item.gem_description {
+        card = card
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_size(px(12.0))
+                    .text_color(th.ramp_3)
+                    .italic()
+                    .child(desc.clone()),
+            )
+            .child(sep(th));
+    }
+
+    // Stat lines (azul, estilo linhas da gem no jogo).
+    for l in &item.gem_stat_lines {
+        card = card.child(
+            div()
+                .px_3()
+                .py_0p5()
+                .text_size(px(13.0))
+                .text_color(th.c_magic)
+                .child(l.clone()),
+        );
+    }
+    // Imbued = linha-toggle (só quando a gem é imbued): filtra imbued=true.
+    if item.imbued {
+        card = card.child(sep(th)).child(toggle_row(
+            th,
+            price,
+            "gem-imbued",
+            pc.gem_imbued_on,
+            "Imbued".to_string(),
+            PriceCheck::toggle_gem_imbued,
+        ));
+    }
+    // Corrupted SEMPRE visível (não se vê no card se a gem está corrupta ou não;
+    // o toggle filtra pela corrupção do item — "Corrupted" ou "Não corrupted").
+    let corr_label = if item.corrupted {
+        "Corrupted".to_string()
+    } else {
+        "Não corrupted".to_string()
+    };
+    card = card.child(sep(th)).child(toggle_row(
+        th,
+        price,
+        "gem-corr",
+        pc.gem_corrupted_on,
+        corr_label,
+        PriceCheck::toggle_gem_corrupted,
+    ));
+    card.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn item_hover_body(
+    th: &Theme,
+    item: &Option<ParsedItem>,
+    err: &Option<String>,
+    cmp: Option<&core::gamedata::EquippedCompare>,
+    price: &Entity<PriceCheck>,
+    pc: &PriceCheck,
+) -> AnyElement {
+    match (item, err) {
+        (Some(item), _) if is_gem(&item.item_class) => gem_hover_card(th, item, price, pc),
+        (Some(item), _) => item_hover_card(th, item, cmp, price, pc),
+        (None, Some(err)) => div()
+            .p_3()
+            .text_color(th.bad)
+            .font_family(FONT)
+            .child(format!("Falha a parsear item: {err}"))
+            .into_any_element(),
+        (None, None) => div()
+            .p_3()
+            .text_color(th.ramp_2)
+            .font_family(FONT)
+            .child("Copia um item no jogo (Ctrl+C)…")
+            .into_any_element(),
+    }
+}
+
+/// Linha de "stat base" do item (DPS / Armour / Evasion / ES) — CENTRADA (estilo
+/// tooltip do jogo), ao contrário dos mods. Checkbox + [min/valor/max] só quando
+/// filtrável (`sel = Some((entity, i, statsel))`). Só o checkbox+texto alterna
+/// (os botões min/max têm o seu próprio clique).
+fn base_stat_row(
+    th: &Theme,
+    sel: Option<(&Entity<PriceCheck>, usize, Option<StatSel>)>,
+    text: &str,
+    delta: Option<(f64, f64)>,
+) -> AnyElement {
+    let checked = sel.is_some_and(|(_, _, m)| m.is_some());
+    let label = div()
+        .font_family(FONT)
+        .text_size(px(13.0))
+        .text_color(th.fg_0)
+        .child(text.to_string());
+    // Checkbox + texto (clicável = toggle).
+    let left = match sel {
+        Some((price, i, _)) => {
+            let price = price.clone();
+            div()
+                .id(("base", i))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .on_click(move |_ev, _window, app| {
+                    price.update(app, |pc, cx| pc.toggle_mod(i, cx));
+                })
+                .child(checkbox(th, checked, None::<SharedString>))
+                .child(label)
+                .into_any_element()
+        }
+        None => label.into_any_element(),
+    };
+    // Texto centrado; o control min/valor/max fica ABSOLUTO à direita (último
+    // elemento, alinhado com os dos mods em baixo). O delta fica junto ao texto.
+    let mut center = div().flex().items_center().gap_2().child(left);
+    if let Some((d, pct)) = delta {
+        center = center.child(inline_delta_chip(th, d, pct));
+    }
+    let mut row = div()
+        .relative()
+        .w_full()
+        .flex()
+        .justify_center()
+        .items_center()
+        .px_2()
+        .py_0p5()
+        .child(center);
+    if let Some((price, i, Some(statsel))) = sel {
+        row = row.child(
+            div()
+                .absolute()
+                .right(px(16.0))
+                .top(px(2.0))
+                .child(minmax_control(th, price, "basemm", i, statsel, None)),
+        );
+    }
+    row.into_any_element()
+}
+
+/// Linha-toggle genérica (checkbox + label) p/ filtros sem stat_id: sockets,
+/// links, qualidade do item, campos de gem. `on` = ligado; clicar chama `f`.
+fn toggle_row(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    id: &'static str,
+    on: bool,
+    label: String,
+    f: fn(&mut PriceCheck, &mut Context<PriceCheck>),
+) -> AnyElement {
+    let price = price.clone();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_0p5()
+        .rounded_xs()
+        .cursor_pointer()
+        .hover(|s| s.bg(th.bg_hover))
+        .on_click(move |_ev, _window, app| {
+            price.update(app, |pc, cx| f(pc, cx));
+        })
+        .child(checkbox(th, on, None::<SharedString>))
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .text_color(if on { th.fg_0 } else { th.ramp_2 })
+                .child(label),
+        )
+        .into_any_element()
+}
+
+/// Chip-toggle dos campos de topo (base/iLvl/raridade): clicar liga/desliga se
+/// entra na pesquisa. Ligado = destacado; desligado = esbatido (não filtra).
+fn top_chip(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    id: &'static str,
+    label: String,
+    on: bool,
+    f: fn(&mut PriceCheck, &mut Context<PriceCheck>),
+) -> AnyElement {
+    let price = price.clone();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .px_1p5()
+        .py_0p5()
+        .rounded_xs()
+        .cursor_pointer()
+        .border_1()
+        .border_color(if on { th.focus } else { th.line_0 })
+        .bg(if on { th.bg_2 } else { th.bg_0 })
+        .text_color(if on { th.fg_0 } else { th.ramp_3 })
+        .hover(|s| s.bg(th.bg_hover))
+        .on_click(move |_ev, _window, app| {
+            price.update(app, |pc, cx| f(pc, cx));
+        })
+        .child(div().text_size(px(11.0)).child(label))
+        .into_any_element()
+}
+
+/// Linha de filtro de sockets/links: `[x] Sockets   [min] [6] [max]`. O control
+/// min/valor/max está SEMPRE visível (clicar min/max também liga). `kind` =
+/// prefixo único do id; `toggle`/`setmode` = métodos do PriceCheck.
+#[allow(clippy::too_many_arguments)]
+fn socket_filter_row(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    kind: &'static str,
+    label: &'static str,
+    count: u32,
+    sel: Option<(StatMode, u32)>,
+    toggle: fn(&mut PriceCheck, &mut Context<PriceCheck>),
+    setmode: fn(&mut PriceCheck, StatMode, &mut Context<PriceCheck>),
+) -> AnyElement {
+    let on = sel.is_some();
+    let bound = sel.map(|(b, _)| b);
+    let p = price.clone();
+    let left = div()
+        .id((kind, 0usize))
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(move |_ev, _window, app| {
+            p.update(app, |pc, cx| toggle(pc, cx));
+        })
+        .child(checkbox(th, on, None::<SharedString>))
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .text_color(if on { th.fg_0 } else { th.ramp_2 })
+                .child(label),
+        );
+    let p1 = price.clone();
+    let p2 = price.clone();
+    let ctrl = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .child(mm_btn(
+            th,
+            (kind, 1usize),
+            "min",
+            bound == Some(StatMode::Min),
+            move |app| {
+                p1.update(app, |pc, cx| setmode(pc, StatMode::Min, cx));
+            },
+        ))
+        .child(value_box(th, count as f64))
+        .child(mm_btn(
+            th,
+            (kind, 2usize),
+            "max",
+            bound == Some(StatMode::Max),
+            move |app| {
+                p2.update(app, |pc, cx| setmode(pc, StatMode::Max, cx));
+            },
+        ));
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_3()
+        .py_0p5()
+        .child(left)
+        .child(ctrl)
+        .into_any_element()
+}
+
+/// Linha de weapon filter: `[x] Label  [min] [valor] [max]` (control sempre
+/// visível; clicar min/max liga também). `field` = chave ("dps"/"pdps"/…).
+fn weapon_filter_row(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    field: &'static str,
+    label: &'static str,
+    value: f64,
+    sel: Option<(StatMode, f64)>,
+) -> AnyElement {
+    let on = sel.is_some();
+    let bound = sel.map(|(b, _)| b);
+    let p = price.clone();
+    let left = div()
+        .id(SharedString::from(format!("wf-{field}")))
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(move |_ev, _window, app| {
+            p.update(app, |pc, cx| pc.toggle_weapon(field, value, cx));
+        })
+        .child(checkbox(th, on, None::<SharedString>))
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .text_color(if on { th.fg_0 } else { th.ramp_2 })
+                .child(label),
+        );
+    let p1 = price.clone();
+    let p2 = price.clone();
+    let ctrl = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .child(mm_btn(
+            th,
+            SharedString::from(format!("wfmin-{field}")),
+            "min",
+            bound == Some(StatMode::Min),
+            move |app| {
+                p1.update(app, |pc, cx| {
+                    pc.set_weapon_mode(field, StatMode::Min, value, cx)
+                });
+            },
+        ))
+        .child(value_box(th, value))
+        .child(mm_btn(
+            th,
+            SharedString::from(format!("wfmax-{field}")),
+            "max",
+            bound == Some(StatMode::Max),
+            move |app| {
+                p2.update(app, |pc, cx| {
+                    pc.set_weapon_mode(field, StatMode::Max, value, cx)
+                });
+            },
+        ));
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_3()
+        .py_0p5()
+        .child(left)
+        .child(ctrl)
+        .into_any_element()
+}
+
+/// Bloco de um GRUPO de mods (linhas do mesmo affix): UM checkbox p/ o grupo
+/// todo + cada linha com o seu texto (word-wrap) e controlo min/valor/max.
+fn mod_group_block(
+    th: &Theme,
+    price: &Entity<PriceCheck>,
+    pc: &PriceCheck,
+    group: &[(usize, &core::price_check::parser::ModLine)],
+) -> AnyElement {
+    let indices: Vec<usize> = group.iter().map(|(i, _)| *i).collect();
+    let checked = indices.iter().any(|i| pc.stat_modes.contains_key(i));
+    let idx_for_click = indices.clone();
+    let price_cb = price.clone();
+    let cb = div()
+        .id(("grpcb", indices[0]))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(move |_ev, _window, app| {
+            let idx = idx_for_click.clone();
+            price_cb.update(app, |pc, cx| pc.toggle_group(&idx, cx));
+        })
+        .child(checkbox(th, checked, None::<SharedString>));
+
+    let mut lines = div().flex().flex_col().gap_0p5().flex_1();
+    for (i, m) in group {
+        let i = *i;
+        let color = if !checked { th.ramp_2 } else { th.c_magic };
+        let delta = pc.delta_load.line_delta_at(i);
+        let mut line = div()
+            .flex()
+            .w_full()
+            .justify_between()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .font_family(FONT)
+                    .text_size(px(13.0))
+                    .text_color(color)
+                    .child(m.text.clone()),
+            );
+        let mut right = div().flex().items_center().gap_2().flex_shrink_0();
+        if let Some((d, pct)) = delta {
+            right = right.child(inline_delta_chip(th, d, pct));
+        }
+        if let Some(statsel) = pc.stat_modes.get(&i).copied() {
+            right = right.child(minmax_control(
+                th,
+                price,
+                "gmm",
+                i,
+                statsel,
+                pc.mod_inputs.get(&i),
+            ));
+        }
+        line = line.child(right);
+        lines = lines.child(line);
+    }
+
+    div()
+        .flex()
+        .w_full()
+        .items_start()
+        .gap_2()
+        .px_2()
+        .py_0p5()
+        .rounded_xs()
+        .hover(|s| s.bg(th.bg_hover))
+        .child(cb)
+        .child(lines)
+        .into_any_element()
+}
+
+/// Linha de qualidade do item (base, centrada): `[x] Quality: +20%` (checkbox
+/// filtra a qualidade na pesquisa). Sem stat_id → filtro via misc_filters.
+fn quality_filter_row(th: &Theme, price: &Entity<PriceCheck>, on: bool, text: &str) -> AnyElement {
+    let price = price.clone();
+    div()
+        .id("qual-base")
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_0p5()
+        .cursor_pointer()
+        .on_click(move |_ev, _window, app| {
+            price.update(app, |pc, cx| pc.toggle_quality(cx));
+        })
+        .child(checkbox(th, on, None::<SharedString>))
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .text_color(if on { th.fg_0 } else { th.ramp_2 })
+                .child(text.to_string()),
+        )
+        .into_any_element()
+}
+
+/// É uma "stat base" (bloco centrado em cima = só os TOTAIS já calculados do
+/// item: Armour/Evasion/ES/Quality/dano-arma) vs um mod (à esquerda). Os mods
+/// "% increased Armour…" NÃO entram aqui (são mods, não a base) — por isso usa
+/// `property.*`/Quality/props-de-arma, nunca `is_local_defence` (que apanha os
+/// "increased").
+fn is_base_stat(m: &core::price_check::parser::ModLine) -> bool {
+    m.stat_id
+        .as_deref()
+        .is_some_and(|s| s.starts_with("property."))
+        || m.text.starts_with("Quality")
+        || is_weapon_prop(&m.text)
+}
+
+/// Propriedade de arma (tratada no bloco de DPS, não como mod nem base genérico).
+fn is_weapon_prop(text: &str) -> bool {
+    const PROPS: [&str; 6] = [
+        "Physical Damage",
+        "Elemental Damage",
+        "Chaos Damage",
+        "Attacks per Second",
+        "Critical",
+        "Weapon Range",
+    ];
+    PROPS.iter().any(|p| text.starts_with(p))
+}
+
+/// Linha de dano da arma (centrada): "Physical Damage: 16-64" + "(pDPS)" em cor
+/// muted à frente (stat informativo, não chama a atenção).
+fn damage_row(th: &Theme, text: &str, dps: f64) -> AnyElement {
+    div()
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_0p5()
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(13.0))
+                .text_color(th.fg_0)
+                .child(text.to_string()),
+        )
+        .child(
+            div()
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .text_color(th.ramp_3)
+                .child(format!("({})", fmt_short(dps))),
+        )
+        .into_any_element()
+}
+
+/// Card do item no estilo tooltip do jogo/PoB. Ordem: stats base (centrados) ·
+/// requirements · sockets · mods (à esquerda). `deltas` inline vs equipado.
+fn item_hover_card(
+    th: &Theme,
+    item: &ParsedItem,
+    cmp: Option<&core::gamedata::EquippedCompare>,
+    price: &Entity<PriceCheck>,
+    pc: &PriceCheck,
+) -> AnyElement {
+    let base = item.base_type.clone().unwrap_or_default();
+    // Header estilo tooltip do jogo: nome + "base · classe · iLvl" TODO na cor da
+    // raridade, sobre um fundo tingido da raridade (escuro). iLvl vai aqui (tira
+    // a linha "Item Level:" separada).
+    let rc = th.rarity(&item.rarity);
+    let mut sub = rc;
+    sub.a = 0.72; // subtitle: raridade esbatida
+                  // Campos de topo como CHIPS clicáveis: base e iLvl ligam/desligam se entram
+                  // na pesquisa (clicar off = não restringe por isso → resultados mais largos).
+                  // Classe e raridade ficam em texto por agora (toggle vem a seguir).
+    let mut subtitle = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(11.0))
+        .text_color(sub);
+    if !base.is_empty() {
+        subtitle = subtitle.child(top_chip(
+            th,
+            price,
+            "base-chip",
+            base,
+            pc.base_on,
+            PriceCheck::toggle_base,
+        ));
+    }
+    subtitle = subtitle.child(top_chip(
+        th,
+        price,
+        "class-chip",
+        item.item_class.clone(),
+        pc.class_on,
+        PriceCheck::toggle_class,
+    ));
+    if !item.rarity.is_empty() {
+        subtitle = subtitle
+            .child(div().child("·"))
+            .child(div().child(item.rarity.clone()));
+    }
+    if let Some(ilvl) = item.item_level {
+        subtitle = subtitle.child(top_chip(
+            th,
+            price,
+            "ilvl-chip",
+            format!("iLvl {ilvl}"),
+            pc.ilvl_on,
+            PriceCheck::toggle_ilvl,
+        ));
+    }
+    let hdr = card_header(rc, &item.name, Some(subtitle.into_any_element()));
+
+    // Requirements numa linha. Tuplas owned mantidas vivas no scope.
+    let req_pairs: Vec<(String, String)> = item
+        .requirements
+        .iter()
+        .map(|r| match r.split_once(':') {
+            Some((k, v)) => (k.trim().to_string(), v.trim().to_string()),
+            None => (r.trim().to_string(), String::new()),
+        })
+        .collect();
+    let req_refs: Vec<(&str, &str)> = req_pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let reqs_el = if req_refs.is_empty() {
+        None
+    } else {
+        Some(requirements_line(th, &req_refs).into_any_element())
+    };
+
+    // Sockets / links
+    let sock_groups: Vec<Vec<SocketColor>> = item
+        .socket_groups
+        .iter()
+        .map(|g| g.iter().map(|c| socket_color(c)).collect())
+        .collect();
+    let sock_refs: Vec<&[SocketColor]> = sock_groups.iter().map(|g| g.as_slice()).collect();
+    let socks_el = if sock_refs.is_empty() {
+        None
+    } else {
+        Some(socket_display(th, &sock_refs).into_any_element())
+    };
+
+    // Divide as linhas: STATS BASE (DPS/Armour/Evasion/ES/Quality → bloco
+    // centrado em cima) vs MODS (explícitos/implícitos → alinhados à esquerda).
+    let mut base_rows: Vec<AnyElement> = Vec::new();
+    let mut mod_rows: Vec<AnyElement> = Vec::new();
+
+    // Bloco de DPS da arma: a linha de dano físico mostra o pDPS entre parênteses
+    // (muted, só informativo); a de dano elemental mostra o eDPS; e por fim a
+    // soma "DPS: …". Depois crit / velocidade / alcance (texto cru). Só p/ armas.
+    if let Some((pdps, edps)) = core::gamedata::weapon_dps(item) {
+        if let Some(m) = item
+            .mods
+            .iter()
+            .find(|m| m.text.starts_with("Physical Damage"))
+        {
+            base_rows.push(damage_row(th, &m.text, pdps));
+        }
+        if edps > 0.0 {
+            if let Some(m) = item
+                .mods
+                .iter()
+                .find(|m| m.text.starts_with("Elemental Damage"))
+            {
+                base_rows.push(damage_row(th, &m.text, edps));
+            }
+        }
+        let total = pdps + edps;
+        let dps_delta = cmp.and_then(|c| line_delta(c, "property.dps", total));
+        base_rows.push(base_stat_row(
+            th,
+            None,
+            &format!("DPS: {}", fmt_short(total)),
+            dps_delta,
+        ));
+        // Crit / Velocidade / Alcance vão para o bloco de Weapon Filters (abaixo),
+        // onde são pesquisáveis.
+    }
+
+    // Separa base (topo centrado) de mods (em baixo, à esquerda, agrupados).
+    let mut mod_items: Vec<(usize, &core::price_check::parser::ModLine)> = Vec::new();
+    for (i, m) in item.mods.iter().enumerate() {
+        // Props de arma já foram tratadas no bloco de DPS acima.
+        if is_weapon_prop(&m.text) {
+            continue;
+        }
+        if is_base_stat(m) {
+            // Qualidade = filtro próprio (checkbox) em vez de stat.
+            if m.text.starts_with("Quality") {
+                base_rows.push(quality_filter_row(th, price, pc.quality_on, &m.text));
+                continue;
+            }
+            let delta = match (cmp, &m.stat_id, m.value) {
+                (Some(c), Some(sid), Some(nv)) if !is_local_defence(&m.text) => {
+                    line_delta(c, sid, nv)
+                }
+                _ => None,
+            };
+            let sel = m
+                .stat_id
+                .is_some()
+                .then_some((price, i, pc.stat_modes.get(&i).copied()));
+            base_rows.push(base_stat_row(th, sel, &m.text, delta));
+        } else {
+            mod_items.push((i, m));
+        }
+    }
+
+    // Agrupa mods consecutivos do mesmo affix (mesmo `group`) → um só checkbox.
+    let mut groups: Vec<Vec<(usize, &core::price_check::parser::ModLine)>> = Vec::new();
+    for (i, m) in mod_items {
+        match (m.group, groups.last_mut()) {
+            (Some(g), Some(last)) if last[0].1.group == Some(g) => last.push((i, m)),
+            _ => groups.push(vec![(i, m)]),
+        }
+    }
+    for group in &groups {
+        if group.len() == 1 {
+            let (i, m) = group[0];
+            let value = m.value.map(fmt_num).unwrap_or_default();
+            // LOCAL → item-vs-item; GLOBAL → impacto na personagem (resolvido em
+            // start_delta via item_line_deltas). Defesa local / dano-DoT = sem chip.
+            let delta = pc.delta_load.line_delta_at(i);
+            let sel = m
+                .stat_id
+                .is_some()
+                .then_some((price, i, pc.stat_modes.get(&i).copied()));
+            mod_rows.push(mod_row(
+                th,
+                sel,
+                pc.mod_inputs.get(&i),
+                &m.text,
+                &value,
+                m.value.unwrap_or(0.0),
+                delta,
+            ));
+        } else {
+            mod_rows.push(mod_group_block(th, price, pc, group));
+        }
+    }
+
+    // Weapon Filters (pesquisáveis: DPS/pDPS/eDPS/APS/Crit) — como o painel do
+    // jogo. Só p/ armas. Valores pré-preenchidos do item.
+    let mut weapon_rows: Vec<AnyElement> = Vec::new();
+    if let Some((pdps, edps)) = core::gamedata::weapon_dps(item) {
+        let wf = |f: &'static str| pc.weapon_filters.get(f).copied();
+        weapon_rows.push(weapon_filter_row(
+            th,
+            price,
+            "dps",
+            "DPS",
+            pdps + edps,
+            wf("dps"),
+        ));
+        if pdps > 0.0 {
+            weapon_rows.push(weapon_filter_row(
+                th,
+                price,
+                "pdps",
+                "Physical DPS",
+                pdps,
+                wf("pdps"),
+            ));
+        }
+        if edps > 0.0 {
+            weapon_rows.push(weapon_filter_row(
+                th,
+                price,
+                "edps",
+                "Elemental DPS",
+                edps,
+                wf("edps"),
+            ));
+        }
+        if let Some(aps) = item.attacks_per_second {
+            weapon_rows.push(weapon_filter_row(
+                th,
+                price,
+                "aps",
+                "Attacks per Second",
+                aps,
+                wf("aps"),
+            ));
+        }
+        if let Some(crit) = item.crit_chance {
+            weapon_rows.push(weapon_filter_row(
+                th,
+                price,
+                "crit",
+                "Critical Chance",
+                crit,
+                wf("crit"),
+            ));
+        }
+    }
+
+    // Montagem: header · [stats base] sep · [weapon filters] sep · [requirements
+    // centrados] sep · [sockets + filtros] sep · mods (agrupados, word-wrap).
+    let mut card = card_frame(rc, CARD_W).child(hdr);
+    if !base_rows.is_empty() {
+        card = card
+            .child(div().flex().flex_col().py_1().children(base_rows))
+            .child(sep(th));
+    }
+    if !weapon_rows.is_empty() {
+        card = card
+            .child(div().flex().flex_col().py_1().children(weapon_rows))
+            .child(sep(th));
+    }
+    if let Some(r) = reqs_el {
+        card = card
+            .child(div().flex().justify_center().w_full().child(r))
+            .child(sep(th));
+    }
+    if let Some(s) = socks_el {
+        let mut sock_block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .py_1()
+            .child(div().flex().justify_center().w_full().child(s));
+        if item.socket_count > 0 {
+            sock_block = sock_block.child(socket_filter_row(
+                th,
+                price,
+                "sockf",
+                "Sockets",
+                item.socket_count,
+                pc.sockets_sel,
+                PriceCheck::toggle_sockets,
+                PriceCheck::set_sockets_mode,
+            ));
+        }
+        if item.link_count > 1 {
+            sock_block = sock_block.child(socket_filter_row(
+                th,
+                price,
+                "linkf",
+                "Links",
+                item.link_count,
+                pc.links_sel,
+                PriceCheck::toggle_links,
+                PriceCheck::set_links_mode,
+            ));
+        }
+        card = card.child(sock_block).child(sep(th));
+    }
+    card.children(mod_rows).into_any_element()
+}
+
+/// Card compacto do item de UM seller do Trade (p/ o tooltip ao passar o rato
+/// num preço). Usa os mods/propriedades que o `trade.rs` agora traz na listing.
+fn seller_card(th: &Theme, l: &core::price_check::trade::PriceListing, gem: bool) -> AnyElement {
+    // Mesmo chrome do card do item (header tingido, borda cor-da-raridade, props
+    // + mods azuis). `gem` = pesquisámos uma gem → cor-gem (igual ao card da gem
+    // no price-check); senão assume rare (resultados são quase sempre rares).
+    let rc = if gem { th.c_gem } else { th.c_rare };
+    let name = if l.item_name.is_empty() {
+        l.item_type_line.clone()
+    } else {
+        l.item_name.clone()
+    };
+    let subtitle = (!l.item_type_line.is_empty() && !l.item_name.is_empty()).then(|| {
+        let mut s = rc;
+        s.a = 0.72;
+        div()
+            .text_size(px(11.0))
+            .text_color(s)
+            .child(l.item_type_line.clone())
+            .into_any_element()
+    });
+    let mut card = card_frame(rc, 320.0).child(card_header(rc, &name, subtitle));
+    // Propriedades (Armour/Evasion/ES/DPS/Quality…).
+    if !l.properties.is_empty() {
+        let mut block = div().flex().flex_col().py_1();
+        for (pname, val) in &l.properties {
+            block = block.child(prop_row(th, pname, val));
+        }
+        card = card.child(block).child(sep(th));
+    }
+    // Mods (implícitos + explícitos) azuis, como no card do item.
+    for m in l.implicit_mods.iter().chain(l.explicit_mods.iter()) {
+        card = card.child(
+            div()
+                .px_3()
+                .py_0p5()
+                .text_color(th.c_magic)
+                .text_size(px(12.0))
+                .child(m.clone()),
+        );
+    }
+    card.into_any_element()
+}
+
+/// View do tooltip de seller (o `.tooltip()` do gpui precisa de uma AnyView).
+struct SellerTooltip {
+    theme: Theme,
+    listing: core::price_check::trade::PriceListing,
+    gem: bool,
+}
+
+impl Render for SellerTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        seller_card(&self.theme, &self.listing, self.gem)
+    }
+}
+
+/// Data/hora de listagem sem segundos: "2026-11-15T17:16:41Z" → "2026-11-15 17:16".
+fn fmt_listed(s: &str) -> String {
+    s.get(..16).unwrap_or(s).replace('T', " ")
+}
+
+/// Quality (ex. "+20%") das propriedades da listing → u32.
+fn listing_quality(l: &core::price_check::trade::PriceListing) -> Option<u32> {
+    l.properties
+        .iter()
+        .find(|(n, _)| n == "Quality")
+        .and_then(|(_, v)| {
+            v.chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .ok()
+        })
+}
+
+/// Resultados da pesquisa no Trade (partilhado principal + overlay).
+fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
+    match trade_load {
+        TradeLoad::Idle => div()
+            .text_color(th.ramp_3)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .child("Sem pesquisa ainda.")
+            .into_any_element(),
+        TradeLoad::Loading => spinner(th, Some("A pesquisar no Trade…")).into_any_element(),
+        TradeLoad::Err(e) => div()
+            .text_color(th.bad)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .child(e.clone())
+            .into_any_element(),
+        TradeLoad::Done(ts) => {
+            let listings = &ts.listings;
+            // Linha de topo: contagem + botão "Abrir no site" (mesma pesquisa no
+            // pathofexile.com/trade) — p/ inspecionar/depurar porque devolve X.
+            let mut head = div().flex().items_center().gap_2().child(
+                div()
+                    .text_color(th.ramp_2)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child(format!("Resultados ({})", listings.len())),
+            );
+            if let Some(url) = ts.web_url.clone() {
+                head = head.child(
+                    div()
+                        .id("open-trade-site")
+                        .px_2()
+                        .py_0p5()
+                        .rounded_xs()
+                        .bg(th.bg_2)
+                        .border_1()
+                        .border_color(th.line_2)
+                        .text_color(th.fg_0)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(th.bg_hover))
+                        .on_click(move |_ev, _window, _app| {
+                            let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                        })
+                        .child("🔗 Abrir no site"),
+                );
+            }
+            let mut col = div().flex().flex_col().gap_1().child(head);
+            for (i, l) in listings.iter().take(12).enumerate() {
+                let row = price_row(
+                    th,
+                    currency_amount(th, l.amount, &l.currency),
+                    l.ilvl.unwrap_or(0),
+                    listing_quality(l),
+                    "", // nome do seller não é útil → não mostra (encurta a row)
+                    &fmt_listed(&l.listed_at),
+                );
+                // Hover no preço → tooltip com o item do seller (gpui .tooltip).
+                let th2 = th.clone();
+                let l2 = l.clone();
+                col = col.child(
+                    div()
+                        .id(("price", i))
+                        .tooltip(move |_window, cx| {
+                            cx.new(|_| SellerTooltip {
+                                theme: th2.clone(),
+                                listing: l2.clone(),
+                                gem,
+                            })
+                            .into()
+                        })
+                        .child(row),
+                );
+            }
+            col.into_any_element()
+        }
+    }
+}
+
+/// Linha chave→valor colorido (usada no card extra do delta).
+fn kv_row(th: &Theme, label: String, value: String, color: gpui::Hsla) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .gap_2()
+        .font_family(FONT)
+        .child(div().text_color(th.ramp_2).text_size(px(12.0)).child(label))
+        .child(div().text_color(color).text_size(px(12.0)).child(value))
+}
+
+/// Cabeçalho de sub-secção dentro do card extra.
+fn extra_head(th: &Theme, text: String) -> impl IntoElement {
+    div()
+        .text_color(th.ramp_3)
+        .font_family(FONT)
+        .text_size(px(11.0))
+        .child(text)
+}
+
+/// UM card extra abaixo do item (partilhado principal + overlay), com DUAS
+/// sub-secções diferenciadas por cor: **perdas vs equipado** (stats que o
+/// equipado tem e o novo não → vermelho) e **impacto na build** (recalc global,
+/// ganho verde / perda vermelho). None quando não há nada a mostrar.
+fn delta_extra(th: &Theme, delta: &DeltaLoad, item: &Option<ParsedItem>) -> Option<AnyElement> {
+    match delta {
+        DeltaLoad::Idle => None,
+        DeltaLoad::Computing => {
+            Some(spinner(th, Some("A calcular delta vs equipado…")).into_any_element())
+        }
+        DeltaLoad::Err(e) => Some(
+            div()
+                .text_color(th.bad)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(format!("delta: {e}"))
+                .into_any_element(),
+        ),
+        DeltaLoad::Done(d) => {
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w(px(CARD_W)) // mesma largura que o card do item
+                .bg(tip_bg())
+                .border_1()
+                .border_color(th.line_2)
+                .rounded_md()
+                .px_2()
+                .py_1p5();
+            let mut any = false;
+
+            // --- Perdas vs equipado ---
+            if let (Some(cmp), Some(it)) = (d.local.as_ref(), item.as_ref()) {
+                let new_ids: std::collections::HashSet<&str> = it
+                    .mods
+                    .iter()
+                    .filter_map(|m| m.stat_id.as_deref())
+                    .collect();
+                let is_weapon_dps =
+                    |id: &str| matches!(id, "property.pdps" | "property.edps" | "property.dps");
+                let leftovers: Vec<&(String, core::gamedata::EquippedStat)> = cmp
+                    .stats
+                    .iter()
+                    .filter(|(id, s)| {
+                        !new_ids.contains(id.as_str())
+                            && !is_local_defence(&s.text)
+                            && !is_weapon_dps(id)
+                    })
+                    .collect();
+                if !leftovers.is_empty() {
+                    let replaced = cmp
+                        .replaced_item
+                        .clone()
+                        .unwrap_or_else(|| cmp.slot_label.clone());
+                    card = card.child(extra_head(
+                        th,
+                        format!("vs {} — {}", cmp.character, replaced),
+                    ));
+                    for (_, s) in leftovers {
+                        card = card.child(kv_row(
+                            th,
+                            s.text.clone(),
+                            format!("-{}", fmt_short(s.value)),
+                            th.bad,
+                        ));
+                    }
+                    any = true;
+                }
+            }
+
+            // --- Impacto na build (recalc global) ---
+            // Só stats relevantes e com label claro (whitelist), sem duplicados
+            // (ex. evita dois "DPS": fica só o headline CombinedDPS). O resto dos
+            // stats internos (MainHandPhysical, AverageHit, StunThreshold…) não
+            // entra — é ruído p/ o utilizador.
+            if let Some(b) = d.build.as_ref() {
+                let mut seen: std::collections::HashSet<&'static str> = Default::default();
+                let rows: Vec<(&'static str, &core::calc::StatDelta)> = b
+                    .deltas
+                    .iter()
+                    .filter_map(|s| build_stat_display(&s.stat).map(|lbl| (lbl, s)))
+                    .filter(|(lbl, _)| seen.insert(lbl))
+                    .collect();
+                if !rows.is_empty() {
+                    if any {
+                        card = card.child(div().h(px(4.0))); // espaço entre as duas
+                    }
+                    card = card.child(extra_head(
+                        th,
+                        format!("impacto na build — {}", b.character),
+                    ));
+                    for (label, sd) in rows {
+                        let color = if sd.delta > 0.0 {
+                            th.ok
+                        } else if sd.delta < 0.0 {
+                            th.bad
+                        } else {
+                            th.ramp_3
+                        };
+                        let sign = if sd.delta > 0.0 { "+" } else { "" };
+                        let pct = if sd.pct.is_finite() && sd.pct != 0.0 {
+                            format!(" ({sign}{:.1}%)", sd.pct)
+                        } else {
+                            String::new()
+                        };
+                        card = card.child(kv_row(
+                            th,
+                            label.to_string(),
+                            format!("{sign}{}{pct}", fmt_short(sd.delta)),
+                            color,
+                        ));
+                    }
+                    any = true;
+                }
+            }
+
+            any.then(|| card.into_any_element())
+        }
+    }
+}
+
+/// Stats já mostrados LOCALMENTE (inline no card ou nas sobras) — não se repetem
+/// no "impacto na build". Defesa base (armour/evasion) + resists e move speed e
+/// atributos são ADITIVOS → o delta a nível-build é igual ao local = redundante.
+/// Fica só o emergente/global (DPS, dano, DoT, EHP, vida, stun…).
+fn is_local_defence_stat(stat: &str) -> bool {
+    matches!(stat, "Armour" | "Evasion" | "Str" | "Dex" | "Int")
+        || stat.contains("Resist")
+        || stat.contains("MovementSpeed")
+}
+
+/// Whitelist dos stats do recalc da build que vale a pena mostrar no "impacto na
+/// build", com label PT claro. `None` = stat interno/ruído (não mostra). Mantém
+/// só o headline de cada tipo (ex. CombinedDPS como "DPS total") → sem dois
+/// "DPS". A ordem de aparição segue a dos deltas (já ordenados por ganho).
+fn build_stat_display(stat: &str) -> Option<&'static str> {
+    Some(match stat {
+        "CombinedDPS" => "DPS total",
+        "EffectiveDPS" => "DPS efetivo",
+        "TotalDot" => "Dano por tempo (DoT)",
+        "TotalEHP" => "EHP",
+        "Life" => "Vida",
+        "EnergyShield" => "Escudo de energia",
+        "Mana" => "Mana",
+        "Spirit" => "Espírito",
+        _ => return None,
+    })
+}
+
+/// Janela OVERLAY do price-check: PopUp (override-redirect no X11 → sempre no
+/// topo sobre o jogo, sem decoração, fora da taskbar). Mostra o item como hover
+/// + botão/resultados de Trade. Fundo transparente: só o card é visível.
+struct OverlayView {
+    price: Entity<PriceCheck>,
+    /// Partilhado com o clipboard-watcher: true enquanto o rato está sobre o
+    /// card → o auto-hide pausa (dá tempo de ler/clicar).
+    hovered: Arc<AtomicBool>,
+    /// Tab por baixo do item: false = impacto na build (comparação), true =
+    /// pesquisa de Trade. O item + mods ficam sempre visíveis em cima.
+    show_trades: bool,
+}
+
+impl OverlayView {
+    fn new(price: Entity<PriceCheck>, hovered: Arc<AtomicBool>, cx: &mut Context<Self>) -> Self {
+        // Repinta sempre que o estado partilhado muda (novo item do clipboard,
+        // resultados do Trade…).
+        cx.observe(&price, |_, _, cx| cx.notify()).detach();
+        Self {
+            price,
+            hovered,
+            show_trades: false,
+        }
+    }
+}
+
+impl Render for OverlayView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_trades = self.show_trades;
+        // Partes que dependem do pc num bloco: `read(cx)` prende cx e as tabs
+        // abaixo precisam de cx.listener (mutável). th clonado p/ não manter o
+        // empréstimo. O item+mods ficam sempre visíveis (card); a tab só troca
+        // o que vem por baixo: Impacto na build (delta/comparação) ou Trade.
+        let (th, card, impact_el, trade_el) = {
+            let pc = self.price.read(cx);
+            let th = pc.theme.clone();
+            let cmp = pc.delta_load.compare();
+            let card = item_hover_body(&th, &pc.item, &pc.parse_error, cmp, &self.price, pc)
+                .into_any_element();
+            let impact_el =
+                delta_extra(&th, &pc.delta_load, &pc.item).map(|d| d.into_any_element());
+            let mut t = div().flex().flex_col().gap_2().w(px(CARD_W));
+            if let Some(item) = pc.item.clone() {
+                t = t.child(trade_search_button(
+                    &th,
+                    &self.price,
+                    item,
+                    pc.filters_dirty,
+                ));
+            }
+            let trade_el = t
+                .child(trade_results(
+                    &th,
+                    &pc.trade_load,
+                    pc.item.as_ref().is_some_and(|it| is_gem(&it.item_class)),
+                ))
+                .into_any_element();
+            (th, card, impact_el, trade_el)
+        };
+
+        let tab = |label: &'static str,
+                   active: bool,
+                   to_trades: bool,
+                   th: &Theme,
+                   cx: &mut Context<Self>| {
+            let (bg, fg, bc) = if active {
+                (th.bg_2, th.fg_0, th.focus)
+            } else {
+                (th.bg_0, th.ramp_2, th.line_0)
+            };
+            div()
+                .id(SharedString::from(format!("ov-tab-{label}")))
+                .px_3()
+                .py_1p5()
+                .rounded_xs()
+                .border_b_2()
+                .border_color(bc)
+                .bg(bg)
+                .text_color(fg)
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .hover(|s| s.text_color(th.fg_0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_trades = to_trades;
+                    cx.notify();
+                }))
+                .child(label.to_string())
+        };
+        let tabs = div()
+            .flex()
+            .gap_2()
+            .child(tab("Trade", show_trades, true, &th, cx))
+            .child(tab("Impacto", !show_trades, false, &th, cx));
+
+        let content = if show_trades {
+            trade_el
+        } else {
+            impact_el.unwrap_or_else(|| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_color(th.ramp_2)
+                    .text_size(px(12.0))
+                    .child("Sem build ativa para comparar.")
+                    .into_any_element()
+            })
+        };
+
+        let col = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(CARD_W))
+            .child(card)
+            .child(tabs)
+            .child(
+                div()
+                    .id("ov-content")
+                    .max_h(px(360.0))
+                    .overflow_y_scroll()
+                    .child(content),
+            );
+        let th = &th;
+
+        // Botão ✕ p/ fechar o float à mão (o auto-hide pausa enquanto o rato está
+        // em cima, por isso é preciso um fecho manual). Fecha a janela do overlay;
+        // o clipboard-watcher deteta e reabre no próximo item copiado.
+        let close_btn = div()
+            .id("overlay-close")
+            .absolute()
+            .top(px(6.0))
+            .right(px(6.0))
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .bg(th.bg_2)
+            .border_1()
+            .border_color(th.line_2)
+            .text_color(th.fg_0)
+            .font_family(FONT)
+            .cursor_pointer()
+            .hover(|s| s.bg(th.bad).text_color(th.panel_bg))
+            .on_click(cx.listener(|_this, _, window, _cx| {
+                window.remove_window();
+            }))
+            .child("✕");
+
+        // Raiz transparente (sem bg): só o card desenha fundo → flutua limpo
+        // sobre o jogo. on_hover marca o estado partilhado p/ pausar o auto-hide.
+        let hov = self.hovered.clone();
+        div()
+            .id("overlay-root")
+            .relative()
+            .p_2()
+            .on_hover(move |is_hovered, _window, _app| {
+                hov.store(*is_hovered, Ordering::Relaxed);
+            })
+            .child(col)
+            .child(close_btn)
+    }
+}
+
+/// Thread que ouve mudanças de posse da seleção CLIPBOARD (X11 XFIXES) e sobe um
+/// contador a cada evento = "foi copiado agora", mesmo que o texto seja igual.
+/// O clipboard-watcher lê este contador p/ re-disparar o price-check no mesmo
+/// item. Best-effort: se o XFIXES/X11 falhar (ex. Wayland nativo), a thread sai
+/// e o contador fica a 0 → o watcher cai no dedup de texto.
+fn spawn_clipboard_monitor() -> Arc<AtomicU64> {
+    let counter = Arc::new(AtomicU64::new(0));
+    let out = counter.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = run_clipboard_monitor(&counter) {
+            eprintln!("[xfixes] monitor de clipboard falhou (fallback p/ dedup de texto): {e}");
+        }
+    });
+    out
+}
+
+fn run_clipboard_monitor(counter: &AtomicU64) -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xfixes::{ConnectionExt as XfixesExt, SelectionEventMask};
+    use x11rb::protocol::xproto::ConnectionExt as XprotoExt;
+    use x11rb::protocol::Event;
+
+    let (conn, screen_num) = x11rb::connect(None)?;
+    // query_version ativa a extensão (obrigatório antes de a usar).
+    conn.xfixes_query_version(5, 0)?.reply()?;
+    let root = conn.setup().roots[screen_num].root;
+    let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+    conn.xfixes_select_selection_input(root, clipboard, SelectionEventMask::SET_SELECTION_OWNER)?;
+    conn.flush()?;
+    loop {
+        if let Event::XfixesSelectionNotify(_) = conn.wait_for_event()? {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn socket_color(c: &str) -> SocketColor {
+    match c.to_ascii_uppercase().as_str() {
+        "R" => SocketColor::Red,
+        "G" => SocketColor::Green,
+        "B" => SocketColor::Blue,
+        "A" => SocketColor::Abyss,
+        _ => SocketColor::White,
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// WindowOptions da janela OVERLAY: PopUp → no backend X11 do gpui vira
+/// override-redirect + `_NET_WM_WINDOW_TYPE_NOTIFICATION` = SEMPRE no topo sobre
+/// o jogo, sem decoração WM, fora da taskbar, não rouba foco (igual a
+/// always_on_top+decorations(false)+skip_taskbar da app Tauri). Fundo
+/// transparente (só o card desenha). Posição = centrada sobre a janela do jogo.
+fn overlay_window_options(app: &App) -> WindowOptions {
+    // Vertical (card em cima, Trade por baixo) → mais estreito e mais alto.
+    let ov_size = size(px(CARD_W + 40.0), px(820.0));
+    let screen = app.primary_display().map(|d| d.bounds()).unwrap_or(Bounds {
+        origin: gpui::Point {
+            x: px(0.0),
+            y: px(0.0),
+        },
+        size: size(px(1920.0), px(1080.0)),
+    });
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(overlay_bounds_over_game(
+            ov_size, screen,
+        ))),
+        window_decorations: Some(WindowDecorations::Client),
+        window_background: WindowBackgroundAppearance::Transparent,
+        kind: WindowKind::PopUp,
+        focus: false,
+        show: true,
+        is_resizable: false,
+        app_id: Some("exilepanel-gpui-overlay".into()),
+        ..Default::default()
+    }
+}
+
+/// Bounds do overlay: centrado SOBRE a janela do jogo (xdotool), senão no centro
+/// do monitor esquerdo. Evita cair na junção dos 2 monitores (XWayland = 1 ecrã X).
+fn overlay_bounds_over_game(
+    ov: gpui::Size<gpui::Pixels>,
+    screen: Bounds<gpui::Pixels>,
+) -> Bounds<gpui::Pixels> {
+    let sx = f32::from(screen.origin.x);
+    let sy = f32::from(screen.origin.y);
+    let sw = f32::from(screen.size.width);
+    let sh = f32::from(screen.size.height);
+    let w = f32::from(ov.width);
+    let h = f32::from(ov.height);
+    let (cx, cy) = game_window_center().unwrap_or_else(|| {
+        // Sem jogo: centro do monitor esquerdo (assume 2 monitores iguais se >3000px).
+        let mon_w = if sw >= 3000.0 { sw / 2.0 } else { sw };
+        (sx + mon_w / 2.0, sy + sh / 2.0)
+    });
+    // Ajuste fino da posição horizontal do overlay (pedido do user). Negativo =
+    // esquerda. -70→-50; tapava o painel do stash → mover à direita: -50→-10.
+    const SHIFT_X: f32 = -10.0;
+    Bounds {
+        origin: gpui::Point {
+            x: px(cx - w / 2.0 + SHIFT_X),
+            y: px(cy - h / 2.0),
+        },
+        size: ov,
+    }
+}
+
+/// Centro da janela do jogo (X,Y,W,H via `xdotool`), em coordenadas do ecrã X.
+fn game_window_center() -> Option<(f32, f32)> {
+    let out = std::process::Command::new("xdotool")
+        .args([
+            "search",
+            "--name",
+            "Path of Exile",
+            "getwindowgeometry",
+            "--shell",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let (mut x, mut y, mut w, mut h) = (None, None, None, None);
+    for line in s.lines() {
+        if let Some(v) = line.strip_prefix("X=") {
+            if x.is_none() {
+                x = v.trim().parse::<f32>().ok();
+            }
+        } else if let Some(v) = line.strip_prefix("Y=") {
+            if y.is_none() {
+                y = v.trim().parse::<f32>().ok();
+            }
+        } else if let Some(v) = line.strip_prefix("WIDTH=") {
+            if w.is_none() {
+                w = v.trim().parse::<f32>().ok();
+            }
+        } else if let Some(v) = line.strip_prefix("HEIGHT=") {
+            if h.is_none() {
+                h = v.trim().parse::<f32>().ok();
+            }
+        }
+    }
+    Some((x? + w? / 2.0, y? + h? / 2.0))
+}
+
+fn main() {
+    application().run(|cx: &mut App| {
+        if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(FONTIN)]) {
+            eprintln!("falha a carregar Fontin: {e:#}");
+        }
+        // Estado do price-check PARTILHADO entre a janela principal (tab 0) e a
+        // janela overlay. Um só clipboard-watcher alimenta ambas.
+        let theme = Theme::by_name(&auth::theme_name());
+        let price = cx.new(|_| PriceCheck::new(theme));
+
+        // Personagem ativa no arranque = última build aberta (ecrã Builds). Se
+        // houver, a app abre logo nessa personagem (tab Personagens); senão
+        // arranca no Price Check. Substitui o antigo hardcode ChillieBlock.
+        let recent = core::db::open_file(auth::user_db_path())
+            .ok()
+            .and_then(|conn| most_recent_build(&conn, &auth::game()));
+        if let Some(name) = &recent {
+            price.update(cx, |pc, _| pc.active_char = Some(name.clone()));
+        }
+        // Com build recente → abre na Personagens (overview); senão na Builds.
+        let initial_tab = if recent.is_some() {
+            nav_index("Personagens")
+        } else {
+            nav_index("Builds")
+        };
+
+        // Janela PRINCIPAL: barra de título do SO (movível, não some no alt-tab),
+        // fundo transparente, app toda (sidebar + 7 ecrãs).
+        let bounds = Bounds::centered(None, size(px(940.0), px(660.0)), cx);
+        let price_main = price.clone();
+        let main_window = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_decorations: Some(WindowDecorations::Server),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    kind: WindowKind::Normal,
+                    focus: true,
+                    show: true,
+                    is_resizable: true,
+                    app_id: Some("exilepanel-gpui".into()),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        // A janela principal repinta quando o estado partilhado muda
+                        // (novo item do clipboard, resultados do Trade).
+                        cx.observe(&price_main, |_, _, cx| cx.notify()).detach();
+                        ExileApp::new(price_main, initial_tab)
+                    })
+                },
+            )
+            .unwrap();
+        // Fechar a janela PRINCIPAL mata a app toda (senão o overlay PopUp —
+        // override-redirect, sem botão de fechar — fica órfão no ecrã).
+        let main_id = main_window.window_id();
+        cx.on_window_closed(move |cx, id| {
+            if id == main_id {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        // O overlay NÃO abre ao arranque — é o clipboard-watcher que o abre ao
+        // copiar um item (sobre o jogo) e o fecha passado o timeout. Assim, entre
+        // price-checks não há janela a tapar o jogo nem a apanhar cliques.
+        price.update(cx, |pc, cx| pc.start_clipboard_watch(cx));
+
+        cx.activate(true);
+    });
+}

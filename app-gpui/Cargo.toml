@@ -1,0 +1,44 @@
+[package]
+name = "app-gpui"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Bin nativo GPUI. Wave 2: ligado às crates reais `ui` (componentes) e `core`
+# (lógica pura, sem Tauri). gpui+gpui_platform via git SEM rev, iguais aos que o
+# `ui` usa (workspace do gpui-spike) → o Cargo.lock do app-gpui unifica num só
+# gpui. Build: rustup 1.95.0 no PATH + CARGO_TARGET_DIR=/tmp (ver GPUI_EXEC_BRIEF.md).
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed.git" }
+# CRÍTICO: as features wayland/x11 NÃO são default no gpui_platform (default só
+# "multithreaded"). Sem elas, gpui_linux::current_platform cai no ramo headless
+# (não any(wayland,x11)) → corre vivo mas SEM janela. Ativar p/ ter janela real.
+# x11 (não wayland): corre como cliente X11/XWayland igual à app Tauri
+# (main.rs GDK_BACKEND=x11). Razões: (1) always-on-top (_NET_WM_STATE_ABOVE) é
+# honrado pelo GNOME/Mutter p/ janelas XWayland → overlay flutua sobre o jogo
+# (Mutter não suporta wlr-layer-shell); (2) lê o MESMO clipboard X11 que o jogo
+# (Proton/XWayland) escreve no Ctrl+C. Precisa libxkbcommon-x11-devel no container.
+gpui_platform = { git = "https://github.com/zed-industries/zed.git", features = ["x11"] }
+ui = { path = "../gpui-spike/ui" }
+core = { path = "../core" }
+# Ponte async/auth p/ ecrãs live (Stashes/Personagens): tokio corre as funções
+# async do core::account numa thread própria; reqwest p/ refresh do token OAuth.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Monitor de clipboard via X11 XFIXES: deteta "foi copiado agora" (mudança de
+# posse da seleção CLIPBOARD) mesmo com texto igual → price-check do MESMO item
+# duas vezes seguidas re-dispara, sem precisar de 2ª shortcut. Mesma versão que
+# o gpui_platform já usa (unifica no lock), só ativa a feature xfixes.
+x11rb = { version = "0.13", features = ["xfixes"] }
+# Login OAuth PKCE (ecrã Builds): challenge SHA-256 + base64url, state/verifier
+# aleatórios, encode do URL de autorização. Mesmas versões do src-tauri.
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+urlencoding = "2.1"
+
+[[bin]]
+name = "app-gpui"
+path = "src/main.rs"
