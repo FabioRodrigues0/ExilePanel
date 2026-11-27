@@ -1,58 +1,11 @@
-// Settings core: league ativa + hotkey do quick-check, persistidos em JSON
-// (`<app_config_dir>/settings.json`) via std::fs — sem plugin extra, só
-// backend Rust, o frontend nunca lê/escreve o ficheiro diretamente.
-use serde::{Deserialize, Serialize};
+// Settings: league ativa + hotkey do quick-check — wrapper Tauri sobre `core::settings`.
 use std::{fs, path::PathBuf, str::FromStr};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+pub use core::settings::{AppSettings, DEFAULT_HOTKEY, SETTINGS_FILE};
 use crate::price_check::{trade, PriceCheckState};
 use crate::HotkeyState;
-
-pub const DEFAULT_HOTKEY: &str = "Alt+D";
-const SETTINGS_FILE: &str = "settings.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AppSettings {
-    pub league: String,
-    pub hotkey: String,
-    // "poe1" | "poe2" — jogo ativo, afeta trade API (trade vs trade2, ver
-    // trade.rs) e o picker de leagues. Default poe2 (settings antigas sem
-    // este campo caem aqui via serde default).
-    #[serde(default = "default_game")]
-    pub game: String,
-    // Price check ligado? (toggle em Settings → secção Price Check). Settings
-    // antigas sem este campo caem em `true` (comportamento de sempre).
-    #[serde(default = "default_price_check_enabled")]
-    pub price_check_enabled: bool,
-    /// Língua da interface: "en" (omissão) ou "pt".
-    #[serde(default = "default_language")]
-    pub language: String,
-}
-
-fn default_language() -> String {
-    "en".to_string()
-}
-
-fn default_game() -> String {
-    trade::DEFAULT_GAME.to_string()
-}
-
-fn default_price_check_enabled() -> bool {
-    true
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            league: trade::DEFAULT_LEAGUE.to_string(),
-            hotkey: DEFAULT_HOTKEY.to_string(),
-            game: default_game(),
-            price_check_enabled: true,
-            language: default_language(),
-        }
-    }
-}
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -63,20 +16,16 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join(SETTINGS_FILE))
 }
 
-// Lê do disco com fallback silencioso pro default (1a vez a correr, ficheiro
-// corrompido, etc — settings nunca devem impedir a app de arrancar).
 pub fn load(app: &AppHandle) -> AppSettings {
     settings_path(app)
         .ok()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .map(core::settings::load_from_path)
         .unwrap_or_default()
 }
 
 fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     let path = settings_path(app)?;
-    let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, raw).map_err(|e| e.to_string())
+    core::settings::save_to_path(path, settings)
 }
 
 #[tauri::command]
@@ -97,94 +46,68 @@ pub fn set_league(app: AppHandle, league: String) -> Result<AppSettings, String>
     if league.trim().is_empty() {
         return Err("league vazia".into());
     }
-
-    let state = app.state::<PriceCheckState>();
-    *state.league.lock().unwrap() = league.clone();
-
-    let mut settings = load(&app);
-    settings.league = league;
-    save(&app, &settings)?;
-    Ok(settings)
+    let mut current = load(&app);
+    current.league = league.clone();
+    save(&app, &current)?;
+    *app.state::<PriceCheckState>().league.lock().unwrap() = league;
+    Ok(current)
 }
 
-// Troca o jogo ativo (trade vs trade2, ver trade.rs) — não mexe na league
-// guardada, o frontend faz `list_leagues` outra vez depois disto e o user
-// escolhe/guarda a league certa pro jogo novo (não dá pra adivinhar qual
-// era a "equivalente" na liga anterior).
-#[tauri::command]
-pub fn set_game(app: AppHandle, game: String) -> Result<AppSettings, String> {
-    let game = if game == "poe1" {
-        "poe1".to_string()
-    } else {
-        "poe2".to_string()
-    };
-
-    let state = app.state::<PriceCheckState>();
-    *state.game.lock().unwrap() = game.clone();
-
-    let mut settings = load(&app);
-    settings.game = game;
-    save(&app, &settings)?;
-    Ok(settings)
-}
-
-// Liga/desliga o price check em runtime (watcher do clipboard + hotkey). O
-// hotkey continua registado; é o handler que não faz nada quando desligado
-// (ver price_check::handle_hotkey / start_clipboard_watcher).
 #[tauri::command]
 pub fn set_language(app: AppHandle, language: String) -> Result<AppSettings, String> {
-    let mut settings = load(&app);
-    settings.language = if language == "pt" { "pt".into() } else { "en".into() };
-    save(&app, &settings)?;
-    Ok(settings)
+    let mut current = load(&app);
+    current.language = language;
+    save(&app, &current)?;
+    Ok(current)
+}
+
+#[tauri::command]
+pub fn set_game(app: AppHandle, game: String) -> Result<AppSettings, String> {
+    let game = game.to_lowercase();
+    if game != "poe1" && game != "poe2" {
+        return Err("jogo inválido (usa 'poe1' ou 'poe2')".into());
+    }
+    let mut current = load(&app);
+    current.game = game.clone();
+    save(&app, &current)?;
+    *app.state::<PriceCheckState>().game.lock().unwrap() = game;
+    Ok(current)
 }
 
 #[tauri::command]
 pub fn set_price_check_enabled(app: AppHandle, enabled: bool) -> Result<AppSettings, String> {
+    let mut current = load(&app);
+    current.price_check_enabled = enabled;
+    save(&app, &current)?;
     app.state::<PriceCheckState>()
         .enabled
         .store(enabled, std::sync::atomic::Ordering::Relaxed);
-
-    let mut settings = load(&app);
-    settings.price_check_enabled = enabled;
-    save(&app, &settings)?;
-    Ok(settings)
+    Ok(current)
 }
 
-// Troca a hotkey global em runtime: desregista a atual, regista a nova — se
-// o registo da nova falhar (ex.: combinação já usada pelo sistema), volta a
-// registar a antiga em vez de deixar a app sem hotkey nenhum.
 #[tauri::command]
-pub fn set_hotkey(app: AppHandle, combo: String) -> Result<AppSettings, String> {
-    let new_shortcut =
-        Shortcut::from_str(combo.trim()).map_err(|e| format!("combinação inválida: {e}"))?;
+pub fn set_hotkey(app: AppHandle, hotkey: String) -> Result<AppSettings, String> {
+    let new_shortcut = Shortcut::from_str(&hotkey)
+        .map_err(|e| format!("combinação de teclas inválida: {e}"))?;
 
     let hotkey_state = app.state::<HotkeyState>();
-    let mut current = hotkey_state.current.lock().unwrap();
+    let mut guard = hotkey_state.current.lock().unwrap();
+    let old_shortcut = *guard;
 
-    if new_shortcut == *current {
-        drop(current);
-        let mut settings = load(&app);
-        settings.hotkey = combo;
-        save(&app, &settings)?;
-        return Ok(settings);
+    if old_shortcut == new_shortcut {
+        return Ok(load(&app));
     }
 
-    let manager = app.global_shortcut();
-    manager
-        .unregister(*current)
-        .map_err(|e| format!("falha ao largar hotkey antiga: {e}"))?;
+    let gs = app.global_shortcut();
+    let _ = gs.unregister(old_shortcut);
+    gs.register(new_shortcut).map_err(|e| {
+        let _ = gs.register(old_shortcut);
+        format!("não foi possível registar o atalho (já em uso por outra app?): {e}")
+    })?;
 
-    if let Err(e) = manager.register(new_shortcut) {
-        let _ = manager.register(*current); // não fica sem hotkey nenhum
-        return Err(format!("falha ao registar hotkey nova: {e}"));
-    }
-
-    *current = new_shortcut;
-    drop(current);
-
-    let mut settings = load(&app);
-    settings.hotkey = combo;
-    save(&app, &settings)?;
-    Ok(settings)
+    *guard = new_shortcut;
+    let mut current = load(&app);
+    current.hotkey = hotkey;
+    save(&app, &current)?;
+    Ok(current)
 }

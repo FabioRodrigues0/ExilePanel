@@ -27,6 +27,24 @@ const DELTA_LABELS = {
   FireResistTotal: "Res. Fogo", ColdResistTotal: "Res. Frio", LightningResistTotal: "Res. Raio",
 };
 const deltaLabel = (s) => DELTA_LABELS[s] || s;
+
+// Substring que liga um stat de output do delta a uma linha de mod do item,
+// pra mostrar o ganho/perda ALINHADO com o stat do item (pedido do user:
+// "no proprio stat a frente"). Os stats que não batem com nenhuma linha
+// (DPS, EHP, totais agregados) ficam no bloco "Efeito na build" em baixo.
+const DELTA_MOD_KEYWORD = {
+  Life: "maximum life", Mana: "maximum mana", EnergyShield: "energy shield",
+  Spirit: "spirit", Armour: "armour", Evasion: "evasion",
+  FireResistTotal: "fire resistance", ColdResistTotal: "cold resistance",
+  LightningResistTotal: "lightning resistance", ChaosResistTotal: "chaos resistance",
+};
+function deltaChipHtml(d) {
+  const up = d.delta > 0;
+  const col = up ? "#5fbf5f" : (d.delta < 0 ? "#d26b6b" : "#9a9183");
+  const sign = up ? "+" : "";
+  const pct = Number.isFinite(d.pct) && d.pct !== 0 ? ` (${sign}${d.pct.toFixed(1)}%)` : "";
+  return `<span class="delta-chip" style="color:${col};font-weight:600;margin-left:6px;white-space:nowrap;">${sign}${fmtNum(d.delta)}${pct}</span>`;
+}
 function fmtNum(v) {
   const a = Math.abs(v);
   if (a >= 1e6) return (v / 1e6).toFixed(a >= 1e7 ? 0 : 1) + "M";
@@ -54,7 +72,14 @@ function renderDelta(payload) {
   paintDelta();
 }
 
+// Limpa os chips de delta já injetados nas linhas de mod (re-render / troca de
+// slot / novo item) pra não acumular.
+function clearInlineDeltas() {
+  box.querySelectorAll(".delta-chip").forEach((el) => el.remove());
+}
+
 function paintDelta() {
+  clearInlineDeltas();
   if (!deltaState) { deltaBox.style.display = "none"; return; }
   const { payload, options } = deltaState;
   const opt = options[deltaSlot] || options[0];
@@ -62,6 +87,22 @@ function paintDelta() {
     deltaBox.style.display = "none";
     return;
   }
+  // Tenta pôr cada delta ALINHADO com a linha do mod do item (à frente do
+  // stat). Os que batem saem da lista "em baixo"; os que sobram (DPS, EHP,
+  // totais que não existem como linha do item) ficam no bloco inferior.
+  const rowTexts = Array.from(box.querySelectorAll(".filter-row"))
+    .map((row) => ({ row, text: (row.querySelector(".filter-text")?.textContent || "").toLowerCase() }));
+  const leftovers = [];
+  for (const d of opt.deltas) {
+    const kw = DELTA_MOD_KEYWORD[d.stat];
+    const hit = kw && rowTexts.find((r) => r.text.includes(kw) && !r.row.querySelector(".delta-chip"));
+    if (hit) {
+      hit.row.insertAdjacentHTML("beforeend", deltaChipHtml(d));
+    } else {
+      leftovers.push(d);
+    }
+  }
+
   // Toggle de slot (só quando há >1 — anéis, duas armas).
   const toggle = options.length > 1
     ? `<div style="display:flex;gap:4px;margin-bottom:5px;">${options
@@ -75,7 +116,7 @@ function paintDelta() {
   const matched = payload.lines_total > payload.lines_matched
     ? `<div style="color:#b58b3a;font-size:0.7rem;margin-top:4px;">${payload.lines_matched}/${payload.lines_total} mods mapeados para o cálculo</div>`
     : "";
-  const rows = opt.deltas.slice(0, 10).map((d) => {
+  const rows = leftovers.slice(0, 10).map((d) => {
     const up = d.delta > 0;
     const col = up ? "#5fbf5f" : (d.delta < 0 ? "#d26b6b" : "#9a9183");
     const sign = up ? "+" : "";
@@ -85,9 +126,14 @@ function paintDelta() {
       <span class="filter-value" style="color:${col};">${sign}${fmtNum(d.delta)}${pct}</span>
     </div>`;
   }).join("");
-  deltaBox.innerHTML = `
-    <div style="color:#c8aa6e;font-weight:700;margin-bottom:4px;">vs equipado — ${payload.character ?? ""}${slotTxt}</div>
-    ${toggle}${rows}${mirror}${matched}`;
+  // Só mostra o bloco de baixo se sobrarem stats não-item (senão fica só o
+  // cabeçalho a ocupar espaço — os deltas já estão inline nas linhas).
+  const header = `<div style="color:#c8aa6e;font-weight:700;margin-bottom:4px;">vs equipado — ${payload.character ?? ""}${slotTxt}</div>`;
+  if (!rows && !toggle && !mirror && !matched) {
+    deltaBox.innerHTML = header;
+  } else {
+    deltaBox.innerHTML = `${header}${toggle}${rows}${mirror}${matched}`;
+  }
   deltaBox.style.display = "block";
 }
 
@@ -174,14 +220,21 @@ function rarityClass(rarity) {
 // fazer é editar o número à mão — não temos o range real de roll min/max
 // de cada afixo pra validar isso ainda.
 let currentItem = { itemType: null, mods: [], itemLevel: null };
+// Payload cru do item parseado (ParsedItem do backend) — guardado p/ o reenviar
+// ao `save_listing_price_check` quando o user fixa um preço (botão 💾).
+let currentParsed = null;
 let modModes = [];
 let ilvlMode = "min";
+// Modos dos filtros de socket/link (min por omissão = "pelo menos N").
+let socketMode = "min";
+let linkMode = "min";
 // Base type (ex.: "Cinched Boots") também é opcional agora, igual a
 // stats/ilvl — desligado por omissão pra não perder comps de outra base com
 // o mesmo stat (ex.: evasion igual num par de botas de base diferente).
 
 function modeButtons(kind, idx) {
-  const dataAttr = kind === "ilvl" ? "" : ` data-mod-idx="${idx}"`;
+  // Só os mods (vários) precisam do idx; ilvl/sockets/links são únicos.
+  const dataAttr = kind === "mod" ? ` data-mod-idx="${idx}"` : "";
   return `
     <button type="button" class="mode-btn" data-kind="${kind}"${dataAttr} data-mode="min">MIN</button>
     <button type="button" class="mode-btn" data-kind="${kind}"${dataAttr} data-mode="max">MAX</button>
@@ -197,17 +250,23 @@ function renderItem(payload) {
   if (payload && payload.error) {
     box.innerHTML = `<span style="color:#c0392b">Erro: ${payload.error}</span>`;
     currentItem = { itemType: null, mods: [], itemLevel: null };
+    currentParsed = null;
     modModes = [];
     return;
   }
 
+  currentParsed = payload;
   currentItem = {
     itemType: payload.base_type || payload.name,
     mods: payload.mods || [],
     itemLevel: payload.item_level ?? null,
+    socketCount: payload.socket_count ?? 0,
+    linkCount: payload.link_count ?? 0,
   };
   modModes = currentItem.mods.map(() => "min");
   ilvlMode = "min";
+  socketMode = "min";
+  linkMode = "min";
 
   const itemTypeRow = currentItem.itemType
     ? `<div class="filter-row" id="item-type-row">
@@ -223,6 +282,40 @@ function renderItem(payload) {
           <span class="filter-text">Item Level</span>
           <span class="filter-value">${currentItem.itemLevel}</span>
           ${modeButtons("ilvl")}
+        </div>`
+      : "";
+
+  // Requirements num bloco único: "Requirements:" e depois UMA linha com
+  // tudo junto (Level 42 · Str 40 · Dex 40), em vez de uma linha por req
+  // (pedido do user). Vêm no campo `requirements` do ParsedItem.
+  const reqs = Array.isArray(payload.requirements) ? payload.requirements : [];
+  const requirementsRow = reqs.length
+    ? `<div class="filter-row unmatched" style="display:block;">
+        <div class="filter-text" style="color:#8a8275;">Requirements:</div>
+        <div class="filter-text" style="color:#cfc6b0;">${reqs
+          .map((r) => r.replace(/^Requires:?\s*/i, "").replace(/:\s*/g, " ").trim())
+          .join("  ·  ")}</div>
+      </div>`
+    : "";
+
+  // Sockets / Links (PoE1) — só aparecem se o item tem sockets. Deixa filtrar
+  // pelo nº real (ex. um 6-link não dá preço sem isto, pedido do user).
+  const socketRow =
+    currentItem.socketCount > 0
+      ? `<div class="filter-row" id="sockets-row">
+          <input type="checkbox" id="sockets-check" />
+          <span class="filter-text">Sockets</span>
+          <span class="filter-value">${currentItem.socketCount}</span>
+          ${modeButtons("sockets")}
+        </div>`
+      : "";
+  const linkRow =
+    currentItem.linkCount > 1
+      ? `<div class="filter-row" id="links-row">
+          <input type="checkbox" id="links-check" />
+          <span class="filter-text">Links</span>
+          <span class="filter-value">${currentItem.linkCount}</span>
+          ${modeButtons("links")}
         </div>`
       : "";
 
@@ -250,6 +343,9 @@ function renderItem(payload) {
     </div>
     ${itemTypeRow}
     ${ilvlRow}
+    ${requirementsRow}
+    ${socketRow}
+    ${linkRow}
     ${modsList}
     <button type="button" id="search-filters-btn" class="filter-search-btn">Procurar com filtros</button>
   `;
@@ -275,6 +371,22 @@ async function searchWithSelectedStats() {
   const itemTypeCheck = box.querySelector("#item-type-check");
   const itemType = itemTypeCheck && itemTypeCheck.checked ? currentItem.itemType : null;
 
+  // Sockets / Links — cada um entra se o seu checkbox estiver marcado. Partilham
+  // o mesmo `mode` no backend; se os dois estiverem marcados com modos
+  // diferentes, mando o do socket (raro misturar).
+  const socketsCheck = box.querySelector("#sockets-check");
+  const linksCheck = box.querySelector("#links-check");
+  const wantSockets = socketsCheck && socketsCheck.checked;
+  const wantLinks = linksCheck && linksCheck.checked;
+  const sockets =
+    wantSockets || wantLinks
+      ? {
+          sockets: wantSockets ? currentItem.socketCount : null,
+          links: wantLinks ? currentItem.linkCount : null,
+          mode: wantSockets ? socketMode : linkMode,
+        }
+      : null;
+
   priceBox.style.display = "";
   priceBox.textContent = "a buscar preço...";
   try {
@@ -282,6 +394,7 @@ async function searchWithSelectedStats() {
       itemType,
       stats,
       ilvl,
+      sockets,
     });
     renderPrice({ listings });
   } catch (err) {
@@ -306,11 +419,15 @@ box.addEventListener("click", (e) => {
   if (!btn) return;
   const mode = btn.dataset.mode;
   const kind = btn.dataset.kind;
-  if (kind === "ilvl") {
-    ilvlMode = ilvlMode === mode ? "min" : mode;
-    box.querySelector("#ilvl-row")
+  if (kind === "ilvl" || kind === "sockets" || kind === "links") {
+    const cur = kind === "ilvl" ? ilvlMode : kind === "sockets" ? socketMode : linkMode;
+    const next = cur === mode ? "min" : mode;
+    if (kind === "ilvl") ilvlMode = next;
+    else if (kind === "sockets") socketMode = next;
+    else linkMode = next;
+    box.querySelector(`#${kind}-row`)
       .querySelectorAll(".mode-btn")
-      .forEach((b) => b.classList.toggle("active", b.dataset.mode === ilvlMode));
+      .forEach((b) => b.classList.toggle("active", b.dataset.mode === next));
   } else {
     const idx = Number(btn.dataset.modIdx);
     modModes[idx] = modModes[idx] === mode ? "min" : mode;
@@ -348,23 +465,52 @@ function renderPrice(payload) {
   }
   const rows = listings
     .map(
-      (l) => `
+      (l, i) => `
     <tr>
       <td>${l.amount} ${l.currency}</td>
       <td>${l.ilvl ?? "—"}</td>
       <td>${timeAgo(l.listed_at)}</td>
+      <td><button type="button" class="save-price-btn" title="Guardar este preço p/ a avaliação da stash" data-amount="${l.amount}" data-currency="${l.currency}">💾</button></td>
     </tr>`
     )
     .join("");
   priceBox.innerHTML = `
     <table>
-      <thead><tr><th>Preço</th><th>iLvl</th><th>Listado</th></tr></thead>
+      <thead><tr><th>Preço</th><th>iLvl</th><th>Listado</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
+    <div id="save-price-msg" style="font-size:11px;margin-top:4px;color:#7f8c8d"></div>
   `;
   // preço chegou depois do item — dá mais tempo de leitura outra vez
   maybeScheduleHide(AUTO_HIDE_MS);
 }
+
+// Guardar preço de uma listagem → passa a mandar na avaliação da stash (sell-
+// finder). Converte a moeda em chaos no backend pelas taxas poe.ninja.
+priceBox.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".save-price-btn");
+  if (!btn) return;
+  const msg = document.getElementById("save-price-msg");
+  if (!currentParsed) {
+    if (msg) msg.textContent = "Sem item para guardar.";
+    return;
+  }
+  clearTimeout(hideTimer); // não fechar a meio do clique
+  const amount = parseFloat(btn.dataset.amount);
+  const currency = btn.dataset.currency;
+  btn.disabled = true;
+  try {
+    const chaos = await window.__TAURI__.core.invoke("save_listing_price_check", {
+      item: currentParsed,
+      amount,
+      currency,
+    });
+    if (msg) msg.textContent = `Guardado: ${Math.round(chaos)} chaos — vai aparecer na avaliação da stash.`;
+  } catch (err) {
+    if (msg) msg.textContent = `Erro a guardar: ${err}`;
+    btn.disabled = false;
+  }
+});
 
 window.__TAURI__.event.listen("price-check://item-parsed", (event) => {
   renderItem(event.payload);

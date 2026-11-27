@@ -95,13 +95,60 @@ function dashboard(r) {
     .map((s) => { const [k, l, c] = s.split(","); return resChip(r, k, l, c); })
     .join("");
 
+  // Linha de stats ofensivos — só os que o cálculo trouxer (guarda por chave).
+  const offStats = [
+    ["CritChance", "Crít", (v) => `${fmt(v, 2)}%`],
+    ["CritMultiplier", "Multi. crít", (v) => `${fmt(v)}%`],
+    ["Speed", "Velocidade", (v) => `${fmt(v, 2)}/s`],
+    ["AttackRate", "Ataque", (v) => `${fmt(v, 2)}/s`],
+    ["CastRate", "Conjuração", (v) => `${fmt(v, 2)}/s`],
+    ["HitRate", "Golpes/s", (v) => `${fmt(v, 2)}/s`],
+    ["Accuracy", "Precisão", (v) => fmt(v)],
+  ]
+    .map(([k, l, f]) => { const x = val(r, k); return x != null ? `<div class="ov-ostat"><span class="k">${esc(l)}</span><span class="v">${f(x)}</span></div>` : ""; })
+    .filter(Boolean)
+    .join("");
+
+  // EHP / max-hit se existirem.
+  const survive = [
+    val(r, "TotalEHP") != null ? tile("ehp", "EHP", fmtShort(val(r, "TotalEHP"))) : "",
+    val(r, "LifeRegen") ? tile("life", "Regen vida", `${fmt(val(r, "LifeRegen"), 1)}/s`) : "",
+  ].filter(Boolean).join("");
+
+  if (!document.getElementById("overview-extra")) {
+    const s = document.createElement("style");
+    s.id = "overview-extra";
+    s.textContent = `.ov-ostats{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .ov-ostat{display:flex;flex-direction:column;background:var(--surface,#1a1a1a);border:1px solid var(--border-subtle);border-radius:6px;padding:4px 9px;min-width:70px}
+    .ov-ostat .k{font-size:.66rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:.03em}
+    .ov-ostat .v{font-size:.92rem;color:var(--text);font-variant-numeric:tabular-nums}`;
+    document.head.appendChild(s);
+  }
+
   return `
     <div class="ov-sec">Ofensa</div>
     <div class="ov-offense">${offense}</div>
+    ${offStats ? `<div class="ov-ostats">${offStats}</div>` : ""}
     <div class="ov-sec">Defesa</div>
-    <div class="ov-grid">${def}</div>
+    <div class="ov-grid">${def}${survive}</div>
     <div class="ov-sec">Resistências</div>
     <div class="ov-resists">${resists}</div>`;
+}
+
+// Painel reutilizável — usado embutido na tab da personagem (sem dropdown).
+// Calcula `charName` e mostra cabeçalho (classe · nível) + o resumo.
+export async function renderOverviewPanel(container, charName, { nav } = {}) {
+  if (!charName) { container.innerHTML = ""; return; }
+  lastCharacter = charName;
+  container.innerHTML = `<div class="ov"><div class="ov-body"><p class="calc-note">a calcular…</p></div></div>`;
+  const body = container.querySelector(".ov-body");
+  try {
+    const r = await invoke("calculate_character", { name: charName, weaponSet: 1 });
+    body.innerHTML = dashboard(r);
+  } catch (err) {
+    body.innerHTML = `<p class="calc-note" style="color:var(--bad);">${esc(String(err))}</p>`;
+    logError("overview.panel", err);
+  }
 }
 
 export function renderOverview(container) {

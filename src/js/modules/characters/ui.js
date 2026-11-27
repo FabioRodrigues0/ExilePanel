@@ -16,6 +16,9 @@ import { t } from "../../i18n.js";
 import { contributionHtml, esc, itemTooltipHtml, placeTip, propValue, rarityOf, socketsHtml } from "../../poe-item.js";
 import { mountPassiveTree } from "../../passive-tree-view.js";
 import { classArtUrl as buildClassArtUrl, classIcon, spriteBase } from "../../class-icon.js";
+import { renderItemsPanel } from "../items/ui.js";
+import { renderGemsPanel } from "../gems/ui.js";
+import { renderOverviewPanel } from "../overview/ui.js";
 
 // Árvore por jogo/variante — o pacote não muda durante a sessão.
 const treeCache = new Map();
@@ -262,7 +265,7 @@ export function renderCharacters(container, nav, arg) {
   container.innerHTML = `
     <div class="chars-page">
       <div class="chars-head">
-        <h2 style="margin:0;">${t("Characters")}</h2>
+        <h2 style="margin:0;">${t("Builds")}</h2>
         <input id="chars-search" type="text" placeholder="${t("Search by name or class...")}" />
         <div class="chars-head-actions">
           <button id="import-account-btn" class="btn">${t("Import from account")}</button>
@@ -300,11 +303,274 @@ export function renderCharacters(container, nav, arg) {
   let game = "poe1";
   let characters = [];
   let selected = null;
-  let activeTab = "equipment";
+  let activeTab = "overview";
   let currentSaved = null;
   let pinnedItem = null;
   let weaponSet = 1;
   let treeView = null;
+  // ---- Upgrades da stash (painel direita na tab Equipamento) ---------------
+  // Estado partilhado: lista de tabs, tab escolhida, resultado carregado.
+  let upgradeTabs = null;   // null = ainda não carregadas; [] = carregadas (vazio = sem stash)
+  let upgradeTabId = null;  // id da tab selecionada
+  let upgradeResult = null; // null | "loading" | "error:<msg>" | UpgradeItem[]
+  let upgradeTabsErr = null; // null | string (erro ao listar)
+
+  async function loadUpgradeTabs() {
+    if (upgradeTabs !== null) return; // já carregadas (ou a carregar)
+    upgradeTabs = []; // marca como "a carregar"
+    try {
+      upgradeTabs = await invoke("list_stash_tabs");
+      upgradeTabsErr = null;
+    } catch (err) {
+      upgradeTabs = [];
+      upgradeTabsErr = String(err);
+    }
+    // Re-renderiza o painel se estamos na tab items.
+    if (activeTab === "items" && currentSaved) {
+      const panel = detailBox.querySelector("#upgrades-panel");
+      if (panel) renderUpgradePanel(panel);
+    }
+  }
+
+  async function runUpgrades(tabId) {
+    if (!tabId || !selected) return;
+    upgradeTabId = tabId;
+    upgradeResult = "loading";
+    const panel = detailBox.querySelector("#upgrades-panel");
+    if (panel) renderUpgradePanel(panel);
+    try {
+      upgradeResult = await invoke("stash_upgrades", { name: selected, tabId, weaponSet });
+    } catch (err) {
+      upgradeResult = `error:${err}`;
+    }
+    if (detailBox.querySelector("#upgrades-panel")) renderUpgradePanel(detailBox.querySelector("#upgrades-panel"));
+  }
+
+  const FRAME_COLORS_JS = { 0: "var(--c-normal)", 1: "var(--c-magic)", 2: "var(--c-rare)", 3: "var(--c-unique)", 9: "var(--c-unique)" };
+  function frameColor(ft) { return FRAME_COLORS_JS[ft] ?? "var(--text)"; }
+
+  // ---- Requisitos por slot (persistidos em localStorage) ------------------
+  // Ex.: { Boots: ["MovementSpeedInc"], Ring: ["FireResistTotal"] }
+  // O user pode adicionar/remover. Um item que não melhora um stat obrigatório
+  // fica marcado com ⚠ mas ainda aparece — porque o user pode querer ignorar
+  // para uma build específica.
+  const SLOT_REQ_KEY = "upgrades:slotReqs";
+  const KNOWN_REQ_STATS = [
+    ["MovementSpeedInc","Movement speed"],["Life","Life"],["EnergyShield","Energy Shield"],
+    ["FireResistTotal","Fire res."],["ColdResistTotal","Cold res."],
+    ["LightningResistTotal","Lightning res."],["ChaosResistTotal","Chaos res."],
+    ["Armour","Armour"],["Evasion","Evasion"],["Block","Block"],
+    ["Mana","Mana"],["Accuracy","Accuracy"],["CombinedDPS","DPS"],
+  ];
+  function loadSlotReqs() {
+    try { return JSON.parse(localStorage.getItem(SLOT_REQ_KEY) || "{}"); } catch { return {}; }
+  }
+  function saveSlotReqs(reqs) {
+    try { localStorage.setItem(SLOT_REQ_KEY, JSON.stringify(reqs)); } catch {}
+  }
+  let slotReqs = loadSlotReqs();
+  let reqEditorOpen = false;
+
+  function renderReqEditor(container) {
+    const dim = "var(--text-dim)";
+    const slots = ["Helm","BodyArmour","Gloves","Boots","Weapon","Offhand","Amulet","Ring","Ring2","Belt"];
+    const slotNameMap = { Helm:t("Helmet"),BodyArmour:t("Body"),Gloves:t("Gloves"),Boots:t("Boots"),
+      Weapon:t("Weapon"),Offhand:t("Off-hand"),Amulet:t("Amulet"),Ring:t("Ring 1"),Ring2:t("Ring 2"),Belt:t("Belt") };
+    const rows = slots.map((slot) => {
+      const reqs = slotReqs[slot] ?? [];
+      const chips = reqs.map((stat) => {
+        const label = KNOWN_REQ_STATS.find(([s]) => s === stat)?.[1] ?? stat;
+        return `<span style="display:inline-flex;align-items:center;gap:3px;background:var(--surface-hover);border:1px solid var(--border);border-radius:3px;padding:1px 5px;font-size:.72rem;">
+          ${esc(label)}<button data-rmreq="${slot}:${stat}" style="background:none;border:none;color:${dim};cursor:pointer;padding:0 1px;font-size:.8rem;">×</button>
+        </span>`;
+      }).join("");
+      const addOpts = KNOWN_REQ_STATS
+        .filter(([s]) => !reqs.includes(s))
+        .map(([s, l]) => `<option value="${s}">${l}</option>`)
+        .join("");
+      const addSel = addOpts ? `<select data-addreq="${slot}" style="background:var(--surface);border:1px solid var(--border-subtle);color:${dim};border-radius:3px;padding:1px 4px;font-size:.72rem;">
+        <option value="">+ add</option>${addOpts}</select>` : "";
+      return `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:3px 0;border-bottom:1px solid var(--border-subtle);">
+        <span style="color:${dim};font-size:.72rem;min-width:60px;">${slotNameMap[slot]}</span>
+        ${chips}${addSel}
+      </div>`;
+    }).join("");
+    container.innerHTML = `<div style="margin-top:8px;padding:6px 8px;background:var(--bg);border:1px solid var(--border-subtle);border-radius:6px;">
+      <div style="color:${dim};font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px;">${t("Required stats per slot")}</div>
+      ${rows}
+    </div>`;
+    // Remover requisito
+    container.querySelectorAll("[data-rmreq]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [slot, stat] = btn.dataset.rmreq.split(":");
+        slotReqs = loadSlotReqs();
+        slotReqs[slot] = (slotReqs[slot] ?? []).filter((s) => s !== stat);
+        if (!slotReqs[slot].length) delete slotReqs[slot];
+        saveSlotReqs(slotReqs);
+        const panel = detailBox.querySelector("#upgrades-panel");
+        if (panel) renderUpgradePanel(panel);
+      });
+    });
+    // Adicionar requisito
+    container.querySelectorAll("[data-addreq]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        if (!sel.value) return;
+        const slot = sel.dataset.addreq;
+        slotReqs = loadSlotReqs();
+        slotReqs[slot] = [...new Set([...(slotReqs[slot] ?? []), sel.value])];
+        saveSlotReqs(slotReqs);
+        const panel = detailBox.querySelector("#upgrades-panel");
+        if (panel) renderUpgradePanel(panel);
+      });
+    });
+  }
+  // ---- fim requisitos ------------------------------------------------------
+
+  function renderUpgradePanel(panel) {
+    const gold = "var(--c-currency)";
+    const dim = "var(--text-dim)";
+
+    // Tabs ainda a carregar (ou erro de login sem stash)
+    if (upgradeTabs === null) {
+      panel.innerHTML = `<p style="color:${dim}; font-size:.8rem;">${t("loading stash tabs...")}</p>`;
+      return;
+    }
+    if (upgradeTabsErr) {
+      // Provavelmente não está ligado — não é erro fatal, só indica.
+      panel.innerHTML = `<p style="color:${dim}; font-size:.78rem;">${t("Upgrades from stash: connect your account in the Stashes tab first.")}<br><span style="color:var(--bad); font-size:.72rem;">${esc(upgradeTabsErr)}</span></p>`;
+      return;
+    }
+    if (!upgradeTabs.length) {
+      panel.innerHTML = `<p style="color:${dim}; font-size:.8rem;">${t("No stash tabs found.")}</p>`;
+      return;
+    }
+
+    // Selector de tab + botão
+    const opts = upgradeTabs
+      .filter((t) => !["CurrencyStash","FragmentStash","EssenceStash","DivinationCardStash","DeliriumStash","BlightStash","UltimatumStash","BreachStash","ExpeditionStash","RitualStash","DelveStash","GemStash"].includes(t.type_line))
+      .map((t) => `<option value="${esc(t.id)}" ${upgradeTabId === t.id ? "selected" : ""}>${esc(t.name)}</option>`)
+      .join("");
+
+    if (!opts) {
+      panel.innerHTML = `<p style="color:${dim}; font-size:.8rem;">${t("No tabs with equipment found.")}</p>`;
+      return;
+    }
+
+    const selectHtml = `<select id="upgrade-tab-sel" style="background:var(--surface); border:1px solid var(--border); color:var(--text); border-radius:4px; padding:3px 6px; font-size:.8rem; max-width:140px;">${opts}</select>`;
+    const btnHtml = `<button id="upgrade-run-btn" style="${btnStyle} padding:4px 10px; font-size:.8rem;">${t("Find upgrades")}</button>`;
+    const reqBtnHtml = `<button id="upgrade-req-btn" title="${t("Required stats per slot")}" style="${btnStyle} padding:4px 8px; font-size:.8rem;">${reqEditorOpen ? "▲" : "⚙"}</button>`;
+
+    // Resultados
+    let resultsHtml = "";
+    if (upgradeResult === null) {
+      resultsHtml = `<p style="color:${dim}; font-size:.78rem; margin-top:8px;">${t("Choose a tab and click to scan.")}</p>`;
+    } else if (upgradeResult === "loading") {
+      resultsHtml = `<p style="color:${dim}; font-size:.78rem; margin-top:8px;">${t("Scanning… (may take a few seconds)")}</p>`;
+    } else if (typeof upgradeResult === "string" && upgradeResult.startsWith("error:")) {
+      resultsHtml = `<p style="color:var(--bad); font-size:.78rem; margin-top:8px;">${esc(upgradeResult.slice(6))}</p>`;
+    } else if (Array.isArray(upgradeResult)) {
+      if (!upgradeResult.length) {
+        resultsHtml = `<p style="color:${dim}; font-size:.78rem; margin-top:8px;">${t("No upgrades found in this tab.")}</p>`;
+      } else {
+        // Magnitude total do upgrade: soma dos ganhos ponderados (DPS conta mais).
+        const upgScore = (up) => up.deltas.reduce((s, d) => {
+          if (d.delta <= 0) return s;
+          const w = ["CombinedDPS","EffectiveDPS","TotalDPS"].includes(d.stat) ? 3 : 1;
+          return s + Math.abs(d.pct) * w;
+        }, 0);
+        // Ordenar por magnitude desc, depois agrupa por slot.
+        const sortedResult = [...upgradeResult].sort((a, b) => upgScore(b) - upgScore(a));
+        const bySlot = new Map();
+        for (const up of sortedResult) {
+          const key = up.slot ?? "?";
+          if (!bySlot.has(key)) bySlot.set(key, []);
+          bySlot.get(key).push(up);
+        }
+        const slotLabel = (s) => ({ Weapon: t("Weapon"), Offhand: t("Off-hand"), Weapon2: t("Weapon 2"), Offhand2: t("Off-hand 2"), Helm: t("Helmet"), BodyArmour: t("Body"), Gloves: t("Gloves"), Boots: t("Boots"), Amulet: t("Amulet"), Ring: t("Ring 1"), Ring2: t("Ring 2"), Belt: t("Belt") })[s] ?? s;
+        const fmtDelta = (d) => {
+          const pct = Math.round(d.pct * 10) / 10;
+          const sign = d.delta >= 0 ? "+" : "";
+          return `${sign}${pct}%`;
+        };
+        const topDelta = (up) => up.deltas.find((d) => d.stat === "CombinedDPS" && d.delta > 0) ?? up.deltas.find((d) => d.delta > 0);
+        const rows = [...bySlot.entries()]
+          .map(([slot, items]) => {
+            const reqsForSlot = slotReqs[slot] ?? [];
+            const itemRows = items.map((up) => {
+              const td = topDelta(up);
+              // Stats que o item melhora (delta > 0).
+              const improvedStats = new Set(up.deltas.filter((d) => d.delta > 0).map((d) => d.stat));
+              // Requisitos em falta: stats obrigatórios que este item NÃO melhora.
+              const missingReqs = reqsForSlot.filter((s) => !improvedStats.has(s));
+              const missingBadge = missingReqs.length
+                ? `<span title="${t("Missing required stat: {s}", { s: missingReqs.map((s) => KNOWN_REQ_STATS.find(([k]) => k === s)?.[1] ?? s).join(", ") })}" style="color:var(--warn);font-size:.7rem;">⚠ ${missingReqs.map((s) => KNOWN_REQ_STATS.find(([k]) => k === s)?.[1] ?? s).join(", ")}</span>`
+                : "";
+              // Registar no itemRegistry como item sintético pra o floatTip
+              // apanhar via data-item — os campos que itemTooltipHtml usa.
+              // __upgDeltas guarda os deltas para a tail de comparação.
+              const regIdx = reg({
+                name: up.name,
+                typeLine: up.type_line,
+                baseType: up.base_type,
+                frameType: up.frame_type,
+                ilvl: up.ilvl,
+                icon: up.icon,
+                // Mods e sockets reais do item (da API GGG via StashItem).
+                explicitMods: (up.explicit_mods ?? []).map((t) => ({ description: t })),
+                implicitMods: (up.implicit_mods ?? []).map((t) => ({ description: t })),
+                sockets: up.sockets ?? [],
+                identified: true,
+                __upgDeltas: up.deltas,
+                __replaces: up.replaces_name,
+                __slot: up.slot,
+                __linesMatched: up.lines_matched,
+                __linesTotal: up.lines_total,
+              });
+              const replaces = up.replaces_name ? `<span style="color:${dim}; font-size:.7rem;"> → ${esc(up.replaces_name)}</span>` : "";
+              const deltaLabel = td ? `<span style="color:var(--good); font-size:.75rem; font-weight:600;">${fmtDelta(td)} ${td.stat === "CombinedDPS" ? "DPS" : td.stat}</span>` : "";
+              const icon = up.icon ? `<img src="${esc(up.icon)}" alt="" style="width:28px;height:28px;object-fit:contain;vertical-align:middle;border-radius:3px;margin-right:4px;">` : "";
+              const extra = up.deltas.filter((d) => d.delta > 0 && d.stat !== "CombinedDPS" && d.stat !== "EffectiveDPS").slice(0, 2).map((d) => `<span style="color:var(--good);font-size:.68rem;">${fmtDelta(d)} ${d.stat}</span>`).join(" ");
+              return `<div class="upgrade-row" data-item="${regIdx}" style="display:flex;flex-direction:column;gap:1px;padding:5px 6px;border-bottom:1px solid var(--border-subtle);cursor:default;">
+                <div style="display:flex;align-items:center;gap:4px;">
+                  ${icon}<span style="color:${frameColor(up.frame_type)};font-size:.82rem;font-weight:500;">${esc(up.name)}</span>${deltaLabel}
+                </div>
+                <div style="color:${dim};font-size:.7rem;">${esc(up.base_type ?? up.type_line)} · ilvl ${up.ilvl}${replaces} ${extra}</div>
+                ${missingBadge ? `<div>${missingBadge}</div>` : ""}
+                ${up.lines_matched < up.lines_total ? `<div style="color:${dim};font-size:.65rem;">${up.lines_matched}/${up.lines_total} ${t("mods matched")}</div>` : ""}
+              </div>`;
+            }).join("");
+            return `<div style="margin-top:8px;">
+              <div style="color:${dim};font-size:.7rem;text-transform:uppercase;letter-spacing:.04em;padding:2px 6px;background:var(--surface);">${slotLabel(slot)}</div>
+              ${itemRows}
+            </div>`;
+          }).join("");
+        resultsHtml = `<div style="margin-top:6px; overflow-y:auto; max-height:calc(100vh - 320px);">${rows}</div>`;
+      }
+    }
+
+    panel.innerHTML = `
+      <div style="font-size:.78rem;color:${dim};font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px;">${t("Upgrades from stash")}</div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${selectHtml}${btnHtml}${reqBtnHtml}</div>
+      <div id="upgrade-req-editor"></div>
+      ${resultsHtml}`;
+
+    panel.querySelector("#upgrade-tab-sel")?.addEventListener("change", (e) => { upgradeTabId = e.target.value; });
+    panel.querySelector("#upgrade-run-btn")?.addEventListener("click", () => {
+      const sel = panel.querySelector("#upgrade-tab-sel");
+      runUpgrades(sel?.value ?? upgradeTabId);
+    });
+    panel.querySelector("#upgrade-req-btn")?.addEventListener("click", () => {
+      reqEditorOpen = !reqEditorOpen;
+      const panel2 = detailBox.querySelector("#upgrades-panel");
+      if (panel2) renderUpgradePanel(panel2);
+    });
+    if (reqEditorOpen) {
+      const editorBox = panel.querySelector("#upgrade-req-editor");
+      if (editorBox) renderReqEditor(editorBox);
+    }
+  }
+  // ---- fim upgrades --------------------------------------------------------
+
   // Tooltip das gems (backend `get_gem_lines` → `{props, lines}`), por
   // `nome|nível` — no PoE2 a gem crua não traz os números (Custo/Cooldown/
   // Tempo/Crítico) nem as linhas da skill. Pré-carregado ao abrir a personagem;
@@ -457,9 +723,12 @@ export function renderCharacters(container, nav, arg) {
 
   function renderDetail(saved) {
     const c = saved.data;
+    // Screens da personagem: Overview (resumo), Items (equipamento), Gems
+    // (skills em pilha → abre o Calculator), Passivas (árvore).
     const tabs = [
-      ["equipment", t("Equipment")],
-      ["skills", t("Skills")],
+      ["overview", t("Overview")],
+      ["items", t("Items")],
+      ["gems", t("Gems")],
       ["passives", t("Passive tree")],
     ];
     currentSaved = saved;
@@ -468,13 +737,14 @@ export function renderCharacters(container, nav, arg) {
     treeView?.destroy();
     treeView = null;
     itemRegistry = [];
-    const body =
-      activeTab === "skills" ? renderSkills(c, game) : activeTab === "passives" ? renderPassives(c) : renderEquipment(c, weaponSet);
-    // Tooltips (equipamento e skills) seguem o rato — sem barra lateral fixa
-    // (pedido do user 2026-10-31). Isto também liberta espaço horizontal.
-    const withTooltip = false;
-    // UMA linha: voltar · nome/meta · tabs · weapon set · ações (antes eram 3
-    // linhas + a do topo da página, que no detalhe fica escondida).
+    // Overview / Items / Gems são módulos próprios → montados num placeholder
+    // depois do innerHTML. Passivas continua inline (precisa do mountTree).
+    const mounted = activeTab === "passives";
+    const body = mounted ? renderPassives(c) : `<div id="detail-panel" style="min-width:0;"></div>`;
+    // Painel de upgrades: só na tab items, coluna direita.
+    const upgradePanel = activeTab === "items"
+      ? `<div id="upgrades-panel" style="flex:0 0 220px; min-width:180px; max-width:260px; background:var(--surface); border:1px solid var(--border-subtle); border-radius:8px; padding:10px 12px; align-self:flex-start;"></div>`
+      : "";
     detailBox.innerHTML = `
       <div class="char-bar">
         <button data-action="back-picker" class="btn" title="${t("Back to the character list")}">←</button>
@@ -485,7 +755,6 @@ export function renderCharacters(container, nav, arg) {
         <div class="char-tabs">
           ${tabs.map(([id, label]) => `<button data-tab="${id}" class="${activeTab === id ? "active" : ""}">${label}</button>`).join("")}
         </div>
-        ${activeTab === "equipment" ? swapHtml(c, weaponSet) : ""}
         <div class="char-bar-actions">
           <button data-action="build" class="btn primary" title="${t("Opens this character's calculations (the build)")}">${t("View build")}</button>
           ${c.source === "pob" ? "" : `<button data-action="reimport" class="btn">${t("Update from GGG")}</button>`}
@@ -495,13 +764,23 @@ export function renderCharacters(container, nav, arg) {
       </div>
       <div style="display:flex; gap:20px; align-items:flex-start;">
         <div style="flex:1; min-width:0;">${body}</div>
-        ${
-          withTooltip
-            ? `<div id="chars-tooltip" style="position:sticky; top:12px; flex:0 0 380px;"><p style="color:var(--text-dim); font-size:.85rem;">${t("Hover an item to see it; click to pin.")}</p></div>`
-            : ""
-        }
+        ${upgradePanel}
       </div>`;
     if (activeTab === "passives") mountTree(c);
+    const panelEl = detailBox.querySelector("#detail-panel");
+    if (panelEl) {
+      if (activeTab === "overview") renderOverviewPanel(panelEl, c.name, { nav });
+      else if (activeTab === "gems") renderGemsPanel(panelEl, saved, { game, nav });
+      else renderItemsPanel(panelEl, saved, { game, weaponSet, nav }); // "items"
+    }
+    // Painel de upgrades: carregar tabs da stash (lazy, uma vez) e renderizar.
+    if (activeTab === "items") {
+      const panel = detailBox.querySelector("#upgrades-panel");
+      if (panel) {
+        renderUpgradePanel(panel); // estado inicial (pode ser "loading tabs")
+        loadUpgradeTabs();         // async; re-renderiza quando acabar
+      }
+    }
   }
 
   // ---- Power Report (v1) ----
@@ -594,8 +873,16 @@ export function renderCharacters(container, nav, arg) {
         // items, agora owner = ("node", node_id).
         // Diff de alocar (`add`) / tirar (`remove`) um conjunto de nós — o nó
         // em si ou o caminho todo (addNodes/removeNodes do PoB).
-        nodePower: (add, remove) =>
-          invoke("node_power", { name: selected, add, remove, weaponSet }),
+        // Motor PoB2 embutido (exato + ~12ms via getMiscCalculator); cai no
+        // calc Rust antigo se falhar (sem pobCode, motor em boot, etc.).
+        nodePower: async (add, remove) => {
+          try {
+            return await invoke("pob_node_power", { name: selected, add, remove, weaponSet });
+          } catch (e) {
+            console.warn("pob_node_power falhou, fallback node_power:", e);
+            return invoke("node_power", { name: selected, add, remove, weaponSet });
+          }
+        },
         // F2: power de todos os nós em background; `onBatch` recebe os
         // resultados à medida que chegam. Devolve a função que cancela.
         nodePowerScan: (add, remove, onBatch) => {
@@ -607,7 +894,13 @@ export function renderCharacters(container, nav, arg) {
           });
           let cancelled = false;
           const cancel = (id) => invoke("node_power_scan_cancel", { scan: id }).catch(() => {});
-          invoke("node_power_scan", { name: selected, add, remove, weaponSet })
+          // Motor PoB (pool) com fallback ao scan Rust antigo; ambos emitem o
+          // mesmo evento e partilham o cancel (SCAN_GEN).
+          invoke("pob_node_power_scan", { name: selected, add, remove, weaponSet })
+            .catch((err) => {
+              console.warn("pob_node_power_scan falhou, fallback:", err);
+              return invoke("node_power_scan", { name: selected, add, remove, weaponSet });
+            })
             .then((id) => {
               if (cancelled) return cancel(id);
               scanId = id;
@@ -694,7 +987,9 @@ export function renderCharacters(container, nav, arg) {
       ? ["rune", `${it.__hostId}|${it.socket}`]
       : it && it.id && rarityOf(it) !== "gem"
         ? ["item", String(it.id)]
-        : null;
+        : it?.support && (it.typeLine || it.baseType)
+          ? ["support", it.typeLine || it.baseType, it.id ?? null]
+          : null;
   // Linhas da runa neste item (tooltip): o item da runa não traz mods.
   const runeCache = new Map();
   function runeExtra(it) {
@@ -721,17 +1016,56 @@ export function renderCharacters(container, nav, arg) {
       return;
     }
     const { it, x, y, owner } = lastFloat;
+    // Upgrade da stash: tem __upgDeltas → tail com todos os deltas de comparação.
+    // Cabeçalho diferente: "Se equipares ganhas:" (positivos) + "perdes:" (negativos).
+    let tail = "";
+    if (it?.__upgDeltas) {
+      const gains = it.__upgDeltas.filter((d) => d.delta > 0);
+      const losses = it.__upgDeltas.filter((d) => d.delta < 0);
+      tail = contributionHtml(gains, t("If you equip this you gain:"));
+      if (losses.length) tail += contributionHtml(losses, t("If you equip this you lose:"));
+    } else {
+      tail = contribHtml(owner);
+    }
     // A comparação vai DENTRO da moldura (.poe-body), senão fica sem fundo.
-    floatTip.innerHTML = itemTooltipHtml(it, { ...(gemExtra(it) ?? runeExtra(it) ?? {}), tail: contribHtml(owner) });
+    floatTip.innerHTML = itemTooltipHtml(it, { ...(gemExtra(it) ?? runeExtra(it) ?? {}), tail });
     floatTip.style.display = "block";
     placeTip(floatTip, x, y);
   }
-  async function fetchContrib(owner) {
+  async function fetchContrib(owner, it) {
     const key = `${owner[0]}:${owner[1]}`;
     if (contribCache.has(key)) return;
     contribCache.set(key, "pending");
     try {
-      contribCache.set(key, await invoke("source_contribution", { name: selected, ownerType: owner[0], ownerId: owner[1], weaponSet }));
+      // Motor PoB p/ items (via slot) e supports (por nome, enquadramento
+      // "remover" = delta negativo); cai no calc antigo p/ o resto (runa, etc.).
+      let deltas;
+      if (owner[0] === "support") {
+        try {
+          deltas = await invoke("pob_source_contribution", {
+            name: selected, ownerType: "support", supportName: owner[1], weaponSet,
+          });
+        } catch (e) {
+          console.warn("pob_source_contribution (support) falhou:", e);
+        }
+      } else if (owner[0] === "item" && it?.inventoryId) {
+        try {
+          deltas = await invoke("pob_source_contribution", {
+            name: selected, ownerType: "item", ownerId: owner[1],
+            slot: it.inventoryId, slotX: it.x ?? null, weaponSet,
+          });
+        } catch (e) {
+          console.warn("pob_source_contribution (item) fallback:", e);
+        }
+      }
+      // Cai no calc Rust se o motor PoB falhou (não-array) OU devolveu vazio
+      // (ex. support numa skill que não é a main → o Rust usa a skill de topo).
+      if (!Array.isArray(deltas) || deltas.length === 0) {
+        // Support: o Rust exclui pelo item_id da gem (owner[2]), não pelo nome.
+        const ownerId = owner[0] === "support" ? (owner[2] ?? owner[1]) : owner[1];
+        deltas = await invoke("source_contribution", { name: selected, ownerType: owner[0], ownerId, weaponSet });
+      }
+      contribCache.set(key, deltas);
     } catch (err) {
       contribCache.set(key, []);
       logError("characters.contrib", err);
@@ -754,7 +1088,7 @@ export function renderCharacters(container, nav, arg) {
     const owner = contribOwner(it);
     lastFloat = { it, x: e.clientX, y: e.clientY, owner };
     renderFloat();
-    if (owner) fetchContrib(owner);
+    if (owner) fetchContrib(owner, it);
   });
   detailBox.addEventListener("mouseleave", () => {
     lastFloat = null;

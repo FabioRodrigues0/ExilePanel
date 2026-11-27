@@ -4,6 +4,7 @@ mod calc;
 mod db;
 mod gamedata;
 mod logs;
+mod pob;
 mod price_check;
 mod settings;
 mod timeless;
@@ -136,6 +137,10 @@ pub fn run() {
             account::get_stash_tab,
             account::get_priced_stash_tab,
             account::get_currency_value,
+            account::evaluate_tab_for_sale,
+            account::stash_upgrades,
+            account::save_item_price_check,
+            account::save_listing_price_check,
             account::get_value_history,
             account::get_latest_snapshot,
             account::list_account_characters,
@@ -158,6 +163,15 @@ pub fn run() {
             gamedata::node_power_scan,
             gamedata::node_power_scan_cancel,
             gamedata::set_character_config,
+            pob::pob_status,
+            pob::pob_load_build_xml,
+            pob::pob_load_character,
+            pob::pob_stats,
+            pob::pob_tree_power,
+            pob::pob_node_power,
+            pob::pob_node_power_batch,
+            pob::pob_node_power_scan,
+            pob::pob_source_contribution,
             logs::log_client_error,
             logs::list_error_logs,
             logs::clear_error_logs,
@@ -172,6 +186,10 @@ pub fn run() {
             app.manage(gamedata::GameDataState::default());
             app.manage(gamedata::BaseCache::default());
             app.manage(timeless::LutCache::default());
+            // Motor PoB2 embutido (andaime) — aquece em background p/ o 1º
+            // cálculo não pagar o boot (~2s). Ver src/pob.rs.
+            app.manage(pob::PobEngine::default());
+            pob::warm(&app.handle());
 
             // Settings carregadas do disco (fallback pro default se 1a vez a
             // correr) antes de gerir os estados que dependem delas — league ativa

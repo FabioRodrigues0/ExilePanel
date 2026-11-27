@@ -40,6 +40,10 @@ pub struct PriceCheckState {
     // o price check poder comparar o item com o equipado. `None` = sem build
     // aberta → o price check só mostra preço, sem delta.
     pub active_build: Mutex<Option<ActiveBuild>>,
+    // Cache dos preços poe.ninja (exchange+item overview) por (jogo, liga), TTL
+    // curto — partilhado pelo sell-finder e pelo valor da conta pra não re-bater
+    // a economia (~20 GETs) a cada avaliação. Ver account/pricing.rs.
+    pub ninja_cache: crate::account::pricing::NinjaCache,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -60,6 +64,7 @@ impl PriceCheckState {
             game: Mutex::new(game),
             enabled: std::sync::atomic::AtomicBool::new(enabled),
             active_build: Mutex::new(None),
+            ninja_cache: crate::account::pricing::new_cache(),
         }
     }
 
@@ -157,6 +162,7 @@ pub async fn search_by_stats(
     item_type: Option<String>,
     stats: Vec<StatFilterInput>,
     ilvl: Option<IlvlFilterInput>,
+    sockets: Option<trade::SocketFilterInput>,
 ) -> Result<Vec<PriceListing>, String> {
     let state = app.state::<PriceCheckState>();
     let client = state.http_client();
@@ -169,6 +175,7 @@ pub async fn search_by_stats(
         item_type.as_deref(),
         &stats,
         ilvl.as_ref(),
+        sockets.as_ref(),
     )
     .await
 }
@@ -177,7 +184,8 @@ pub async fn search_by_stats(
 pub async fn quick_check_from_clipboard(app: AppHandle) -> Result<serde_json::Value, String> {
     let text = wait_for_any_item_clipboard(&app)?;
     mark_consumed(&app);
-    let parsed = parse_item_text(&text)?;
+    let game = app.state::<PriceCheckState>().game.lock().unwrap().clone();
+    let parsed = parse_item_text(&text, &game)?;
     println!("[price-check] parsed item: {parsed:?}");
 
     let listings = fetch_price(&app, &parsed).await;
@@ -283,7 +291,8 @@ pub fn start_clipboard_watcher(app: AppHandle) {
             // "novo" da próxima vez, em vez de comparar contra o texto
             // anterior (isso impedia repetir o MESMO item de propósito).
             mark_consumed(&app);
-            let parse_result = parse_item_text(&text);
+            let game = app.state::<PriceCheckState>().game.lock().unwrap().clone();
+            let parse_result = parse_item_text(&text, &game);
             show_parsed_item(&app, parse_result);
         }
     });
@@ -300,7 +309,8 @@ pub fn handle_hotkey(app: &AppHandle) {
     if clipboard_result.is_ok() {
         mark_consumed(app);
     }
-    let parse_result = clipboard_result.and_then(|text| parse_item_text(&text));
+    let game = app.state::<PriceCheckState>().game.lock().unwrap().clone();
+    let parse_result = clipboard_result.and_then(|text| parse_item_text(&text, &game));
 
     let parse_result = parse_result.map_err(|e| match focus::game_has_focus() {
         Some(false) => format!(

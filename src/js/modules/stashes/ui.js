@@ -67,6 +67,103 @@ export function renderStashes(container) {
   const tabList = container.querySelector("#stashes-tab-list");
   const itemsBox = container.querySelector("#stashes-items");
 
+  // --- Throttle + auto-recálculo (2026-11-19) -----------------------------
+  // GGG account:stashes ~30 req/300s; um cálculo de valor varre várias tabs.
+  // CALC_INTERVAL_MS = intervalo mínimo entre cálculos (manual OU auto) E
+  // cadência do auto-recálculo. Persistido em localStorage por sobreviver a
+  // reinícios (o penalty 429 da GGG também sobrevive ao restart).
+  const CALC_INTERVAL_MS = 5 * 60 * 1000; // 5 min (afinável) — igual ao agendador em app.js
+  const LAST_CALC_KEY = "stash:lastCalc"; // início do último cálculo (throttle)
+  const LAST_DONE_KEY = "stash:lastDone"; // fim do último cálculo (sinal p/ refrescar UI)
+  const TABS_CACHE_KEY = "stash:tabsCache";
+  const AUTO_ON_KEY = "stash:autoOn"; // avaliação periódica ligada? (opt-in)
+  const lastCalcAt = () => {
+    try { return Number(localStorage.getItem(LAST_CALC_KEY)) || 0; } catch { return 0; }
+  };
+  const lastDoneAt = () => {
+    try { return Number(localStorage.getItem(LAST_DONE_KEY)) || 0; } catch { return 0; }
+  };
+  const markCalc = () => {
+    try { localStorage.setItem(LAST_CALC_KEY, String(Date.now())); } catch {}
+  };
+  const markDone = () => {
+    try { localStorage.setItem(LAST_DONE_KEY, String(Date.now())); } catch {}
+  };
+  const autoOn = () => {
+    try { return localStorage.getItem(AUTO_ON_KEY) === "1"; } catch { return false; }
+  };
+  const setAuto = (on) => {
+    try { localStorage.setItem(AUTO_ON_KEY, on ? "1" : "0"); } catch {}
+  };
+  // Tabs "dump" (onde ficam os rares p/ vender) — selecionadas à mão pelo user
+  // (checkbox por tab). O sell-finder corre SÓ nestas, p/ não varrer tabs de
+  // currency/maps à toa (cada tab = 1 GET /stash, limite GGG). poe.ninja (pesos
+  // + fallback) não tem limite, continua a ser usado em todas. Separado do valor
+  // da conta (currency tabs), que corre no seu próprio tempo.
+  const DUMP_TABS_KEY = "stash:dumpTabs";
+  const readDumpTabs = () => {
+    try { return new Set(JSON.parse(localStorage.getItem(DUMP_TABS_KEY) || "[]")); } catch { return new Set(); }
+  };
+  const writeDumpTabs = (set) => {
+    try { localStorage.setItem(DUMP_TABS_KEY, JSON.stringify([...set])); } catch {}
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cooldownLeftMs = () => Math.max(0, CALC_INTERVAL_MS - (Date.now() - lastCalcAt()));
+  let calcTicker = null;
+
+  // O botão é um TOGGLE da avaliação periódica (opt-in, default off):
+  //  - auto desligado → "Ligar avaliação automática" (clicar arma + corre já)
+  //  - auto ligado    → mostra a contagem p/ o próximo + serve de "parar"
+  // Nada bate na GGG periodicamente até o user ligar isto — pedido do user.
+  function refreshCalcBtn() {
+    const btn = container.querySelector("#stashes-currency-btn");
+    if (!btn) return;
+    btn.disabled = false;
+    btn.style.opacity = "";
+    btn.style.cursor = "pointer";
+    if (!autoOn()) {
+      btn.textContent = "Ligar avaliação automática";
+      btn.style.borderColor = "var(--border)";
+      return;
+    }
+    const left = cooldownLeftMs();
+    btn.style.borderColor = "var(--accent)";
+    btn.textContent = left > 0
+      ? `Auto ligado · recalcula em ${Math.ceil(left / 1000)}s — parar`
+      : "Auto ligado · a recalcular… — parar";
+  }
+
+  // Clique: liga (arma periódico + corre já, respeitando cooldown) ou
+  // desliga (pára as avaliações periódicas).
+  function onCalcBtnClick() {
+    if (autoOn()) {
+      setAuto(false);
+      refreshCalcBtn();
+    } else {
+      setAuto(true);
+      calculateCurrencyValue(); // corre já se o cooldown deixar; senão o ticker apanha
+      refreshCalcBtn();
+    }
+  }
+
+  // 1 tick/s: atualiza a contagem do botão e, quando o agendador de FUNDO
+  // (app.js) termina um cálculo, refresca o valor mostrado. NÃO dispara
+  // cálculos — isso é do agendador de fundo, p/ correr mesmo com a tab
+  // fechada (avaliar aos poucos, não um batch gigante de uma vez). Faz
+  // teardown sozinho quando o user sai da tab (botão deixa de existir).
+  let shownDone = lastDoneAt();
+  function startCalcTicker() {
+    if (calcTicker) clearInterval(calcTicker);
+    shownDone = lastDoneAt();
+    calcTicker = setInterval(() => {
+      const btn = container.querySelector("#stashes-currency-btn");
+      if (!btn) { clearInterval(calcTicker); calcTicker = null; return; }
+      refreshCalcBtn();
+      const done = lastDoneAt();
+      if (done > shownDone) { shownDone = done; loadCachedValue(); }
+    }, 1000);
+  }
+
   function renderLoggedOut(errorMsg) {
     body.style.display = "none";
     accountBox.innerHTML = `
@@ -105,7 +202,9 @@ export function renderStashes(container) {
       itemsBox.innerHTML = `<p style="color:var(--text-dim);">Escolhe uma tab à esquerda.</p>`;
       renderLoggedOut();
     });
-    container.querySelector("#stashes-currency-btn").addEventListener("click", calculateCurrencyValue);
+    container.querySelector("#stashes-currency-btn").addEventListener("click", onCalcBtnClick);
+    refreshCalcBtn();
+    startCalcTicker();
   }
 
   // Soma todas as tabs de tipos "currency-exchange" (currency, fragments,
@@ -116,7 +215,15 @@ export function renderStashes(container) {
   // tabs desses tipos isto pode levar alguns minutos (rate limit real da
   // GGG pro account:stashes), mas ainda muito mais rápido que ler a conta
   // toda (~250 tabs levaria dezenas de minutos).
+  let calcRunning = false;
   async function calculateCurrencyValue() {
+    // Throttle: um cálculo varre várias tabs (rate limit GGG). No máx. 1 por
+    // CALC_INTERVAL_MS, manual ou auto. markCalc já à partida — um 429 também
+    // gasta a janela, por isso não re-tentamos logo a seguir.
+    if (calcRunning || cooldownLeftMs() > 0) return;
+    calcRunning = true;
+    markCalc();
+    refreshCalcBtn();
     const valueBox = container.querySelector("#stashes-currency-value");
     valueBox.style.display = "block";
     valueBox.innerHTML = `<p style="color:var(--text-dim);">a calcular (tabs de currency/fragments/essences/div cards/etc — pode levar de segundos a minutos consoante o tamanho da conta)...</p>`;
@@ -131,9 +238,14 @@ export function renderStashes(container) {
       // As tabs de currency já resumidas aqui em cima somem da lista de
       // navegação de baixo (só ficam lá as que sobrarem itens sem preço).
       renderTabList();
+      markDone();          // sinaliza conclusão (p/ outras vistas refrescarem)
+      shownDone = lastDoneAt(); // já renderizámos aqui — não re-renderizar no ticker
     } catch (err) {
       valueBox.innerHTML = `<p style="color:var(--bad);">erro: ${err}</p>`;
       logError("stashes.calculate_currency", err);
+    } finally {
+      calcRunning = false;
+      refreshCalcBtn();
     }
   }
 
@@ -341,12 +453,34 @@ export function renderStashes(container) {
   let allTabs = [];
   let currencyResult = null;
 
+  function readTabsCache() {
+    try {
+      const c = JSON.parse(localStorage.getItem(TABS_CACHE_KEY) || "null");
+      return c && Array.isArray(c.tabs) ? c : null;
+    } catch { return null; }
+  }
   async function loadTabs() {
     tabList.innerHTML = `<p style="color:var(--text-dim); font-size:0.85rem;">a carregar tabs...</p>`;
+    // Cache local: não bater em list_stash_tabs (GGG) a cada reabertura da
+    // tab — era isto que dava 429 logo ao entrar. Fresco < CALC_INTERVAL_MS
+    // usa o cache; só depois disso volta a pedir.
+    const cached = readTabsCache();
+    if (cached && Date.now() - cached.at < CALC_INTERVAL_MS) {
+      allTabs = cached.tabs;
+      renderTabList();
+      return;
+    }
     try {
       allTabs = await window.__TAURI__.core.invoke("list_stash_tabs");
+      try { localStorage.setItem(TABS_CACHE_KEY, JSON.stringify({ at: Date.now(), tabs: allTabs })); } catch {}
       renderTabList();
     } catch (err) {
+      // Falhou (ex. 429) mas há cache antigo → usa-o em vez de erro cru.
+      if (cached) {
+        allTabs = cached.tabs;
+        renderTabList();
+        return;
+      }
       tabList.innerHTML = `<p style="color:var(--bad); font-size:0.85rem;">erro a listar tabs: ${err}</p>`;
       logError("stashes.list_tabs", err);
     }
@@ -385,19 +519,48 @@ export function renderStashes(container) {
     // — substitui o ícone que não existe E a 2a linha de texto. `type_line`
     // e o aviso de "só itens sem preço" viram `title` (tooltip ao passar o
     // rato) em vez de ocupar espaço vertical.
-    tabList.innerHTML = visibleTabs
+    const dumps = readDumpTabs();
+    // Cabeçalho com o botão de avaliar as dumps selecionadas (só aparece
+    // quando há pelo menos uma marcada). Checkbox 📦 por tab marca/desmarca.
+    const dumpCount = visibleTabs.filter((t) => dumps.has(t.id)).length;
+    const header = `
+      <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
+        <button id="eval-dumps-btn" style="${btnStyle} flex:1; padding:6px 10px; ${dumpCount ? "" : "opacity:.5; cursor:not-allowed;"}"
+          title="Avalia p/ vender só as tabs marcadas como dump (📦) — guardado → poe.ninja → pesos de mod">
+          Avaliar dumps p/ vender${dumpCount ? ` (${dumpCount})` : ""}
+        </button>
+      </div>
+      <p style="color:var(--text-dim); font-size:0.7rem; margin:0 0 6px;">📦 = tab dump (rares p/ vender)</p>`;
+
+    tabList.innerHTML = header + visibleTabs
       .map((t) => {
         const unpriced = unpricedByTabId.has(t.id);
         const titleParts = [t.type_line, unpriced ? "só itens sem preço" : null].filter(Boolean);
+        const isDump = dumps.has(t.id);
         return `
-      <button class="stash-tab-btn" data-tab-id="${t.id}" title="${titleParts.join(" · ")}"
-        style="${btnStyle} text-align:left; display:flex; align-items:center; gap:8px; padding:6px 10px;">
-        <span style="width:12px; height:12px; flex:0 0 12px; border-radius:3px; background:#${t.metadata?.colour ?? "3a3a3a"}; border:1px solid rgba(255,255,255,0.15);"></span>
-        <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${t.name}</span>
-        ${unpriced ? `<span style="color:var(--text-dim); font-size:0.7rem; flex:0 0 auto;">●</span>` : ""}
-      </button>`;
+      <div style="display:flex; align-items:center; gap:6px;">
+        <input type="checkbox" class="dump-check" data-tab-id="${t.id}" ${isDump ? "checked" : ""}
+          title="Marcar como dump (rares p/ vender)" style="flex:0 0 auto; cursor:pointer;" />
+        <button class="stash-tab-btn" data-tab-id="${t.id}" title="${titleParts.join(" · ")}"
+          style="${btnStyle} flex:1; min-width:0; text-align:left; display:flex; align-items:center; gap:8px; padding:6px 10px;">
+          <span style="width:12px; height:12px; flex:0 0 12px; border-radius:3px; background:#${t.metadata?.colour ?? "3a3a3a"}; border:1px solid rgba(255,255,255,0.15);"></span>
+          <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${t.name}</span>
+          ${unpriced ? `<span style="color:var(--text-dim); font-size:0.7rem; flex:0 0 auto;">●</span>` : ""}
+        </button>
+      </div>`;
       })
       .join("");
+    tabList.querySelectorAll(".dump-check").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const set = readDumpTabs();
+        if (cb.checked) set.add(cb.dataset.tabId);
+        else set.delete(cb.dataset.tabId);
+        writeDumpTabs(set);
+        renderTabList(); // atualiza o contador do botão
+      });
+    });
+    const evalBtn = tabList.querySelector("#eval-dumps-btn");
+    if (evalBtn && dumpCount) evalBtn.addEventListener("click", evaluateDumps);
     tabList.querySelectorAll(".stash-tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         tabList.querySelectorAll(".stash-tab-btn").forEach((b) => (b.style.borderColor = "var(--border)"));
@@ -431,6 +594,114 @@ export function renderStashes(container) {
     });
   }
 
+  // Sell-finder (M8): avalia a tab aberta (guardado > poe.ninja > pesos de
+  // mod) e lista por valor desc. Ligado só por este botão (default off) —
+  // pedido do user: no reset de liga não há instant shop no início, avaliar
+  // cedo não serve.
+  const SELL_SOURCE = {
+    stored: { label: "guardado", color: "var(--accent)" },
+    ninja: { label: "poe.ninja", color: "var(--c-currency)" },
+    weights: { label: "estimado", color: "var(--text-dim)" },
+  };
+  async function evaluateTabForSale(id) {
+    itemsBox.innerHTML = `<p style="color:var(--text-dim);">a avaliar a tab (guardado → poe.ninja → pesos de mod)...</p>`;
+    try {
+      const result = await window.__TAURI__.core.invoke("evaluate_tab_for_sale", { id });
+      renderSellItems(result, id);
+    } catch (err) {
+      itemsBox.innerHTML = `<p style="color:var(--bad);">erro a avaliar: ${err}</p>`;
+      logError("stashes.evaluate_sale", err);
+    }
+  }
+
+  // Avalia TODAS as tabs marcadas como dump, uma a uma (pausa entre tabs p/
+  // respeitar o limite /stash da GGG), junta tudo numa lista só ordenada por
+  // valor. Pára no 429 e mostra o que já apanhou (o resto fica p/ outra vez).
+  async function evaluateDumps() {
+    const ids = [...readDumpTabs()].filter((id) => allTabs.some((t) => t.id === id));
+    if (ids.length === 0) {
+      itemsBox.innerHTML = `<p style="color:var(--text-dim);">marca tabs como dump (📦) primeiro.</p>`;
+      return;
+    }
+    const nameOf = (id) => allTabs.find((t) => t.id === id)?.name ?? id;
+    const merged = [];
+    let unpriced = 0;
+    let primary = "chaos";
+    let stoppedAt = null;
+    for (let i = 0; i < ids.length; i++) {
+      itemsBox.innerHTML = `<p style="color:var(--text-dim);">a avaliar dumps… ${i + 1}/${ids.length} (${nameOf(ids[i])})</p>`;
+      try {
+        const r = await window.__TAURI__.core.invoke("evaluate_tab_for_sale", { id: ids[i] });
+        primary = r.primary_currency;
+        unpriced += r.unpriced;
+        for (const it of r.items) {
+          it._tab = nameOf(ids[i]);
+          merged.push(it);
+        }
+      } catch (err) {
+        const msg = String(err);
+        logError("stashes.evaluate_dumps", err);
+        // 429 da GGG → pára já, não insiste (gasta mais o limite).
+        if (/limite de pedidos|429|too many/i.test(msg)) { stoppedAt = { i, msg }; break; }
+      }
+      if (i < ids.length - 1) await sleep(800); // folga entre tabs (/stash)
+    }
+    merged.sort((a, b) => b.value - a.value);
+    renderSellItems(
+      { items: merged, unpriced, primary_currency: primary },
+      null,
+      { aggregated: true, stoppedAt, total: ids.length },
+    );
+  }
+  function renderSellItems(result, id, opts = {}) {
+    const agg = opts.aggregated;
+    const warn = opts.stoppedAt
+      ? `<span style="color:var(--bad); font-size:.8rem;">⚠ parou no limite da GGG (avaliou ${opts.stoppedAt.i}/${opts.total} dumps) — tenta o resto daqui a pouco</span>`
+      : "";
+    itemsBox.innerHTML = `
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap;">
+        <button id="sell-back-btn" style="${btnStyle}">← ${agg ? "Voltar" : "Ver items"}</button>
+        <span style="color:var(--text-dim); font-size:.8rem;">${agg ? "dumps · " : ""}${result.items.length} com preço · ${result.unpriced} sem preço · ordenado por valor</span>
+        ${warn}
+      </div>
+      <div id="sell-table"></div>`;
+    itemsBox.querySelector("#sell-back-btn").addEventListener("click", () => {
+      if (id) loadTabItems(id);
+      else itemsBox.innerHTML = `<p style="color:var(--text-dim);">Escolhe uma tab à esquerda.</p>`;
+    });
+    renderSearchableTable(itemsBox.querySelector("#sell-table"), {
+      rows: result.items,
+      searchKeys: ["name", "type_line", "base_type", "_tab"],
+      searchPlaceholder: "Procurar item...",
+      defaultPageSize: 25,
+      emptyText: "nenhum item com preço nesta tab.",
+      columns: [
+        { header: "", cell: (it) => (it.icon ? `<img class="cell-icon" src="${it.icon}" alt="" />` : "") },
+        {
+          header: "Item",
+          cell: (it) =>
+            `<span style="color:${frameColor(it.frame_type)};">${it.name}</span>${
+              it.base_type && it.base_type !== it.name ? ` <span style="color:var(--text-dim); font-size:.75rem;">(${it.base_type})</span>` : ""
+            }`,
+        },
+        ...(agg ? [{ header: "Tab", cell: (it) => `<span style="color:var(--text-dim); font-size:.75rem;">${it._tab ?? ""}</span>` }] : []),
+        {
+          header: "Fonte",
+          cell: (it) => {
+            const s = SELL_SOURCE[it.source] ?? { label: it.source, color: "var(--text-dim)" };
+            return `<span style="color:${s.color}; font-size:.75rem;">${s.label}</span>`;
+          },
+        },
+        {
+          header: "Valor",
+          align: "right",
+          cell: (it) =>
+            `<span style="color:${priceGold}; font-weight:700;">${it.value.toFixed(1)} ${result.primary_currency}</span>`,
+        },
+      ],
+    });
+  }
+
   async function loadTabItems(id) {
     itemsBox.innerHTML = `<p style="color:var(--text-dim);">a carregar items...</p>`;
     try {
@@ -440,12 +711,19 @@ export function renderStashes(container) {
       // não bate — só mostra valor pra o que a economia da GGG cobre.
       const result = await window.__TAURI__.core.invoke("get_priced_stash_tab", { id });
       const items = result.tab.items || [];
+      // Toolbar com o botão do sell-finder (manual) + host da tabela.
+      itemsBox.innerHTML = `
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+          <button id="sell-eval-btn" style="${btnStyle}" title="Avalia cada item (price-check guardado → poe.ninja → pesos de mod) e ordena por valor">Avaliar p/ vender</button>
+        </div>
+        <div id="tab-items-table"></div>`;
+      itemsBox.querySelector("#sell-eval-btn").addEventListener("click", () => evaluateTabForSale(id));
       // Tabela densa (pedido do user 2026-09-11: "denser tabela, com pages
       // ... e pesquisar também nessas listas") — listas grandes (centenas
       // de items numa tab só) ficavam impossíveis de vasculhar como cards
       // soltos. Ícone vazio quando a GGG não devolve um (comum em rares),
       // resto da linha continua alinhado.
-      renderSearchableTable(itemsBox, {
+      renderSearchableTable(itemsBox.querySelector("#tab-items-table"), {
         rows: items,
         searchKeys: ["name", "type_line", "base_type"],
         searchPlaceholder: "Procurar item...",

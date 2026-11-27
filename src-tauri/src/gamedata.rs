@@ -598,6 +598,7 @@ pub fn link_saved_character(
     // caso o Admin tenha sido atualizado antes do religar).
     app.state::<BaseCache>().0.lock().unwrap().clear();
     crate::calc::clear_effects_cache();
+    crate::pob::invalidate_loaded(app);
     Ok(report)
 }
 
@@ -688,10 +689,23 @@ pub fn source_contribution(
             (owner_type.clone(), owner_id.clone())
         };
         // Sem pin: skill de referência = a de maior headline (como o PoB usa a
-        // main skill). Com pin: a escolhida.
-        let (g, n, p) = match skill_group {
-            Some(g) => (Some(g), skill_name.clone(), skill_part.clone()),
-            None => crate::calc::top_skill(&base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p)),
+        // main skill). Com pin: a escolhida. EXCEÇÃO: um support sem grupo
+        // explícito (hover na tab Personagens) mede-se na SUA PRÓPRIA skill —
+        // senão um support numa skill que não é a de maior DPS (ex. Shield
+        // Shatter) dava "sem efeito mensurável" apesar de mudar o dano/mana/
+        // reserva dessa skill.
+        let support_group = if owner_type == "support" && skill_group.is_none() {
+            base.skills
+                .iter()
+                .find(|s| s.supports.iter().any(|x| x.id.as_deref() == Some(owner_id.as_str())))
+                .map(|s| (s.group, s.name.clone(), s.part.clone()))
+        } else {
+            None
+        };
+        let (g, n, p) = match (skill_group, support_group) {
+            (Some(g), _) => (Some(g), skill_name.clone(), skill_part.clone()),
+            (None, Some((g, n, p))) => (Some(g), Some(n), p),
+            (None, None) => crate::calc::top_skill(&base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p)),
         };
         let without = crate::calc::calculate_ex_added(conn, game_db, &game, &name, ws, std::slice::from_ref(&exclude), &added)?;
         Ok(crate::calc::contribution_deltas(&base, &without, g, n.as_deref(), p.as_deref()))
@@ -826,7 +840,8 @@ pub fn price_check_item_delta(
     skill_part: Option<String>,
     weapon_set: Option<i64>,
 ) -> Result<ItemDelta, String> {
-    let parsed = crate::price_check::parser::parse_item_text(&item_text)?;
+    let game = app.state::<crate::price_check::PriceCheckState>().game.lock().unwrap().clone();
+    let parsed = crate::price_check::parser::parse_item_text(&item_text, &game)?;
     item_delta_from_parsed(&app, &parsed, name, replace_item_id, skill_group, skill_name, skill_part, weapon_set)
 }
 
@@ -1154,17 +1169,17 @@ fn node_stat_texts(game_db: &Connection, game: &str, node_id: i64, tv: Option<&s
 // passa a ser instantâneo. Nós não alocados com as MESMAS linhas (ex. todos
 // os "+10 to Strength") calculam-se uma vez (o `modKey` do PoB). Um scan
 // novo (ou `node_power_scan_cancel`) cancela o anterior.
-static SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub const NODE_POWER_EVENT: &str = "node-power-scan";
 
 #[derive(Serialize, Clone)]
-struct ScanBatch {
-    scan: u64,
+pub(crate) struct ScanBatch {
+    pub scan: u64,
     // (ids que partilham o resultado, deltas)
-    results: Vec<(Vec<i64>, Vec<crate::calc::StatDelta>)>,
-    done: usize,
-    total: usize,
-    finished: bool,
+    pub results: Vec<(Vec<i64>, Vec<crate::calc::StatDelta>)>,
+    pub done: usize,
+    pub total: usize,
+    pub finished: bool,
 }
 
 #[tauri::command(async)]
@@ -1313,6 +1328,7 @@ pub fn set_character_config(
     .map_err(|e| e.to_string())?;
     // O base cache da contribuição depende da Configuração — invalida.
     app.state::<BaseCache>().0.lock().unwrap().clear();
+    crate::pob::invalidate_loaded(&app);
     Ok(())
 }
 

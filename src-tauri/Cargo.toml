@@ -36,6 +36,9 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 flate2 = "1.1.10"
 roxmltree = "0.20"
 regex = "1"
+pob-engine = { path = "pob-engine" }
+core = { path = "../core" }
+# gpui = { git = "https://github.com/zed-industries/zed" }
 
 # tokio-console: subscriber + força feature `tracing` do tokio no build todo
 # (feature unification), senão o tokio do Tauri não emite spans de task.

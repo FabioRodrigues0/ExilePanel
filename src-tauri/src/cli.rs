@@ -7,7 +7,7 @@
 //   exilepanel-cli importar-pob <ficheiro> <nome>
 //   exilepanel-cli reimportar-pob [nome...]   (builds do PoB com o código guardado)
 //   exilepanel-cli sync                       (reimportar-pob + religar tudo)
-use crate::account::{character, character_link, pob_import};
+use core::account::{character, character_link, pob_import};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -22,19 +22,19 @@ fn open_dbs() -> Result<(Connection, Connection), String> {
     let admin_path = path("ADMIN_DB", "com.exilepanel.admin/exilepanel-admin.db");
     let app = Connection::open(&app_path).map_err(|e| format!("{}: {e}", app_path.display()))?;
     app.busy_timeout(std::time::Duration::from_secs(30)).map_err(|e| e.to_string())?;
-    crate::db::migrate(&app)?;
+    core::db::migrate(&app)?;
     let admin = Connection::open_with_flags(&admin_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("{}: {e}", admin_path.display()))?;
     admin.busy_timeout(std::time::Duration::from_secs(30)).map_err(|e| e.to_string())?;
     Ok((app, admin))
 }
 
-fn link(app: &mut Connection, admin: &Connection, cache: &crate::timeless::LutCache, game: &str, name: &str) -> Result<String, String> {
+fn link(app: &mut Connection, admin: &Connection, cache: &core::timeless::LutCache, game: &str, name: &str) -> Result<String, String> {
     let saved = character::load_character(app, game, name)?.ok_or_else(|| format!("'{name}' não importada"))?;
     let ruthless = saved.data["ruthless"].as_bool().unwrap_or(false);
-    let version = crate::gamedata::pick_version(admin, game, ruthless).ok().map(|v| v.0);
+    let version = core::gamedata::pick_version(admin, game, ruthless).ok().map(|v| v.0);
     let ix = character_link::GameIndex::load(admin, game, version.clone())?;
-    let timeless = version.and_then(|v| crate::timeless::compute(admin, cache, game, &v, &saved.data).ok());
+    let timeless = version.and_then(|v| core::timeless::compute(admin, cache, game, &v, &saved.data).ok());
     let tx = app.transaction().map_err(|e| e.to_string())?;
     let r = character_link::link_character(&tx, &ix, game, &saved.data, timeless.as_ref(), "admin")?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -46,7 +46,7 @@ fn link(app: &mut Connection, admin: &Connection, cache: &crate::timeless::LutCa
 
 // Igual ao comando `import_pob_build` (guarda também o código, pra
 // `reimportar-pob`).
-fn import(app: &mut Connection, admin: &Connection, cache: &crate::timeless::LutCache, code: &str, name: &str) -> Result<(), String> {
+fn import(app: &mut Connection, admin: &Connection, cache: &core::timeless::LutCache, code: &str, name: &str) -> Result<(), String> {
     let xml = pob_import::decode(code)?;
     let mut b = pob_import::convert(&xml, admin, name)?;
     pob_import::fill_icons(app, &b.game, &mut b.data);
@@ -71,7 +71,7 @@ fn all_characters(app: &Connection) -> Result<Vec<(String, String, Option<String
         .map_err(|e| e.to_string())
 }
 
-fn reimport(app: &mut Connection, admin: &Connection, cache: &crate::timeless::LutCache, only: &[String]) -> Result<usize, String> {
+fn reimport(app: &mut Connection, admin: &Connection, cache: &core::timeless::LutCache, only: &[String]) -> Result<usize, String> {
     let mut n = 0;
     for (_, name, code) in all_characters(app)? {
         if !only.is_empty() && !only.contains(&name) {
@@ -91,7 +91,7 @@ fn reimport(app: &mut Connection, admin: &Connection, cache: &crate::timeless::L
     Ok(n)
 }
 
-fn relink(app: &mut Connection, admin: &Connection, cache: &crate::timeless::LutCache, only: &[String]) -> Result<(), String> {
+fn relink(app: &mut Connection, admin: &Connection, cache: &core::timeless::LutCache, only: &[String]) -> Result<(), String> {
     for (game, name, _) in all_characters(app)? {
         if !only.is_empty() && !only.contains(&name) {
             continue;
@@ -106,7 +106,7 @@ fn relink(app: &mut Connection, admin: &Connection, cache: &crate::timeless::Lut
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (mut app, admin) = open_dbs()?;
-    let cache = crate::timeless::LutCache::default();
+    let cache = core::timeless::LutCache::default();
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("religar") => relink(&mut app, &admin, &cache, rest),
@@ -126,7 +126,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .query_row("SELECT game FROM characters WHERE name = ?1", [name], |r| r.get(0))
                 .map_err(|_| format!("'{name}' não encontrada"))?;
             let filter = std::env::var("STAT").ok();
-            let r = crate::calc::calculate(&app, &admin, &game, name, 1)?;
+            let r = core::calc::calculate(&app, &admin, &game, name, 1)?;
             for sk in &r.skills {
                 let get = |k: &str| sk.stats.get(k).map(|s| s.value);
                 let g = |k: &str| get(k).map(|v| format!("{k}={v:.2}")).unwrap_or_default();
@@ -137,6 +137,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     get("EffectiveDPS").or_else(|| get("DPS")).map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into()),
                     g("ImpaleDPS"), g("ImpaleModifier"), g("ImpaleStacks"), g("ImpaleStoredDamage"),
                 );
+                for x in &sk.supports {
+                    println!("  SUP\t{}\tid={:?}\tapplies={}\tminion={}", x.name, x.id, x.applies, x.minion);
+                }
                 if let Some(pat) = &filter {
                     let mut keys: Vec<&String> = sk.stats.keys().filter(|k| k.contains(pat.as_str())).collect();
                     keys.sort();
@@ -158,9 +161,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let game: String = app
                 .query_row("SELECT game FROM characters WHERE name = ?1", [name], |r| r.get(0))
                 .map_err(|_| format!("'{name}' não encontrada"))?;
-            let base = crate::calc::calculate(&app, &admin, &game, name, 1)?;
+            let base = core::calc::calculate(&app, &admin, &game, name, 1)?;
             // Skill de referência = maior headline.
-            let head = |sk: &crate::calc::skills::SkillOut| {
+            let head = |sk: &core::calc::skills::SkillOut| {
                 for k in ["CombinedDPS", "EffectiveDPS", "DPS", "AverageDamage"] {
                     if let Some(s) = sk.stats.get(k) {
                         return s.value;
@@ -190,11 +193,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 sources.push(("support".into(), id));
             }
             drop(ss);
-            let mut rows: Vec<(String, crate::calc::StatDelta)> = vec![];
+            let mut rows: Vec<(String, core::calc::StatDelta)> = vec![];
             for (ot, oid) in &sources {
                 let ex = (ot.clone(), oid.clone());
-                let without = crate::calc::calculate_ex(&app, &admin, &game, name, 1, std::slice::from_ref(&ex))?;
-                let d = crate::calc::contribution_deltas(&base, &without, Some(g), Some(&sn), part.as_deref());
+                let without = core::calc::calculate_ex(&app, &admin, &game, name, 1, std::slice::from_ref(&ex))?;
+                let d = core::calc::contribution_deltas(&base, &without, Some(g), Some(&sn), part.as_deref());
                 if let Some(first) = d.into_iter().next() {
                     rows.push((format!("{ot}:{oid}"), first));
                 }
@@ -208,7 +211,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("nodepower") => {
             // Testa o "node power" (add/remove) + mede o tempo dum calc.
             // uso: nodepower <nome> <add_csv|-> <remove_csv|->
-            use crate::account::character_link::{clean, numbers, template};
+            use core::account::character_link::{clean, numbers, template};
             use std::time::Instant;
             let (name, add_s, rem_s) = match rest {
                 [name, a, r] => (name, a.as_str(), r.as_str()),
@@ -222,7 +225,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .query_row("SELECT game FROM characters WHERE name = ?1", [name], |r| r.get(0))
                 .map_err(|_| format!("'{name}' não encontrada"))?;
             let t0 = Instant::now();
-            let base = crate::calc::calculate(&app, &admin, &game, name, 1)?;
+            let base = core::calc::calculate(&app, &admin, &game, name, 1)?;
             println!("1 calc (base) = {} ms", t0.elapsed().as_millis());
             let tv: Option<String> = app
                 .query_row("SELECT tree_version FROM character_link_status WHERE game = ?1 AND character = ?2", (&game, name), |r| r.get(0))
@@ -244,13 +247,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         rusqlite::params![game, name, node_id.to_string(), i as i64, text, tpl, vals]).map_err(|e| e.to_string())?;
                 }
             }
-            let with = crate::calc::calculate_ex(&app, &admin, &game, name, 1, &exclude)?;
+            let with = core::calc::calculate_ex(&app, &admin, &game, name, 1, &exclude)?;
             app.execute("ROLLBACK TO np", []).ok();
             app.execute("RELEASE np", []).ok();
             println!("add={add:?} remove={remove:?}");
-            let ts = crate::calc::top_skill(&base);
+            let ts = core::calc::top_skill(&base);
             let (g, n, p) = ts.as_ref().map_or((None, None, None), |(g, n, p)| (Some(*g), Some(n.as_str()), p.as_deref()));
-            for d in crate::calc::contribution_deltas(&with, &base, g, n, p) {
+            for d in core::calc::contribution_deltas(&with, &base, g, n, p) {
                 println!("  {}\t{:+.1}\t{:+.1}%", d.stat, d.delta, d.pct);
             }
             Ok(())
@@ -269,7 +272,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .query_row("SELECT game FROM characters WHERE name = ?1", [name], |r| r.get(0))
                 .map_err(|_| format!("'{name}' não encontrada"))?;
             let text = std::fs::read_to_string(file).map_err(|e| format!("ler {file}: {e}"))?;
-            let parsed = crate::price_check::parser::parse_item_text(&text)?;
+            let parsed = core::price_check::parser::parse_item_text(&text, &game)?;
             println!("Item: [{}] {} ({})  base={:?}  mods={}", parsed.item_class, parsed.name, parsed.rarity, parsed.base_type, parsed.mods.len());
             let item = serde_json::json!({
                 "rarity": parsed.rarity.clone(),
@@ -283,25 +286,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .query_row("SELECT tree_version FROM character_link_status WHERE game = ?1 AND character = ?2", (&game, name), |r| r.get::<_, Option<String>>(0))
                 .ok()
                 .flatten();
-            let ix = crate::account::character_link::GameIndex::load(&admin, &game, tv)?;
-            let lines = crate::account::character_link::link_item(&ix, &item);
+            let ix = core::account::character_link::GameIndex::load(&admin, &game, tv)?;
+            let lines = core::account::character_link::link_item(&ix, &item);
             println!("Linhas do item (mapeadas vs stat_lines):");
             for l in &lines {
                 println!("  [{}] {}  {:?}  status={:?}", l.kind, l.text, l.values, l.stat_status);
             }
-            let mut added = crate::calc::Extra::default();
+            let mut added = core::calc::Extra::default();
             for l in &lines {
                 let vals = serde_json::to_string(&l.values).unwrap_or_else(|_| "[]".into());
                 added.rows.push(("item".into(), "pricecheck".into(), l.kind.clone(), l.text.clone(), l.template.clone(), vals));
             }
-            let base = crate::calc::calculate(&app, &admin, &game, name, 1)?;
+            let base = core::calc::calculate(&app, &admin, &game, name, 1)?;
             // Sem id explícito → infere o slot do base (como o comando da app).
             let replace = replace.or_else(|| {
                 let it: Option<String> = parsed.base_type.as_ref().and_then(|b| {
                     admin.query_row("SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2", (&game, b), |r| r.get::<_, Option<String>>(0)).ok().flatten()
                 });
-                let slots = crate::gamedata::candidate_slots(it.as_deref().unwrap_or(""));
-                let eq = crate::gamedata::equipped_in_slots(&app, &game, name, &slots);
+                let slots = core::gamedata::candidate_slots(it.as_deref().unwrap_or(""));
+                let eq = core::gamedata::equipped_in_slots(&app, &game, name, &slots);
                 println!("Slot inferido: item_type={:?} slots={:?} equipados={:?}", it, slots, eq);
                 eq.into_iter().next().map(|(id, _, _)| id)
             });
@@ -312,15 +315,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             added.item_slot = replace.as_ref().and_then(|id| {
                 app.query_row("SELECT slot FROM character_items WHERE game = ?1 AND character = ?2 AND item_id = ?3", (&game, name, id), |r| r.get::<_, Option<String>>(0)).ok().flatten()
             });
-            let with = crate::calc::calculate_ex_added(&app, &admin, &game, name, 1, &exclude, &added)?;
+            let with = core::calc::calculate_ex_added(&app, &admin, &game, name, 1, &exclude, &added)?;
             // SKILL=<grupo> força a skill de referência (senão = maior DPS).
             let (g, n, p) = match std::env::var("SKILL").ok().and_then(|s| s.parse::<i64>().ok()) {
                 Some(gr) => base.skills.iter().find(|s| s.group == gr).map_or((None, None, None), |s| (Some(s.group), Some(s.name.clone()), s.part.clone())),
-                None => crate::calc::top_skill(&base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p)),
+                None => core::calc::top_skill(&base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p)),
             };
             println!("Skill de referência: {:?}", n);
             println!("Delta (item novo − atual) na skill de referência + stats globais:");
-            for d in crate::calc::contribution_deltas(&with, &base, g, n.as_deref(), p.as_deref()) {
+            for d in core::calc::contribution_deltas(&with, &base, g, n.as_deref(), p.as_deref()) {
                 println!("  {:<28} {:+.1}  ({:+.2}%)   base {:.1}", d.stat, d.delta, d.pct, d.base);
             }
             Ok(())

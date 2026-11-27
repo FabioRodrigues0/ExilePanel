@@ -379,7 +379,7 @@
 .calc-pin-btn { background: none; border: none; cursor: pointer; opacity: 0.3; font-size: var(--fs-sm); padding: 0 4px; line-height: 1; }
 .calc-pin-btn:hover { opacity: 0.85; }
 .calc-pin-btn.on { opacity: 1; filter: drop-shadow(0 0 3px var(--fg-0)); }
-.calc-pin-hud { position: fixed; z-index: 200; top: 70px; right: 16px; width: 244px; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); font-size: var(--fs-sm); user-select: none; }
+.calc-pin-hud { position: fixed; z-index: 200; top: 70px; left: 16px; width: 244px; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); font-size: var(--fs-sm); user-select: none; }
 .calc-pin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line-1); cursor: move; background: var(--bg-2); border-radius: var(--r-2) var(--r-2) 0 0; }
 .calc-pin-title { display: flex; align-items: center; gap: 6px; color: var(--fg-0); font-family: var(--font-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calc-pin-title .calc-skill-icon { flex: 0 0 auto; }

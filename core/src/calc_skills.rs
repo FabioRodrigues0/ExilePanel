@@ -2077,7 +2077,7 @@ fn skill(
     // Gale Force, Meteors... com a velocidade da arma. Desligado pra traps/
     // mines sem cooldown, skills com cooldown usadas à mão (selfCast = não
     // totem/trap/mine/Triggered) e maxHitRatePerEnemy/hitTimeOverride.
-    let show_average = {
+    let mut show_average = {
         let trap_mine = has_type("Trapped")
             || has_type("RemoteMined")
             || base_flags.contains("trap")
@@ -2640,6 +2640,88 @@ fn skill(
             }
         }
 
+        // ---- Trigger (CalcTriggers.lua) ----
+        // Skills accionadas (trigger) NÃO usam a própria cast speed: a taxa vem
+        // do mecanismo de trigger. Casos auto-contidos (sem precisar da rate
+        // doutra skill): Cast while Channelling (canal → spell) e triggers com
+        // cooldown (CWDT→Molten Shell, triggers inatos tipo Shield Shatter).
+        // Só poe1 por agora (poe2 trata triggers à parte, não regredir refs).
+        let trigger_rate: Option<(f64, String)> = if game == "poe1" {
+            (|| -> Option<(f64, String)> {
+                // CwC: canal (Cyclone) acciona um spell não-canal a cada
+                // `cast_while_channelling_time_ms` (stat da support no canal).
+                if has_type("Spell") && !has_type("Channel") {
+                    if let Some(cwc) = supports
+                        .iter()
+                        .find(|s| s.gem.id.as_deref() == Some("SupportCastWhileChannelling"))
+                    {
+                        let tt = cwc
+                            .def
+                            .as_deref()
+                            .and_then(|def| {
+                                load_level(
+                                    game_db,
+                                    game,
+                                    def,
+                                    cwc.gem.id.as_deref().unwrap_or_default(),
+                                    cwc.gem.level,
+                                    cwc.gem.quality,
+                                    0,
+                                    false,
+                                )
+                                .ok()
+                            })
+                            .and_then(|l| l.stats.get("cast_while_channelling_time_ms").copied())
+                            .map(|ms| ms / 1000.)
+                            .filter(|t| *t > 0.);
+                        if let Some(t) = tt {
+                            // TriggerRateCap = min(1/triggerTime, 1/cooldown).
+                            // O triggerTime NÃO se arredonda ao tick (PoB só
+                            // arredonda o cooldown do skill accionado).
+                            let mut cap = 1. / t;
+                            if let Some((cd, _)) = cooldown.as_ref().filter(|c| c.0 > 0.) {
+                                cap = cap.min(1. / cd);
+                            }
+                            return Some((
+                                cap,
+                                format!("Cast while Channelling (canal a cada {:.0} ms)", t * 1000.),
+                            ));
+                        }
+                    }
+                }
+                // Triggers com cooldown da própria skill (CWDT→Molten Shell,
+                // triggers inatos): taxa = 1/cooldown (trigger assumido frequente).
+                // `cooldown.0` já vem com cooldown recovery e arredondado ao tick.
+                if has_type("Triggered") || has_type("InbuiltTrigger") {
+                    if let Some((cd, _)) = cooldown.as_ref().filter(|c| c.0 > 0.) {
+                        return Some((1. / cd, "Accionada (cooldown)".to_string()));
+                    }
+                    // Trigger inato sem cooldown mas com DURAÇÃO (ex. Shield
+                    // Shatter "when you Block": não re-dispara enquanto a sua
+                    // duração — "unable to block" — está activa) → taxa =
+                    // 1/duração. PoB: TriggerRateCap = 1/Duration (4,884 exato).
+                    let dur_base = skill_data.get("duration").copied().unwrap_or(0.)
+                        + db.sum_c("BASE", &["Duration", "PrimaryDuration"], cfg);
+                    if dur_base > 0. {
+                        let names = ["Duration", "PrimaryDuration", "DamagingAilmentDuration"];
+                        let m = ((1. + db.sum_c("INC", &names, cfg) / 100.) * db.more_c(&names, cfg)).max(0.);
+                        let dur = (dur_base * m * c.tick_rate).ceil() / c.tick_rate;
+                        if dur > 0. {
+                            return Some((1. / dur, format!("Accionada (duração {:.2}s)", dur)));
+                        }
+                    }
+                }
+                None
+            })()
+        } else {
+            None
+        };
+        // Skill accionada tem taxa real (a do trigger) → mostra DPS = dano×taxa
+        // (e stacks de ailment com essa taxa), não só o dano médio, como o PoB.
+        if trigger_rate.is_some() {
+            show_average = false;
+        }
+
         // ---- Velocidade ----
         let speed_more = extra(&main, "attackSpeedMultiplier").map_or(1., |m| 1. + m / 100.);
         let (base_rate, src) = match hand {
@@ -2703,6 +2785,11 @@ fn skill(
         if !has_type("Channel") && c.tick_rate > 0. {
             rate = rate.min(c.tick_rate);
         }
+        // Skills accionadas: a taxa de trigger substitui a cast speed própria
+        // (PoB `output.Speed = skillData.triggerRate`).
+        if let Some((tr, _)) = &trigger_rate {
+            rate = *tr;
+        }
         // Besta (CalcOffence "Crossbows"): disparar os bolts todos + recarregar.
         let mut reload_bd: Vec<Contribution> = vec![];
         let reload_base = hand.and_then(|h| h.weapon.get("ReloadTime")).and_then(|v| v.as_f64()).filter(|r| *r > 0.);
@@ -2734,26 +2821,36 @@ fn skill(
                 stats.insert("ReloadTime".into(), Stat { value: round2(eff_reload), breakdown: vec![] });
             }
         }
-        let mut bd = vec![Contribution {
-            source: src,
-            mod_type: "BASE".into(),
-            value: base_rate,
-        }];
-        bd.extend(reload_bd);
-        bd.extend(db.breakdown_c(&["Speed"], cfg));
-        if speed_more != 1. {
-            bd.push(Contribution {
-                source: "Velocidade de ataque da skill".into(),
-                mod_type: "MORE".into(),
-                value: (speed_more - 1.) * 100.,
-            });
-        }
-        if total_time > 0. {
-            bd.push(Contribution {
-                source: format!("+{:.0} ms ao tempo de ataque/cast", total_time * 1000.),
+        let mut bd = match &trigger_rate {
+            // Accionada: a taxa vem do trigger; não mostrar inc/more de cast speed.
+            Some((tr, ts)) => vec![Contribution {
+                source: ts.clone(),
                 mod_type: "BASE".into(),
-                value: total_time,
-            });
+                value: *tr,
+            }],
+            None => vec![Contribution {
+                source: src,
+                mod_type: "BASE".into(),
+                value: base_rate,
+            }],
+        };
+        if trigger_rate.is_none() {
+            bd.extend(reload_bd);
+            bd.extend(db.breakdown_c(&["Speed"], cfg));
+            if speed_more != 1. {
+                bd.push(Contribution {
+                    source: "Velocidade de ataque da skill".into(),
+                    mod_type: "MORE".into(),
+                    value: (speed_more - 1.) * 100.,
+                });
+            }
+            if total_time > 0. {
+                bd.push(Contribution {
+                    source: format!("+{:.0} ms ao tempo de ataque/cast", total_time * 1000.),
+                    mod_type: "BASE".into(),
+                    value: total_time,
+                });
+            }
         }
         stats.insert(
             "Speed".into(),
@@ -3286,6 +3383,237 @@ fn skill(
                             dot_cfg,
                         ),
                     },
+                );
+            }
+        }
+
+        // ---- Ailments com dano (PoE1, CalcOffence.lua CalcAilments): o dano de
+        // origem é o do golpe mas com o scaling da config de DoT (increased
+        // Damage over Time, "more Damage with Ailments" de Deadly/Unbound
+        // Ailments) em vez do scaling do golpe; × percentagem base (poison 30%,
+        // ignite 90%, bleed 70%) × DotMultiplier × efeito × stacks × defesa do
+        // inimigo. Chance plana por `{ail}Chance` (ao contrário do poe2).
+        if game == "poe1" && hit {
+            let flp = |k: &str| c.pob_flags.get(k).copied().unwrap_or(0);
+            let hc = stats.get("HitChance").map_or(100., |s| s.value);
+            let cc = (crit / 100.).clamp(0., 1.);
+            let modv = |names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
+            for (ail, dtype, from) in [
+                ("Bleed", "Physical", &["Physical"][..]),
+                ("Poison", "Chaos", &["Physical", "Chaos"][..]),
+                ("Ignite", "Fire", &["Fire"][..]),
+            ] {
+                if flags_set.contains(&format!("Cannot{ail}")) || db.flag(&format!("Cannot{ail}"), cfg) {
+                    continue;
+                }
+                // Só ataques podem causar bleed.
+                if ail == "Bleed" && cfg.flags & mf::ATTACK == 0 {
+                    continue;
+                }
+                // Chance (CalcOffence): ignite é ailment elemental → mod
+                // `EnemyIgniteChance` e os CRÍTICOS causam sempre (chance 100 no
+                // crit). Poison/bleed: `{ail}Chance`, crit = hit.
+                let (on_hit, on_crit) = if ail == "Ignite" {
+                    let base = db.sum_c("BASE", &["EnemyIgniteChance"], cfg).clamp(0., 100.);
+                    let crit = if db.flag("CritsDontAlwaysIgnite", cfg) { base } else { 100. };
+                    (base, crit)
+                } else {
+                    let v = db
+                        .override_c(&format!("{ail}Chance"), cfg)
+                        .unwrap_or_else(|| db.sum_c("BASE", &[&format!("{ail}Chance")], cfg))
+                        .clamp(0., 100.);
+                    (v, v)
+                };
+                if on_hit + on_crit <= 0. {
+                    continue;
+                }
+                let dot_cfg = Cfg {
+                    flags: flp("ModFlag:Dot")
+                        | flp("ModFlag:Ailment")
+                        | (cfg.flags & flp("ModFlag:WeaponMask"))
+                        | if cfg.flags & mf::MELEE != 0 { flp("ModFlag:MeleeHit") } else { 0 },
+                    keyword_flags: (cfg.keyword_flags & !kf::HIT)
+                        | flp(&format!("KeywordFlag:{ail}"))
+                        | flp("KeywordFlag:Ailment")
+                        | flp(&format!("KeywordFlag:{dtype}Dot")),
+                    crit: true,
+                    ..cfg
+                };
+                // Dano de origem: por tipo que alimenta o ailment, troca o
+                // scaling do golpe (tcfg) pelo de DoT (dot_cfg); mantém base e
+                // conversão (já no type_avg do golpe).
+                let mut source = 0.;
+                let mut used: Vec<&str> = vec![];
+                for (t, type_avg, tcfg) in &type_avgs {
+                    let can = if from.contains(t) {
+                        !db.flag(&format!("{t}Cannot{ail}"), cfg)
+                    } else {
+                        db.flag(&format!("{t}Can{ail}"), cfg) || db.flag(&format!("Can{ail}"), cfg)
+                    };
+                    if !can || *type_avg <= 0. {
+                        continue;
+                    }
+                    let mut names: Vec<String> = vec!["Damage".into(), format!("{t}Damage")];
+                    if matches!(*t, "Fire" | "Cold" | "Lightning") {
+                        names.push("ElementalDamage".into());
+                    }
+                    let n: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let dcfg = Cfg {
+                        keyword_flags: dot_cfg.keyword_flags | type_kf(t),
+                        ..dot_cfg
+                    };
+                    let hit_mod = modv(&n, *tcfg);
+                    if hit_mod <= 0. {
+                        continue;
+                    }
+                    source += type_avg * scaled * modv(&n, dcfg) / hit_mod;
+                    used.push(t);
+                }
+                if source <= 0. {
+                    continue;
+                }
+                // DotMultiplier (bucket próprio, não "increased Damage").
+                let dot_multi = 1.
+                    + db.sum_c("BASE", &["DotMultiplier", &format!("{dtype}DotMultiplier")], dot_cfg) / 100.;
+                // O ailment usa o dano BASE do golpe × DotMultiplier — NÃO o
+                // multiplicador de crítico (ailments não dão crítico; o crit só
+                // decide se é aplicado, não a magnitude). CalcOffence:
+                // sourceCritDmg usa o CritDotMulti, não o crit do golpe.
+                let base_src = source * dot_multi;
+                // Chance total por golpe (p/ stacks): porção de golpes +
+                // porção de críticos (CalcOffence calcAilmentDamage).
+                let (fh, fc) = (on_hit * (1. - cc), on_crit * cc);
+                let chance = fh + fc;
+                if chance <= 0. {
+                    continue;
+                }
+                let pct_raw = c
+                    .misc
+                    .get(&format!("{ail}PercentBase"))
+                    .copied()
+                    .unwrap_or(match ail {
+                        "Poison" => 0.3,
+                        "Ignite" => 0.9,
+                        _ => 70.,
+                    });
+                let pct = if ail == "Bleed" { pct_raw / 100. } else { pct_raw };
+                let base_val = base_src * pct;
+                let effect = modv(&["AilmentEffect"], dot_cfg);
+                let rate_mod = modv(&[&format!("{ail}Faster")], dot_cfg)
+                    / modv(&[&format!("{ail}Slower")], dot_cfg).max(1e-9);
+                // Duração.
+                let skill_dur = skill_data
+                    .contains_key(&format!("{}DurationIsSkillDuration", ail.to_lowercase()))
+                    .then(|| skill_data.get("duration").copied())
+                    .flatten();
+                let dur_base = skill_dur
+                    .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
+                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
+                    .unwrap_or(match ail {
+                        "Bleed" => 5.,
+                        "Poison" => 2.,
+                        _ => 4.,
+                    });
+                let n1 = format!("Enemy{ail}Duration");
+                let mut dur_names: Vec<&str> =
+                    vec![&n1, "EnemyAilmentDuration", "DamagingAilmentDuration"];
+                if skill_dur.is_some() {
+                    dur_names.push("Duration");
+                }
+                let dur = dur_base * modv(&dur_names, dot_cfg).max(0.) / rate_mod;
+                // Defesa do inimigo (resist + taken, sem armadura). Bleed usa
+                // redução física; poison/ignite a resistência do tipo.
+                let (eff, eff_res) = dot_eff_mult(db, c, dtype);
+                let cap = c.misc.get("DotDpsCap").copied().unwrap_or(35791394.);
+                let single = (base_val * effect * rate_mod * eff).min(cap);
+                if single <= 0. {
+                    continue;
+                }
+                // Stacks: poison acumula (dur × hits/s × chance × hit chance);
+                // ignite = 1 (o mais forte) salvo IgniteCanStack; bleed limitado
+                // a BleedStacksMax (1 base).
+                let chance_per_hit = chance / 100.;
+                let per_sec = if rate > 0. && !show_average {
+                    match cooldown.as_ref() {
+                        Some((cd, _)) if *cd > 0. => 1. / cd,
+                        _ => rate,
+                    }
+                } else {
+                    0.
+                };
+                let raw_stacks = if per_sec > 0. {
+                    dur * per_sec * chance_per_hit * hc / 100.
+                } else {
+                    1.
+                };
+                // Poison acumula (stacks simultâneos); ignite e bleed não — fica
+                // o mais forte, assumido mantido (1 instância), salvo
+                // IgniteCanStack / BleedStacksMax (Crimson Dance).
+                let stacking = ail == "Poison" || db.flag(&format!("{ail}CanStack"), cfg);
+                let max_stacks = match ail {
+                    "Bleed" => db
+                        .override_c("BleedStacksMax", cfg)
+                        .unwrap_or_else(|| (1. + db.sum_c("BASE", &["BleedStacksMax"], cfg)).max(1.)),
+                    "Poison" => db.override_c("PoisonStacksMax", cfg).unwrap_or(f64::INFINITY),
+                    _ => db.override_c(&format!("{ail}StacksMax"), cfg).unwrap_or(1.),
+                };
+                let active = if stacking { raw_stacks.min(max_stacks) } else { 1. };
+                let total = (single * active).min(cap);
+                if total <= 0. {
+                    continue;
+                }
+                ailment_dps += total;
+                ailment_damage += single * dur;
+                let mut bd = vec![
+                    Contribution {
+                        source: format!("Dano de origem ({}) com config de DoT", used.join("+")),
+                        mod_type: "BASE".into(),
+                        value: base_src,
+                    },
+                    Contribution {
+                        source: format!("{}% por segundo (base {ail})", round2(pct * 100.)),
+                        mod_type: "MORE".into(),
+                        value: (pct - 1.) * 100.,
+                    },
+                ];
+                if (dot_multi - 1.).abs() > 1e-9 {
+                    bd.push(Contribution {
+                        source: "DoT Multiplier".into(),
+                        mod_type: "MORE".into(),
+                        value: (dot_multi - 1.) * 100.,
+                    });
+                }
+                bd.extend(db.breakdown_c(&["AilmentEffect"], dot_cfg));
+                if (eff - 1.).abs() > 1e-9 {
+                    bd.push(Contribution {
+                        source: format!("{dtype}: defesa do inimigo (resist {}%, ×{:.3})", round2(eff_res), eff),
+                        mod_type: "MORE".into(),
+                        value: (eff - 1.) * 100.,
+                    });
+                }
+                if (active - 1.).abs() > 1e-9 {
+                    bd.push(Contribution {
+                        source: format!("{} stacks ativos", round2(active)),
+                        mod_type: "MORE".into(),
+                        value: (active - 1.) * 100.,
+                    });
+                }
+                stats.insert(format!("{ail}DPS"), Stat { value: total, breakdown: bd });
+                stats.insert(
+                    format!("{ail}Stacks"),
+                    Stat { value: round2(active), breakdown: vec![] },
+                );
+                stats.insert(
+                    format!("Single{ail}DPS"),
+                    Stat { value: round1(single), breakdown: vec![] },
+                );
+                stats.insert(
+                    format!("{ail}Chance"),
+                    Stat { value: round2(chance), breakdown: db.breakdown_c(&[&format!("{ail}Chance")], cfg) },
+                );
+                stats.insert(
+                    format!("{ail}Duration"),
+                    Stat { value: round2(dur), breakdown: vec![] },
                 );
             }
         }

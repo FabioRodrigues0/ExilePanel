@@ -1,6 +1,10 @@
 # Rust / Tauri build artifacts
 /src-tauri/target/
 /src-tauri/gen/schemas/
+/src-tauri/pob-engine/target/
+/app-gpui/target/
+/core/target/
+/gpui-spike/target/
 
 # Game data: regenerado pelo ExilePanelAdmin; 128MB, passa o limite de 100MB
 # do GitHub. Distribuído à parte (bundle de release / pacote offline).

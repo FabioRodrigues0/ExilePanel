@@ -1,0 +1,3117 @@
+[
+ {
+  "type": "Verisium",
+  "detailsId": "adaptive-alloy",
+  "id": "adaptive-alloy"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "adaptive-catalyst",
+  "id": "adaptive-catalyst"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "adept-rune",
+  "id": "adept-rune"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "ahns-citadel",
+  "id": "ahns-citadel"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "ailiths-chimes",
+  "id": "ailiths-chimes"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "aldurs-legacy",
+  "id": "aldurs-legacy"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "altered-collarbone",
+  "id": "altered-collarbone"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "amanamus-gaze",
+  "id": "amanamus-gaze"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "amanamus-tithe",
+  "id": "amanamus-tithe"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "an-audience-with-the-king",
+  "id": "an-audience-with-the-king"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "ancient-collarbone",
+  "id": "ancient-collarbone"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-concentrated-liquid-fear",
+  "id": "ancient-concentrated-liquid-fear"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-concentrated-liquid-isolation",
+  "id": "ancient-concentrated-liquid-isolation"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-concentrated-liquid-suffering",
+  "id": "ancient-concentrated-liquid-suffering"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "ancient-crisis-fragment",
+  "id": "ancient-crisis-fragment"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-diluted-liquid-greed",
+  "id": "ancient-diluted-liquid-greed"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-diluted-liquid-guilt",
+  "id": "ancient-diluted-liquid-guilt"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-diluted-liquid-ire",
+  "id": "ancient-diluted-liquid-ire"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "ancient-infuser",
+  "id": "ancient-infuser"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "ancient-jawbone",
+  "id": "ancient-jawbone"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-liquid-despair",
+  "id": "ancient-liquid-despair"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-liquid-disgust",
+  "id": "ancient-liquid-disgust"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-liquid-envy",
+  "id": "ancient-liquid-envy"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-liquid-paranoia",
+  "id": "ancient-liquid-paranoia"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-potent-liquid-contempt",
+  "id": "ancient-potent-liquid-contempt"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "ancient-potent-liquid-melancholy",
+  "id": "ancient-potent-liquid-melancholy"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "ancient-rib",
+  "id": "ancient-rib"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-animosity",
+  "id": "ancient-rune-of-animosity"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-control",
+  "id": "ancient-rune-of-control"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-decay",
+  "id": "ancient-rune-of-decay"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-detonation",
+  "id": "ancient-rune-of-detonation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-discovery",
+  "id": "ancient-rune-of-discovery"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-dueling",
+  "id": "ancient-rune-of-dueling"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-prowess",
+  "id": "ancient-rune-of-prowess"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-retaliation",
+  "id": "ancient-rune-of-retaliation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-shattering",
+  "id": "ancient-rune-of-shattering"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-splinters",
+  "id": "ancient-rune-of-splinters"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-the-horde",
+  "id": "ancient-rune-of-the-horde"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-the-titan",
+  "id": "ancient-rune-of-the-titan"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ancient-rune-of-witchcraft",
+  "id": "ancient-rune-of-witchcraft"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "arakaalis-lust",
+  "id": "arakaalis-lust"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "arbiters-ignition",
+  "id": "arbiters-ignition"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "arbiters-reach",
+  "id": "arbiters-reach"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "arcanists-etcher",
+  "id": "etcher"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "architects-orb",
+  "id": "architects-orb"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "arjuns-medal",
+  "id": "arjuns-medal"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "armourers-scrap",
+  "id": "scrap"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "artificers-orb",
+  "id": "artificers"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "artificers-shard",
+  "id": "artificers-shard"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "astrids-creativity",
+  "id": "astrids-creativity"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "ataluis-bloodletting",
+  "id": "ataluis-bloodletting"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "atmohuas-soul-core-of-retreat",
+  "id": "atmohuas-soul-core-of-retreat"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "atziris-allure",
+  "id": "atziris-allure"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "atziris-communion",
+  "id": "atziris-communion"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "atziris-impatience",
+  "id": "atziris-impatience"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "atziris-soul-core-of-alacrity",
+  "id": "atziris-soul-core-of-alacrity"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "atziris-soul-core-of-devotion",
+  "id": "atziris-soul-core-of-devotion"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "atziris-soul-core-of-inoculation",
+  "id": "atziris-soul-core-of-inoculation"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "atziris-soul-core-of-vitality",
+  "id": "atziris-soul-core-of-vitality"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "azmeri-reliquary-key",
+  "id": "azmeri-reliquary-key"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "bear-idol",
+  "id": "bear-idol"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "betrayal-of-aldur",
+  "id": "betrayal-of-aldur"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "bhatairs-vengeance",
+  "id": "bhatairs-vengeance"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "blacksmiths-whetstone",
+  "id": "whetstone"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "blazing-flux",
+  "id": "blazing-flux"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "boar-idol",
+  "id": "boar-idol"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "body-rune",
+  "id": "body-rune"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "breach-splinter",
+  "id": "breach-splinter"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "breachlord-sac",
+  "id": "breachlord-sac"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "breachlords-amalgam",
+  "id": "breachlords-amalgam"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "breachlords-rift",
+  "id": "breachlords-rift"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "breachstone",
+  "id": "breachstone"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "breath-of-aldur",
+  "id": "breath-of-aldur"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "brutus-brain",
+  "id": "brutus-brain"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "cadigans-epiphany",
+  "id": "cadigans-epiphany"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "call-of-the-shadows",
+  "id": "call-of-the-shadows"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "carapace-catalyst",
+  "id": "carapace-catalyst"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "carved-cunning",
+  "id": "carved-cunning"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "carved-majesty",
+  "id": "carved-majesty"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "carved-mischief",
+  "id": "carved-mischief"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "carved-tenacity",
+  "id": "carved-tenacity"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "cat-idol",
+  "id": "cat-idol"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "cathas-brilliance",
+  "id": "cathas-brilliance"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "celestial-alloy",
+  "id": "celestial-alloy"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "chance-shard",
+  "id": "chance-shard"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "chaos-orb",
+  "id": "chaos"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "charging-rune",
+  "id": "charging-rune"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "chayulas-catalyst",
+  "id": "chayulas-catalyst"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "chilling-flux",
+  "id": "chilling-flux"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "cholotls-soul-core-of-war",
+  "id": "cholotls-soul-core-of-war"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "cirels-cultivation",
+  "id": "cirels-cultivation"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "citaqualotls-soul-core-of-foulness",
+  "id": "citaqualotls-soul-core-of-foulness"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "concentrated-liquid-fear",
+  "id": "concentrated-liquid-fear"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "concentrated-liquid-isolation",
+  "id": "concentrated-liquid-isolation"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "concentrated-liquid-suffering",
+  "id": "concentrated-liquid-suffering"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "core-destabiliser",
+  "id": "core-destabiliser"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "countess-seskes-rune-of-archery",
+  "id": "countess-seskes-rune-of-archery"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "courtesan-mannans-rune-of-cruelty",
+  "id": "courtesan-mannans-rune-of-cruelty"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "cowardly-fate",
+  "id": "cowardly-fate"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "crackling-flux",
+  "id": "crackling-flux"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "craiceanns-rune-of-recovery",
+  "id": "craiceanns-rune-of-recovery"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "craiceanns-rune-of-warding",
+  "id": "craiceanns-rune-of-warding"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "cryptic-key",
+  "id": "cryptic-key"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "crystallised-corruption",
+  "id": "crystallised-corruption"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "cyclonic-alloy",
+  "id": "cyclonic-alloy"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "daressos-passion",
+  "id": "daressos-passion"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "deadly-fate",
+  "id": "deadly-fate"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "desert-rune",
+  "id": "desert-rune"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "diallas-desire",
+  "id": "diallas-desire"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "diluted-liquid-greed",
+  "id": "diluted-liquid-greed"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "diluted-liquid-guilt",
+  "id": "diluted-liquid-guilt"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "diluted-liquid-ire",
+  "id": "diluted-liquid-ire"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "divine-orb",
+  "id": "divine"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "doedres-undoing",
+  "id": "doedres-undoing"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "dominus-grasp",
+  "id": "dominus-grasp"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "einhars-beastrite",
+  "id": "einhars-beastrite"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "emergent-instinct",
+  "id": "emergent-instinct"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "emergent-possibility",
+  "id": "emergent-possibility"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "emergent-protection",
+  "id": "emergent-protection"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "emergent-vigour",
+  "id": "emergent-vigour"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "eonyrs-thunder",
+  "id": "eonyrs-thunder"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "eshs-catalyst",
+  "id": "eshs-catalyst"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "eshs-prowess",
+  "id": "eshs-prowess"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-abrasion",
+  "id": "essence-of-abrasion"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-alacrity",
+  "id": "essence-of-alacrity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-command",
+  "id": "essence-of-command"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-delirium",
+  "id": "essence-of-delirium"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-electricity",
+  "id": "essence-of-electricity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-enhancement",
+  "id": "essence-of-enhancement"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-flames",
+  "id": "essence-of-flames"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-grounding",
+  "id": "essence-of-grounding"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-haste",
+  "id": "essence-of-haste"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-horror",
+  "id": "essence-of-horror"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-hysteria",
+  "id": "essence-of-hysteria"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-ice",
+  "id": "essence-of-ice"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-insanity",
+  "id": "essence-of-insanity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-insulation",
+  "id": "essence-of-insulation"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-opulence",
+  "id": "essence-of-opulence"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-ruin",
+  "id": "essence-of-ruin"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-seeking",
+  "id": "essence-of-seeking"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-sorcery",
+  "id": "essence-of-sorcery"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-thawing",
+  "id": "essence-of-thawing"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-the-abyss",
+  "id": "essence-of-the-abyss"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-the-body",
+  "id": "essence-of-the-body"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-the-breach",
+  "id": "essence-of-the-breach"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-the-infinite",
+  "id": "essence-of-the-infinite"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "essence-of-the-mind",
+  "id": "essence-of-the-mind"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "estazuntis-soul-core-of-convalescence",
+  "id": "estazuntis-soul-core-of-convalescence"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "exalted-orb",
+  "id": "exalted"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "exceptional-verisium",
+  "id": "exceptional-verisium"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "expansive-alloy",
+  "id": "expansive-alloy"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "expedition-logbook",
+  "id": "expedition-logbook"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "faded-crisis-fragment",
+  "id": "faded-crisis-fragment"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "farruls-rune-of-grace",
+  "id": "farruls-rune-of-grace"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "farruls-rune-of-the-chase",
+  "id": "farruls-rune-of-the-chase"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "farruls-rune-of-the-hunt",
+  "id": "farruls-rune-of-the-hunt"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "fenumus-rune-of-agony",
+  "id": "fenumus-rune-of-agony"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "fenumus-rune-of-draining",
+  "id": "fenumus-rune-of-draining"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "fenumus-rune-of-spinning",
+  "id": "fenumus-rune-of-spinning"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "flesh-catalyst",
+  "id": "flesh-catalyst"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "fox-idol",
+  "id": "fox-idol"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "fracturing-orb",
+  "id": "fracturing-orb"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "garukhans-resolve",
+  "id": "garukhans-resolve"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "gemcutters-prism",
+  "id": "gcp"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "glacial-rune",
+  "id": "glacial-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "glassblowers-bauble",
+  "id": "bauble"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "gnawed-collarbone",
+  "id": "gnawed-collarbone"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "gnawed-jawbone",
+  "id": "gnawed-jawbone"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "gnawed-rib",
+  "id": "gnawed-rib"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-adept-rune",
+  "id": "greater-adept-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-body-rune",
+  "id": "greater-body-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-chaos-orb",
+  "id": "greater-chaos-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-charging-rune",
+  "id": "greater-charging-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-desert-rune",
+  "id": "greater-desert-rune"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-abrasion",
+  "id": "greater-essence-of-abrasion"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-alacrity",
+  "id": "greater-essence-of-alacrity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-battle",
+  "id": "greater-essence-of-battle"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-command",
+  "id": "greater-essence-of-command"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-electricity",
+  "id": "greater-essence-of-electricity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-enhancement",
+  "id": "greater-essence-of-enhancement"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-flames",
+  "id": "greater-essence-of-flames"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-grounding",
+  "id": "greater-essence-of-grounding"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-haste",
+  "id": "greater-essence-of-haste"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-ice",
+  "id": "greater-essence-of-ice"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-insulation",
+  "id": "greater-essence-of-insulation"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-opulence",
+  "id": "greater-essence-of-opulence"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-ruin",
+  "id": "greater-essence-of-ruin"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-seeking",
+  "id": "greater-essence-of-seeking"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-sorcery",
+  "id": "greater-essence-of-sorcery"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-thawing",
+  "id": "greater-essence-of-thawing"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-the-body",
+  "id": "greater-essence-of-the-body"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-the-infinite",
+  "id": "greater-essence-of-the-infinite"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "greater-essence-of-the-mind",
+  "id": "greater-essence-of-the-mind"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-exalted-orb",
+  "id": "greater-exalted-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-glacial-rune",
+  "id": "greater-glacial-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-inspiration-rune",
+  "id": "greater-inspiration-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-iron-rune",
+  "id": "greater-iron-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-jewellers-orb",
+  "id": "greater-jewellers-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-mind-rune",
+  "id": "greater-mind-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-orb-of-augmentation",
+  "id": "greater-orb-of-augmentation"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-orb-of-transmutation",
+  "id": "greater-orb-of-transmutation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-rebirth-rune",
+  "id": "greater-rebirth-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "greater-regal-orb",
+  "id": "greater-regal-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-resolve-rune",
+  "id": "greater-resolve-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-robust-rune",
+  "id": "greater-robust-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-rune-of-alacrity",
+  "id": "greater-rune-of-alacrity"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-rune-of-leadership",
+  "id": "greater-rune-of-leadership"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-rune-of-nobility",
+  "id": "greater-rune-of-nobility"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-rune-of-tithing",
+  "id": "greater-rune-of-tithing"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-stone-rune",
+  "id": "greater-stone-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-storm-rune",
+  "id": "greater-storm-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-vision-rune",
+  "id": "greater-vision-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "greater-ward-rune",
+  "id": "greater-ward-rune"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "guatelitzis-ablation",
+  "id": "guatelitzis-ablation"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "guatelitzis-soul-core-of-endurance",
+  "id": "guatelitzis-soul-core-of-endurance"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "hawk-idol",
+  "id": "hawk-idol"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "hayoxis-fulmination",
+  "id": "hayoxis-fulmination"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "hayoxis-soul-core-of-heatproofing",
+  "id": "hayoxis-soul-core-of-heatproofing"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "head-of-the-king",
+  "id": "head-of-the-king"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "hedgewitch-assandras-rune-of-wisdom",
+  "id": "hedgewitch-assandras-rune-of-wisdom"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "helbryms-hide",
+  "id": "helbryms-hide"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "her-declaration",
+  "id": "her-declaration"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "hinekoras-lock",
+  "id": "hinekoras-lock"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-alira",
+  "id": "idol-of-alira"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-eeshta",
+  "id": "idol-of-eeshta"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-egrin",
+  "id": "idol-of-egrin"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-eramir",
+  "id": "idol-of-eramir"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-greust",
+  "id": "idol-of-greust"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-grold",
+  "id": "idol-of-grold"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-kraityn",
+  "id": "idol-of-kraityn"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-maxarius",
+  "id": "idol-of-maxarius"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-oak",
+  "id": "idol-of-oak"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-ralakesh",
+  "id": "idol-of-ralakesh"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-silk",
+  "id": "idol-of-silk"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-sirrius",
+  "id": "idol-of-sirrius"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-the-martyr",
+  "id": "idol-of-the-martyr"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-the-pharisee",
+  "id": "idol-of-the-pharisee"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-the-sycophant",
+  "id": "idol-of-the-sycophant"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-thruldana",
+  "id": "idol-of-thruldana"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "idol-of-yeena",
+  "id": "idol-of-yeena"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "inspiration-rune",
+  "id": "inspiration-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ire-of-aldur",
+  "id": "ire-of-aldur"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "iron-rune",
+  "id": "iron-rune"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "ixchels-torment",
+  "id": "ixchels-torment"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-abundance",
+  "id": "jiquanis-soul-core-of-abundance"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-automation",
+  "id": "jiquanis-soul-core-of-automation"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-malediction",
+  "id": "jiquanis-soul-core-of-malediction"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-munitions",
+  "id": "jiquanis-soul-core-of-munitions"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-quaking",
+  "id": "jiquanis-soul-core-of-quaking"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-radiance",
+  "id": "jiquanis-soul-core-of-radiance"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-rallying",
+  "id": "jiquanis-soul-core-of-rallying"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-rippling",
+  "id": "jiquanis-soul-core-of-rippling"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-severing",
+  "id": "jiquanis-soul-core-of-severing"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-snares",
+  "id": "jiquanis-soul-core-of-snares"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-squalls",
+  "id": "jiquanis-soul-core-of-squalls"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-targeting",
+  "id": "jiquanis-soul-core-of-targeting"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "jiquanis-soul-core-of-thundering",
+  "id": "jiquanis-soul-core-of-thundering"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "kalisas-crescendo",
+  "id": "kalisas-crescendo"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "kamasas-orb-of-sacrifice",
+  "id": "kamasas-orb-of-sacrifice"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "kaoms-madness",
+  "id": "kaoms-madness"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "katlas-gloom",
+  "id": "katlas-gloom"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "khatals-rejuvenation",
+  "id": "khatals-rejuvenation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "kolrs-hunt",
+  "id": "kolrs-hunt"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "kopecs-orb-of-sacrifice",
+  "id": "kopecs-orb-of-sacrifice"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "kulemaks-dominion",
+  "id": "kulemaks-dominion"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "kulemaks-invitation",
+  "id": "kulemaks-invitation"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "kurgals-gaze",
+  "id": "kurgals-gaze"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "kurgals-leash",
+  "id": "kurgals-leash"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lady-hestras-rune-of-winter",
+  "id": "lady-hestras-rune-of-winter"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-adept-rune",
+  "id": "lesser-adept-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-body-rune",
+  "id": "lesser-body-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-desert-rune",
+  "id": "lesser-desert-rune"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-abrasion",
+  "id": "lesser-essence-of-abrasion"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-alacrity",
+  "id": "lesser-essence-of-alacrity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-command",
+  "id": "lesser-essence-of-command"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-electricity",
+  "id": "lesser-essence-of-electricity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-enhancement",
+  "id": "lesser-essence-of-enhancement"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-flames",
+  "id": "lesser-essence-of-flames"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-grounding",
+  "id": "lesser-essence-of-grounding"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-haste",
+  "id": "lesser-essence-of-haste"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-ice",
+  "id": "lesser-essence-of-ice"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-insulation",
+  "id": "lesser-essence-of-insulation"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-opulence",
+  "id": "lesser-essence-of-opulence"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-ruin",
+  "id": "lesser-essence-of-ruin"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-seeking",
+  "id": "lesser-essence-of-seeking"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-sorcery",
+  "id": "lesser-essence-of-sorcery"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-thawing",
+  "id": "lesser-essence-of-thawing"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-the-body",
+  "id": "lesser-essence-of-the-body"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "lesser-essence-of-the-infinite",
+  "id": "lesser-essence-of-the-infinite"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-glacial-rune",
+  "id": "lesser-glacial-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-inspiration-rune",
+  "id": "lesser-inspiration-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-iron-rune",
+  "id": "lesser-iron-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "lesser-jewellers-orb",
+  "id": "lesser-jewellers-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-mind-rune",
+  "id": "lesser-mind-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-rebirth-rune",
+  "id": "lesser-rebirth-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-resolve-rune",
+  "id": "lesser-resolve-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-robust-rune",
+  "id": "lesser-robust-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-stone-rune",
+  "id": "lesser-stone-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "lesser-storm-rune",
+  "id": "lesser-storm-rune"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "liquid-despair",
+  "id": "liquid-despair"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "liquid-disgust",
+  "id": "liquid-disgust"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "liquid-envy",
+  "id": "liquid-envy"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "liquid-paranoia",
+  "id": "liquid-paranoia"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "liquid-verisium",
+  "id": "liquid-verisium"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "masterwork-rune",
+  "id": "masterwork-rune"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "medveds-crest-of-the-circle",
+  "id": "medveds-crest-of-the-circle"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "medveds-felling",
+  "id": "medveds-felling"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "medveds-saga",
+  "id": "medveds-saga"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "medveds-tending",
+  "id": "medveds-tending"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "mind-rune",
+  "id": "mind-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "mirror-of-kalandra",
+  "id": "mirror"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "morganas-tempest",
+  "id": "morganas-tempest"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "morrigans-insight",
+  "id": "m\u00f3rrigans-insight"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "mystic-alloy",
+  "id": "mystic-alloy"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "necrotic-catalyst",
+  "id": "necrotic-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "neural-catalyst",
+  "id": "neural-catalyst"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "oisins-oath",
+  "id": "oisins-oath"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "olroths-conviction",
+  "id": "olroths-conviction"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "olroths-crest-of-the-sun",
+  "id": "olroths-crest-of-the-sun"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "olroths-hubris",
+  "id": "olroths-hubris"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "olroths-saga",
+  "id": "olroths-saga"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-abyssal-echoes",
+  "id": "omen-of-abyssal-echoes"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-amelioration",
+  "id": "omen-of-amelioration"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-answered-prayers",
+  "id": "omen-of-answered-prayers"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-bartering",
+  "id": "omen-of-bartering"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-catalysing-exaltation",
+  "id": "omen-of-catalysing-exaltation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-chance",
+  "id": "omen-of-chance"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-chaotic-effectiveness",
+  "id": "omen-of-chaotic-effectiveness"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-chaotic-monsters",
+  "id": "omen-of-chaotic-monsters"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-chaotic-quantity",
+  "id": "omen-of-chaotic-quantity"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-chaotic-rarity",
+  "id": "omen-of-chaotic-rarity"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-dextral-annulment",
+  "id": "omen-of-dextral-annulment"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-dextral-crystallisation",
+  "id": "omen-of-dextral-crystallisation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-dextral-erasure",
+  "id": "omen-of-dextral-erasure"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-dextral-exaltation",
+  "id": "omen-of-dextral-exaltation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-dextral-necromancy",
+  "id": "omen-of-dextral-necromancy"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-gambling",
+  "id": "omen-of-gambling"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-greater-exaltation",
+  "id": "omen-of-greater-exaltation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-light",
+  "id": "omen-of-light"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-putrefaction",
+  "id": "omen-of-putrefaction"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-refreshment",
+  "id": "omen-of-refreshment"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-reinforcements",
+  "id": "omen-of-reinforcements"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-resurgence",
+  "id": "omen-of-resurgence"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sanctification",
+  "id": "omen-of-sanctification"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-secret-compartments",
+  "id": "omen-of-secret-compartments"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sinistral-annulment",
+  "id": "omen-of-sinistral-annulment"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sinistral-crystallisation",
+  "id": "omen-of-sinistral-crystallisation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sinistral-erasure",
+  "id": "omen-of-sinistral-erasure"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sinistral-exaltation",
+  "id": "omen-of-sinistral-exaltation"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-sinistral-necromancy",
+  "id": "omen-of-sinistral-necromancy"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-ancients",
+  "id": "omen-of-the-ancients"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-blackblooded",
+  "id": "omen-of-the-blackblooded"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-blessed",
+  "id": "omen-of-the-blessed"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-hunt",
+  "id": "omen-of-the-hunt"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-liege",
+  "id": "omen-of-the-liege"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-the-sovereign",
+  "id": "omen-of-the-sovereign"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "omen-of-whittling",
+  "id": "omen-of-whittling"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "opilotis-soul-core-of-assault",
+  "id": "opilotis-soul-core-of-assault"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-alchemy",
+  "id": "alch"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-annulment",
+  "id": "annul"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-augmentation",
+  "id": "aug"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-chance",
+  "id": "chance"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-extraction",
+  "id": "orb-of-extraction"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "orb-of-transmutation",
+  "id": "transmute"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "origin-core",
+  "id": "origin-core"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "origin-cradle",
+  "id": "origin-cradle"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "origin-spark",
+  "id": "origin-spark"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "owl-idol",
+  "id": "owl-idol"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "ox-idol",
+  "id": "ox-idol"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "panther-idol",
+  "id": "panther-idol"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "paquates-pact",
+  "id": "paquates-pact"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "passion-of-aldur",
+  "id": "passion-of-aldur"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-chaos-orb",
+  "id": "perfect-chaos-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-desert-rune",
+  "id": "perfect-desert-rune"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-abrasion",
+  "id": "perfect-essence-of-abrasion"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-alacrity",
+  "id": "perfect-essence-of-alacrity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-battle",
+  "id": "perfect-essence-of-battle"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-command",
+  "id": "perfect-essence-of-command"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-electricity",
+  "id": "perfect-essence-of-electricity"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-enhancement",
+  "id": "perfect-essence-of-enhancement"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-flames",
+  "id": "perfect-essence-of-flames"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-grounding",
+  "id": "perfect-essence-of-grounding"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-haste",
+  "id": "perfect-essence-of-haste"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-ice",
+  "id": "perfect-essence-of-ice"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-insulation",
+  "id": "perfect-essence-of-insulation"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-opulence",
+  "id": "perfect-essence-of-opulence"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-ruin",
+  "id": "perfect-essence-of-ruin"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-seeking",
+  "id": "perfect-essence-of-seeking"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-sorcery",
+  "id": "perfect-essence-of-sorcery"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-thawing",
+  "id": "perfect-essence-of-thawing"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-the-body",
+  "id": "perfect-essence-of-the-body"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-the-infinite",
+  "id": "perfect-essence-of-the-infinite"
+ },
+ {
+  "type": "Essences",
+  "detailsId": "perfect-essence-of-the-mind",
+  "id": "perfect-essence-of-the-mind"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-exalted-orb",
+  "id": "perfect-exalted-orb"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "perfect-flux",
+  "id": "perfect-flux"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-glacial-rune",
+  "id": "perfect-glacial-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-iron-rune",
+  "id": "perfect-iron-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-jewellers-orb",
+  "id": "perfect-jewellers-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-mind-rune",
+  "id": "perfect-mind-rune"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-orb-of-augmentation",
+  "id": "perfect-orb-of-augmentation"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-orb-of-transmutation",
+  "id": "perfect-orb-of-transmutation"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "perfect-regal-orb",
+  "id": "perfect-regal-orb"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-resolve-rune",
+  "id": "perfect-resolve-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "perfect-storm-rune",
+  "id": "perfect-storm-rune"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "potent-liquid-contempt",
+  "id": "potent-liquid-contempt"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "potent-liquid-ferocity",
+  "id": "potent-liquid-ferocity"
+ },
+ {
+  "type": "Delirium",
+  "detailsId": "potent-liquid-melancholy",
+  "id": "potent-liquid-melancholy"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "preserved-collarbone",
+  "id": "preserved-collarbone"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "preserved-cranium",
+  "id": "preserved-cranium"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "preserved-jawbone",
+  "id": "preserved-jawbone"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "preserved-rib",
+  "id": "preserved-rib"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "primate-idol",
+  "id": "primate-idol"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "prismatic-alloy",
+  "id": "prismatic-alloy"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "protective-alloy",
+  "id": "protective-alloy"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "prototype-seventeen",
+  "id": "prototype-seventeen"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "quipolatls-soul-core-of-flow",
+  "id": "quipolatls-soul-core-of-flow"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "rabbit-idol",
+  "id": "rabbit-idol"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "rakiatas-flow",
+  "id": "rakiatas-flow"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "rathas-assault",
+  "id": "rathas-assault"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "ravens-reflection",
+  "id": "ravens-reflection"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "reaver-catalyst",
+  "id": "reaver-catalyst"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rebirth-rune",
+  "id": "rebirth-rune"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-carapace-catalyst",
+  "id": "refined-carapace-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-eshs-catalyst",
+  "id": "refined-eshs-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-necrotic-catalyst",
+  "id": "refined-necrotic-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-reaver-catalyst",
+  "id": "refined-reaver-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-sibilant-catalyst",
+  "id": "refined-sibilant-catalyst"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "refined-uul-netols-catalyst",
+  "id": "refined-uul-netols-catalyst"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "regal-orb",
+  "id": "regal"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "regal-shard",
+  "id": "regal-shard"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "resolve-rune",
+  "id": "resolve-rune"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "revered-starlit-ore",
+  "id": "revered-starlit-ore"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "rigwalds-ferocity",
+  "id": "rigwalds-ferocity"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "robust-rune",
+  "id": "robust-rune"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "romiras-requital",
+  "id": "romiras-requital"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-accumulation",
+  "id": "rune-of-accumulation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-acrobatics",
+  "id": "rune-of-acrobatics"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-confrontation",
+  "id": "rune-of-confrontation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-consistency",
+  "id": "rune-of-consistency"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-culmination",
+  "id": "rune-of-culmination"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-foundations",
+  "id": "rune-of-foundations"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-reach",
+  "id": "rune-of-reach"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-renown",
+  "id": "rune-of-renown"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-the-blossom",
+  "id": "rune-of-the-blossom"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-the-hunt",
+  "id": "rune-of-the-hunt"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-the-prism",
+  "id": "rune-of-the-prism"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-vital-flame",
+  "id": "rune-of-vital-flame"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "rune-of-vitality",
+  "id": "rune-of-vitality"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "runic-alloy",
+  "id": "runic-alloy"
+ },
+ {
+  "type": "Ritual",
+  "detailsId": "sacred-bloom",
+  "id": "sacred-bloom"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "saqawals-rune-of-erosion",
+  "id": "saqawals-rune-of-erosion"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "saqawals-rune-of-memory",
+  "id": "saqawals-rune-of-memory"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "saqawals-rune-of-the-sky",
+  "id": "saqawals-rune-of-the-sky"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "scroll-of-wisdom",
+  "id": "wisdom"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "seraphs-heart",
+  "id": "seraphs-heart"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "serles-triumph",
+  "id": "serles-triumph"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "shattered-triskelion",
+  "id": "shattered-triskelion"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "sibilant-catalyst",
+  "id": "sibilant-catalyst"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "simulacrum",
+  "id": "simulacrum"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "simulacrum-splinter",
+  "id": "simulacrum-splinter"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "siones-temper",
+  "id": "siones-temper"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "skittering-catalyst",
+  "id": "skittering-catalyst"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "snake-idol",
+  "id": "snake-idol"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-atmohua",
+  "id": "soul-core-of-atmohua"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-azcapa",
+  "id": "soul-core-of-azcapa"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-cholotl",
+  "id": "soul-core-of-cholotl"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-citaqualotl",
+  "id": "soul-core-of-citaqualotl"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-jiquani",
+  "id": "soul-core-of-jiquani"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-opiloti",
+  "id": "soul-core-of-opiloti"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-puhuarte",
+  "id": "soul-core-of-puhuarte"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-quipolatl",
+  "id": "soul-core-of-quipolatl"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-tacati",
+  "id": "soul-core-of-tacati"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-ticaba",
+  "id": "soul-core-of-ticaba"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-topotante",
+  "id": "soul-core-of-topotante"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-tzamoto",
+  "id": "soul-core-of-tzamoto"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-xopec",
+  "id": "soul-core-of-xopec"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-zalatl",
+  "id": "soul-core-of-zalatl"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "soul-core-of-zantipi",
+  "id": "soul-core-of-zantipi"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "sovereign-alloy",
+  "id": "sovereign-alloy"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "stag-idol",
+  "id": "stag-idol"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "stoat-idol",
+  "id": "stoat-idol"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "stone-rune",
+  "id": "stone-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "storm-rune",
+  "id": "storm-rune"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "swift-alloy",
+  "id": "swift-alloy"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tacatis-ire",
+  "id": "tacatis-ire"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "tacatis-soul-core-of-affliction",
+  "id": "tacatis-soul-core-of-affliction"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tangmazus-thurible",
+  "id": "tangmazus-thurible"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tasalios-rhythm",
+  "id": "tasalios-rhythm"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tawhoas-tending",
+  "id": "tawhoas-tending"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "tecrods-gaze",
+  "id": "tecrods-gaze"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tecrods-revenge",
+  "id": "tecrods-revenge"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "thane-girts-rune-of-wildness",
+  "id": "thane-girts-rune-of-wildness"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "thane-grannells-rune-of-mastery",
+  "id": "thane-grannells-rune-of-mastery"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "thane-lelds-rune-of-spring",
+  "id": "thane-lelds-rune-of-spring"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "thane-myrks-rune-of-summer",
+  "id": "thane-myrks-rune-of-summer"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-13",
+  "id": "thaumaturgic-flux-13"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-14",
+  "id": "thaumaturgic-flux-14"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-15",
+  "id": "thaumaturgic-flux-15"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-16",
+  "id": "thaumaturgic-flux-16"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-17",
+  "id": "thaumaturgic-flux-17"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-18",
+  "id": "thaumaturgic-flux-18"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-19",
+  "id": "thaumaturgic-flux-19"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "thaumaturgic-flux-level-20",
+  "id": "thaumaturgic-flux-20"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "the-greatwolfs-rune-of-claws",
+  "id": "the-greatwolfs-rune-of-claws"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "the-greatwolfs-rune-of-willpower",
+  "id": "the-greatwolfs-rune-of-willpower"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "the-runebinders-alloy",
+  "id": "the-runebinders-alloy"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "the-runefathers-alloy",
+  "id": "the-runefathers-alloy"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "the-trialmasters-reliquary-key",
+  "id": "the-trialmasters-reliquary-key"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "the-triskelion-reforged",
+  "id": "the-triskelion-reforged"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "thruds-might",
+  "id": "thruds-might"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "topotantes-soul-core-of-dampening",
+  "id": "topotantes-soul-core-of-dampening"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "transcendent-alloy",
+  "id": "transcendent-alloy"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tricksters-shard",
+  "id": "tricksters-shard"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tuls-avalanche",
+  "id": "tuls-avalanche"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "tuls-catalyst",
+  "id": "tuls-catalyst"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "tuls-stillness",
+  "id": "tuls-stillness"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "twilight-reliquary-key",
+  "id": "twilight-reliquary-key"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "tzamotos-soul-core-of-ferocity",
+  "id": "tzamotos-soul-core-of-ferocity"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uhtreds-augury",
+  "id": "uhtreds-augury"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uhtreds-constellation",
+  "id": "uhtreds-constellation"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "uhtreds-crest-of-the-chalice",
+  "id": "uhtreds-crest-of-the-chalice"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uhtreds-exodus",
+  "id": "uhtreds-exodus"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uhtreds-omen",
+  "id": "uhtreds-omen"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uhtreds-rite",
+  "id": "uhtreds-rite"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "uhtreds-saga",
+  "id": "uhtreds-saga"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "uhtreds-sidereus",
+  "id": "uhtreds-sidereus"
+ },
+ {
+  "type": "Abyss",
+  "detailsId": "ulamans-gaze",
+  "id": "ulamans-gaze"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-1",
+  "id": "uncut-skill-gem-1"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-10",
+  "id": "uncut-skill-gem-10"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-11",
+  "id": "uncut-skill-gem-11"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-12",
+  "id": "uncut-skill-gem-12"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-13",
+  "id": "uncut-skill-gem-13"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-14",
+  "id": "uncut-skill-gem-14"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-15",
+  "id": "uncut-skill-gem-15"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-16",
+  "id": "uncut-skill-gem-16"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-17",
+  "id": "uncut-skill-gem-17"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-18",
+  "id": "uncut-skill-gem-18"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-19",
+  "id": "uncut-skill-gem-19"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-2",
+  "id": "uncut-skill-gem-2"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-20",
+  "id": "uncut-skill-gem-20"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-3",
+  "id": "uncut-skill-gem-3"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-4",
+  "id": "uncut-skill-gem-4"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-5",
+  "id": "uncut-skill-gem-5"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-6",
+  "id": "uncut-skill-gem-6"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-7",
+  "id": "uncut-skill-gem-7"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-8",
+  "id": "uncut-skill-gem-8"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-skill-gem-level-9",
+  "id": "uncut-skill-gem-9"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-10",
+  "id": "uncut-spirit-gem-10"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-11",
+  "id": "uncut-spirit-gem-11"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-12",
+  "id": "uncut-spirit-gem-12"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-13",
+  "id": "uncut-spirit-gem-13"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-14",
+  "id": "uncut-spirit-gem-14"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-15",
+  "id": "uncut-spirit-gem-15"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-16",
+  "id": "uncut-spirit-gem-16"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-17",
+  "id": "uncut-spirit-gem-17"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-18",
+  "id": "uncut-spirit-gem-18"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-19",
+  "id": "uncut-spirit-gem-19"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-20",
+  "id": "uncut-spirit-gem-20"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-4",
+  "id": "uncut-spirit-gem-4"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-5",
+  "id": "uncut-spirit-gem-5"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-6",
+  "id": "uncut-spirit-gem-6"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-7",
+  "id": "uncut-spirit-gem-7"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-8",
+  "id": "uncut-spirit-gem-8"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-spirit-gem-level-9",
+  "id": "uncut-spirit-gem-9"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-support-gem-level-1",
+  "id": "uncut-support-gem-1"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-support-gem-level-2",
+  "id": "uncut-support-gem-2"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-support-gem-level-3",
+  "id": "uncut-support-gem-3"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-support-gem-level-4",
+  "id": "uncut-support-gem-4"
+ },
+ {
+  "type": "UncutGems",
+  "detailsId": "uncut-support-gem-level-5",
+  "id": "uncut-support-gem-5"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "uromotis-soul-core-of-attenuation",
+  "id": "uromotis-soul-core-of-attenuation"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uruks-smelting",
+  "id": "uruks-smelting"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "uul-netols-catalyst",
+  "id": "uul-netols-catalyst"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "uul-netols-embrace",
+  "id": "uul-netols-embrace"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-arcanists-infuser",
+  "id": "vaal-arcanists-infuser"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-armourers-infuser",
+  "id": "vaal-armourers-infuser"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-blacksmiths-infuser",
+  "id": "vaal-blacksmiths-infuser"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-catalysing-infuser",
+  "id": "vaal-catalysing-infuser"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-cultivation-orb",
+  "id": "vaal-cultivation-orb"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-orb",
+  "id": "vaal"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "vaal-siphoner",
+  "id": "vaal-siphoner"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "varashtas-blessing",
+  "id": "varashtas-blessing"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "venerable-starlit-ore",
+  "id": "venerable-starlit-ore"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "veridical-starlit-ore",
+  "id": "veridical-starlit-ore"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "verisium",
+  "id": "verisium"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "victorious-fate",
+  "id": "victorious-fate"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "vilentas-propulsion",
+  "id": "vilentas-propulsion"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "vision-rune",
+  "id": "vision-rune"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "void-flux",
+  "id": "void-flux"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "voranas-carnage",
+  "id": "voranas-carnage"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "voranas-crest-of-the-scythe",
+  "id": "voranas-crest-of-the-scythe"
+ },
+ {
+  "type": "Expedition",
+  "detailsId": "voranas-saga",
+  "id": "voranas-saga"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "voranas-siege",
+  "id": "voranas-siege"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "vruuns-aftermath",
+  "id": "vruuns-aftermath"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "vruuns-inevitability",
+  "id": "vruuns-inevitability"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "ward-rune",
+  "id": "ward-rune"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-annihilation",
+  "id": "warding-rune-of-annihilation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-armature",
+  "id": "warding-rune-of-armature"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-bodyguards",
+  "id": "warding-rune-of-bodyguards"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-desperation",
+  "id": "warding-rune-of-desperation"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-disintegration",
+  "id": "warding-rune-of-disintegration"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-equinox",
+  "id": "warding-rune-of-equinox"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-glancing",
+  "id": "warding-rune-of-glancing"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-heart",
+  "id": "warding-rune-of-heart"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-hollowing",
+  "id": "warding-rune-of-hollowing"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-nourishment",
+  "id": "warding-rune-of-nourishment"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-obsession",
+  "id": "warding-rune-of-obsession"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-protection",
+  "id": "warding-rune-of-protection"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-reinforcement",
+  "id": "warding-rune-of-reinforcement"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-salvaging",
+  "id": "warding-rune-of-salvaging"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-stability",
+  "id": "warding-rune-of-stability"
+ },
+ {
+  "type": "Runes",
+  "detailsId": "warding-rune-of-symbiosis",
+  "id": "warding-rune-of-symbiosis"
+ },
+ {
+  "type": "Verisium",
+  "detailsId": "warding-starlit-ore",
+  "id": "warding-starlit-ore"
+ },
+ {
+  "type": "Fragments",
+  "detailsId": "weathered-crisis-fragment",
+  "id": "weathered-crisis-fragment"
+ },
+ {
+  "type": "Idols",
+  "detailsId": "wolf-idol",
+  "id": "wolf-idol"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "xibaquas-rending",
+  "id": "xibaquas-rending"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "xipocados-soul-core-of-dominion",
+  "id": "xipocados-soul-core-of-dominion"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "xopecs-soul-core-of-power",
+  "id": "xopecs-soul-core-of-power"
+ },
+ {
+  "type": "Breach",
+  "detailsId": "xophs-catalyst",
+  "id": "xophs-catalyst"
+ },
+ {
+  "type": "Currency",
+  "detailsId": "yaomacs-orb-of-sacrifice",
+  "id": "yaomacs-orb-of-sacrifice"
+ },
+ {
+  "type": "SoulCores",
+  "detailsId": "zalatls-soul-core-of-insulation",
+  "id": "zalatls-soul-core-of-insulation"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "zarokhs-refrain",
+  "id": "zarokhs-refrain"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "zarokhs-revolt",
+  "id": "zarokhs-revolt"
+ },
+ {
+  "type": "LineageSupportGems",
+  "detailsId": "zerphis-infamy",
+  "id": "zerphis-infamy"
+ }
+]

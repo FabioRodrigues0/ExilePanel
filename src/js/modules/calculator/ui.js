@@ -436,7 +436,14 @@ function refreshPinHud(r) {
     return;
   }
   const el = ensureHud();
-  el.innerHTML = pinHudHtml(r, sk);
+  try {
+    el.innerHTML = pinHudHtml(r, sk);
+  } catch (err) {
+    // Uma skill mal-formada não pode matar o pin (deixava o pin antigo
+    // removido e o novo por mostrar = "deixou de funcionar").
+    console.error("pinHudHtml falhou:", err);
+    el.innerHTML = `<div class="calc-pin-head"><span class="calc-pin-title">${esc(sk.name)}</span><button class="calc-pin-close" title="${t("Unpin")}">×</button></div>`;
+  }
   el.style.display = "block";
   if (hudPos) {
     el.style.left = `${hudPos.left}px`;
@@ -479,7 +486,7 @@ function skillsHtml(r) {
             .map((x, si) => {
               const bonus = (x.level_bonus ?? []).reduce((a, c) => a + c.value, 0);
               const cls = !x.applies ? "off" : x.minion ? "minion" : "";
-              const dps = x.id && x.applies ? `<small class="sup-dps" data-supdps="${sel}:${si}" title="${esc(t("DPS this support adds"))}"></small>` : "";
+              const dps = x.applies && x.name ? `<small class="sup-dps" data-supdps="${sel}:${si}" title="${esc(t("DPS this support adds"))}"></small>` : "";
               return `<span class="${cls}" data-sup="${sel}:${si}">${esc(x.name)}${x.minion ? " <small>(minion)</small>" : ""}${bonus ? ` <small>+${bonus}</small>` : ""}${dps}</span>`;
             })
             .join("")}</div>`
@@ -809,6 +816,11 @@ export function renderCalculator(container, nav, arg) {
   const body = container.querySelector("#calc-body");
   const statusEl = container.querySelector("#calc-status");
   const swap = container.querySelector("#calc-swap");
+  // Listeners vão no root `.calc` (novo a cada render), NÃO no `container`
+  // partilhado — senão cada reabertura do Calculator acumulava mais um
+  // listener de click e o toggle do pin corria N vezes (par = volta a null =
+  // "o pin deixou de funcionar"). O innerHTML limpa o root → os antigos morrem.
+  const root = container.querySelector(".calc");
   let weaponSet = 1;
   let result = null;
   const tip = document.createElement("div");
@@ -881,7 +893,7 @@ export function renderCalculator(container, nav, arg) {
     invoke("set_active_build", { character: charName, weaponSet, skillGroup, skillName, skillPart }).catch(() => {});
   }
 
-  container.addEventListener("click", (e) => {
+  root.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
     // Pin: fixa/desafixa a skill. preventDefault p/ não abrir/fechar o <details>.
@@ -919,7 +931,7 @@ export function renderCalculator(container, nav, arg) {
     }
   });
   // Configuração: grava e recalcula.
-  container.addEventListener("change", async (e) => {
+  root.addEventListener("change", async (e) => {
     const el = e.target;
     if (el.dataset.action === "cfg-all") {
       showAllConfig = el.checked;
@@ -945,6 +957,23 @@ export function renderCalculator(container, nav, arg) {
   // skill (override-diff tirando o support). Lazy + cache por item_id do
   // support. `source_contribution` com owner ("support", id).
   const supContribCache = new Map();
+  // Contribuição de support: motor PoB (gem_toggle_dps por nome) com fallback
+  // ao calc Rust antigo. Mesma shape (Vec<StatDelta>) → supDpsIncrease igual.
+  async function supContrib(x, sk) {
+    try {
+      const d = await invoke("pob_source_contribution", {
+        name: charName, ownerType: "support", supportName: x.name, skillGroup: sk.group, gain: true, weaponSet,
+      });
+      // Array vazio = o motor PoB não mediu efeito (ex. build poe1) → cai no Rust.
+      if (Array.isArray(d) && d.length) return d;
+    } catch (e) {
+      console.warn("pob_source_contribution (support) fallback:", e);
+    }
+    return invoke("source_contribution", {
+      name: charName, ownerType: "support", ownerId: x.id,
+      skillGroup: sk.group, skillName: sk.name, skillPart: sk.part ?? null, weaponSet,
+    });
+  }
   let lastSupKey = null;
 
   // DPS que cada support acrescenta à sua skill (override-diff tirando o
@@ -963,18 +992,16 @@ export function renderCalculator(container, nav, arg) {
     for (const el of body.querySelectorAll(".sup-dps[data-supdps]")) {
       const [si, xi] = el.dataset.supdps.split(":").map(Number);
       const x = result.skills?.[si]?.supports?.[xi];
-      if (!x || !x.id || !x.applies) continue;
-      let deltas = supContribCache.get(x.id);
+      if (!x || !x.applies || !x.name) continue;
+      const key = x.id || x.name;
+      let deltas = supContribCache.get(key);
       if (!Array.isArray(deltas)) {
         try {
           const sk = result.skills[si];
-          deltas = await invoke("source_contribution", {
-            name: charName, ownerType: "support", ownerId: x.id,
-            skillGroup: sk.group, skillName: sk.name, skillPart: sk.part ?? null, weaponSet,
-          });
-          supContribCache.set(x.id, deltas || []);
+          deltas = await supContrib(x, sk);
+          supContribCache.set(key, deltas || []);
         } catch (err) {
-          supContribCache.set(x.id, []);
+          supContribCache.set(key, []);
           logError("calculator.supdelta", err);
           continue;
         }
@@ -993,14 +1020,14 @@ export function renderCalculator(container, nav, arg) {
       return;
     }
     let html = supportTipHtml(x);
-    if (x.id && x.applies && charName) {
+    if (x.applies && x.name && charName) {
       const sk = result.skills[si];
-      const key = x.id;
+      const key = x.id || x.name;
       lastSupKey = key;
       html += `<div class="b">${contributionHtml(supContribCache.get(key))}</div>`;
       if (!supContribCache.has(key)) {
         supContribCache.set(key, "pending");
-        invoke("source_contribution", { name: charName, ownerType: "support", ownerId: x.id, skillGroup: sk.group, skillName: sk.name, skillPart: sk.part ?? null, weaponSet })
+        supContrib(x, sk)
           .then((d) => {
             supContribCache.set(key, d || []);
             if (lastSupKey === key && tip.style.display === "block") showSupTip(si, xi, cx, cy);
@@ -1017,7 +1044,7 @@ export function renderCalculator(container, nav, arg) {
     placeTip(tip, cx, cy);
   }
 
-  container.addEventListener("mousemove", (e) => {
+  root.addEventListener("mousemove", (e) => {
     if (!result) {
       tip.style.display = "none";
       return;
@@ -1050,9 +1077,9 @@ export function renderCalculator(container, nav, arg) {
     tip.style.display = "block";
     placeTip(tip, e.clientX, e.clientY);
   });
-  container.addEventListener("mouseleave", () => (tip.style.display = "none"));
+  root.addEventListener("mouseleave", () => (tip.style.display = "none"));
   // `toggle` não sobe na árvore — apanhado na fase de captura.
-  container.addEventListener(
+  root.addEventListener(
     "toggle",
     (e) => {
       const key = e.target.dataset?.key;

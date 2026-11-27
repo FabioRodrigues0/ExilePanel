@@ -2,3 +2,6 @@
 # will have compiled files and executables
 /target/
 /gen/schemas
+
+# árvore PoB2 gerada por tools/build_pob_tree.sh (não committar, 74M)
+/resources/pob2/
