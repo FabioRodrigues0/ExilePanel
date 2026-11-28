@@ -37,6 +37,6 @@ PoE2: `available = level`. Asc cap = 8. Sem nível → só usados + «disponíve
 ## Commits
 - `05846c7` — jewels core (JEWELS)
 - `43b0635` — jewels UI (JEWELS_UI)
-- PHASE2 — este commit (em cima de `43b0635`)
+- `e671523` — feat PHASE2 (em cima de `43b0635`)
 
 **STATUS: FECHADO.** Sem push.
