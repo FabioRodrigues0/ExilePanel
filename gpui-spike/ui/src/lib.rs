@@ -9,6 +9,7 @@ pub mod text_edit;
 pub mod theme;
 pub mod item_grid;
 pub mod item_icon;
+pub mod jewel_tip;
 pub mod upgrade_badge;
 pub mod upgrade_card;
 pub mod upgrade_list;
