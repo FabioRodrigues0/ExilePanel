@@ -11,7 +11,7 @@ use crate::gamedata;
 use crate::price_check::parser::{ModLine, ParsedItem};
 
 /// Item da stash que melhora a build (delta positivo relevante).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UpgradeItem {
     pub name: String,
     pub type_line: String,
@@ -156,7 +156,10 @@ fn resolve_replaced_name(conn: &Connection, game: &str, char_name: &str, rid: &s
 
 /// Avalia items da stash (já fetched) contra a build `name`. Sem HTTP.
 #[allow(clippy::too_many_arguments)]
-pub fn stash_upgrades(
+/// Acumula upgrades de `items` em `upgrades` (já ordenado após cada candidato).
+/// `on_progress(scored, total, upgrades)` corre depois de cada candidato — mesmo
+/// quando o item não é upgrade — para a UI poder mostrar N/M a meio da tab.
+pub fn stash_upgrades_into(
     conn: &Connection,
     game_db: &Connection,
     game: &str,
@@ -165,7 +168,9 @@ pub fn stash_upgrades(
     weapon_set: Option<i64>,
     skill_group: Option<i64>,
     skill_name: Option<&str>,
-) -> Vec<UpgradeItem> {
+    upgrades: &mut Vec<UpgradeItem>,
+    mut on_progress: impl FnMut(usize, usize, &Vec<UpgradeItem>),
+) {
     let ws = weapon_set.unwrap_or(0);
     let candidates: Vec<&StashItem> = items
         .iter()
@@ -176,8 +181,8 @@ pub fn stash_upgrades(
         })
         .collect();
 
-    let mut upgrades: Vec<UpgradeItem> = Vec::new();
-    for it in candidates {
+    let n = candidates.len();
+    for (i, it) in candidates.into_iter().enumerate() {
         let parsed = parsed_from_stash_item(it);
         let lines_total = parsed.mods.len();
         let result = match gamedata::item_delta_from_parsed(
@@ -193,43 +198,73 @@ pub fn stash_upgrades(
             None,
         ) {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(_) => {
+                upgrades.sort_by(|a, b| {
+                    upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas))
+                });
+                on_progress(i + 1, n, upgrades);
+                continue;
+            }
         };
 
-        if !is_upgrade(&result.deltas) {
-            continue;
+        if is_upgrade(&result.deltas) {
+            let replaces_name = result
+                .replaced_item
+                .as_deref()
+                .and_then(|rid| resolve_replaced_name(conn, game, name, rid));
+
+            upgrades.push(UpgradeItem {
+                name: if it.name.is_empty() {
+                    it.type_line.clone()
+                } else {
+                    it.name.clone()
+                },
+                type_line: it.type_line.clone(),
+                base_type: it.base_type.clone(),
+                icon: it.icon.clone(),
+                frame_type: it.frame_type,
+                ilvl: it.ilvl,
+                slot: result.compared_slot,
+                replaces_name,
+                explicit_mods: json_mod_texts(&it.explicit_mods),
+                implicit_mods: json_mod_texts(&it.implicit_mods),
+                sockets: it.sockets.clone(),
+                deltas: result.deltas,
+                lines_matched: result.lines_matched,
+                lines_total,
+            });
         }
 
-        let replaces_name = result
-            .replaced_item
-            .as_deref()
-            .and_then(|rid| resolve_replaced_name(conn, game, name, rid));
-
-        upgrades.push(UpgradeItem {
-            name: if it.name.is_empty() {
-                it.type_line.clone()
-            } else {
-                it.name.clone()
-            },
-            type_line: it.type_line.clone(),
-            base_type: it.base_type.clone(),
-            icon: it.icon.clone(),
-            frame_type: it.frame_type,
-            ilvl: it.ilvl,
-            slot: result.compared_slot,
-            replaces_name,
-            explicit_mods: json_mod_texts(&it.explicit_mods),
-            implicit_mods: json_mod_texts(&it.implicit_mods),
-            sockets: it.sockets.clone(),
-            deltas: result.deltas,
-            lines_matched: result.lines_matched,
-            lines_total,
+        upgrades.sort_by(|a, b| {
+            upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas))
         });
+        on_progress(i + 1, n, upgrades);
     }
+}
 
-    upgrades.sort_by(|a, b| {
-        upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas))
-    });
+pub fn stash_upgrades(
+    conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    name: &str,
+    items: &[StashItem],
+    weapon_set: Option<i64>,
+    skill_group: Option<i64>,
+    skill_name: Option<&str>,
+) -> Vec<UpgradeItem> {
+    let mut upgrades = Vec::new();
+    stash_upgrades_into(
+        conn,
+        game_db,
+        game,
+        name,
+        items,
+        weapon_set,
+        skill_group,
+        skill_name,
+        &mut upgrades,
+        |_, _, _| {},
+    );
     upgrades
 }
 

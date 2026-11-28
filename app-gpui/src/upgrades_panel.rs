@@ -1,5 +1,6 @@
 //! Painel de upgrades do stash — Stashes (completo) + Items (por slot).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use core::account::pricing::{EXCHANGE_STASH_TYPES, ITEM_STASH_TYPES};
@@ -179,8 +180,10 @@ pub fn for_slot(
                     .child(button(th, "Actualizar upgrades", true)),
             );
         }
-        UpgradesLoad::Loading => {
-            col = col.child(spinner(th, Some("A procurar upgrades…")));
+        UpgradesLoad::Loading { progress, items } => {
+            let label = format!("A procurar upgrades… {progress}");
+            col = col.child(spinner(th, Some(label.as_str())));
+            col = append_slot_upgrade_cards(col, th, slot, items, cx);
         }
         UpgradesLoad::Err(e) => {
             col = col.child(error_text(th, e.clone()));
@@ -217,6 +220,36 @@ pub fn for_slot(
     col.into_any_element()
 }
 
+
+fn append_slot_upgrade_cards(
+    mut col: gpui::Div,
+    th: &Theme,
+    slot: Option<&str>,
+    items: &[UpgradeItem],
+    cx: &mut Context<ExileApp>,
+) -> gpui::Div {
+    let filtered: Vec<&UpgradeItem> = match slot {
+        Some(s) => items
+            .iter()
+            .filter(|u| u.slot.as_deref() == Some(s))
+            .collect(),
+        None => items.iter().collect(),
+    };
+    if filtered.is_empty() {
+        return col;
+    }
+    col = col.child(badge(
+        th,
+        format!("{} neste slot", filtered.len()),
+        Some(th.ok),
+    ));
+    let host = cx.entity();
+    for (i, u) in filtered.iter().take(8).enumerate() {
+        col = col.child(upgrade_card(th, &card_data_at(u, i, Some(&host))));
+    }
+    col
+}
+
 // ── Items: indicadores por slot + painel «Upgrades sugeridos» ───────────────
 
 fn best_gain_label(u: &UpgradeItem) -> SharedString {
@@ -239,9 +272,10 @@ fn best_gain_label(u: &UpgradeItem) -> SharedString {
 
 /// Dados do badge para um slot (None = sem upgrades nesse slot / sem Done).
 pub fn slot_badge_data(slot: &str, snap: &UpgradesLoad) -> Option<UpgradeBadgeData> {
-    let UpgradesLoad::Done(items) = snap else {
+    let items = snap.items();
+    if items.is_empty() {
         return None;
-    };
+    }
     let mut for_slot: Vec<&UpgradeItem> = items
         .iter()
         .filter(|u| u.slot.as_deref() == Some(slot))
@@ -359,7 +393,16 @@ fn list_state_from_load(
     }
     match upgrades {
         UpgradesLoad::Idle => UpgradeListState::NotSearched,
-        UpgradesLoad::Loading => UpgradeListState::Loading,
+        UpgradesLoad::Loading { progress, items } => UpgradeListState::Loading {
+            progress: SharedString::from(progress.clone()),
+            total: items.len(),
+            cards: items
+                .iter()
+                .take(SUGGESTED_TOP_N)
+                .enumerate()
+                .map(|(i, u)| card_data_at(u, i, Some(host)))
+                .collect(),
+        },
         UpgradesLoad::Err(e) => UpgradeListState::Error(SharedString::from(e.clone())),
         UpgradesLoad::Done(items) if items.is_empty() => UpgradeListState::Empty,
         UpgradesLoad::Done(items) => {
@@ -412,7 +455,7 @@ pub fn suggested_panel(
 
     let can_search = game == "poe1" && !matches!(tabs, TabsLoad::BlockedPoE2);
     if can_search {
-        let btn_label = if matches!(upgrades, UpgradesLoad::Loading) {
+        let btn_label = if upgrades.is_running() {
             "A procurar…"
         } else {
             "Actualizar upgrades"
@@ -427,10 +470,62 @@ pub fn suggested_panel(
                 .child(button(
                     th,
                     btn_label,
-                    !matches!(upgrades, UpgradesLoad::Loading),
+                    !upgrades.is_running(),
                 )),
         );
     }
 
     box_.into_any_element()
+}
+
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UpgradesCacheFile {
+    game: String,
+    character: String,
+    league: String,
+    items: Vec<UpgradeItem>,
+}
+
+fn cache_path(game: &str, character: &str) -> PathBuf {
+    let safe: String = character
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home)
+        .join(".cache/exilepanel")
+        .join(format!("upgrades-{game}-{safe}.json"))
+}
+
+/// Cache da última pesquisa desta personagem (mesmo league). Instantâneo no reopen.
+pub fn load_upgrades_cache(game: &str, character: &str, league: &str) -> Option<Vec<UpgradeItem>> {
+    let raw = std::fs::read_to_string(cache_path(game, character)).ok()?;
+    let file: UpgradesCacheFile = serde_json::from_str(&raw).ok()?;
+    if file.game != game || file.character != character || file.league != league {
+        return None;
+    }
+    Some(file.items)
+}
+
+pub fn save_upgrades_cache(game: &str, character: &str, league: &str, items: &[UpgradeItem]) {
+    let path = cache_path(game, character);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = UpgradesCacheFile {
+        game: game.to_string(),
+        character: character.to_string(),
+        league: league.to_string(),
+        items: items.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&file) {
+        let _ = std::fs::write(path, json);
+    }
 }

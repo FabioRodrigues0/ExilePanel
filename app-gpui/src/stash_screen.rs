@@ -60,9 +60,27 @@ pub enum SellLoad {
 /// Resultado de `stash_upgrades` (Stashes + filtro no Items).
 pub enum UpgradesLoad {
     Idle,
-    Loading,
+    /// Scan em curso: `progress` é o texto "N/M tabs", `items` já encontrados
+    /// (ou cache da última pesquisa, até a primeira tab nova chegar).
+    Loading {
+        progress: String,
+        items: Vec<UpgradeItem>,
+    },
     Done(Vec<UpgradeItem>),
     Err(String),
+}
+
+impl UpgradesLoad {
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    pub fn items(&self) -> &[UpgradeItem] {
+        match self {
+            Self::Loading { items, .. } | Self::Done(items) => items,
+            _ => &[],
+        }
+    }
 }
 
 type TabsSlot = Arc<Mutex<Option<Result<Vec<StashTab>, String>>>>;

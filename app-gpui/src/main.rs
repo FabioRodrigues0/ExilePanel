@@ -2323,8 +2323,40 @@ impl ExileApp {
         .detach();
     }
 
-    /// Fetch de várias tabs de gear + `stash_upgrades` em background.
+    fn prefetch_upgrade_icons(
+        items: &[core::account::upgrades::UpgradeItem],
+        cx: &mut Context<Self>,
+    ) {
+        let urls: Vec<String> = items
+            .iter()
+            .filter_map(|u| u.icon.as_deref())
+            .filter_map(crate::icons::resolve)
+            .filter(|u| crate::icons::cached(u).is_none())
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        std::thread::spawn(move || {
+            crate::icons::download_all(&urls);
+            d2.store(true, Ordering::SeqCst);
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            if done.load(Ordering::SeqCst) {
+                let _ = this.update(cx, |_, cx| cx.notify());
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Fetch de várias tabs de gear + score progressivo em background.
     /// Não varre CurrencyStash/maps/… (ver `upgrade_scan_tab_ids`).
+    /// Publica resultados por tab/item (N/M tabs) e usa cache no reopen.
     pub(crate) fn start_stash_upgrades(&mut self, tab_ids: Vec<String>, cx: &mut Context<Self>) {
         use stash_screen::UpgradesLoad;
 
@@ -2348,7 +2380,7 @@ impl ExileApp {
             cx.notify();
             return;
         }
-        if matches!(self.stashes.upgrades, UpgradesLoad::Loading) {
+        if self.stashes.upgrades.is_running() {
             return;
         }
 
@@ -2382,12 +2414,45 @@ impl ExileApp {
 
         self.stashes.upgrades_tab_id = tab_ids.first().cloned();
         self.upgrades_scanned_for = Some(name.clone());
-        self.stashes.upgrades = UpgradesLoad::Loading;
+
+        let game = auth::game();
+        let league = auth::league();
+        let cached = crate::upgrades_panel::load_upgrades_cache(&game, &name, &league);
+        let total_tabs = tab_ids.len();
+        self.stashes.upgrades = UpgradesLoad::Loading {
+            progress: format!("0/{total_tabs} tabs"),
+            items: cached.clone().unwrap_or_default(),
+        };
         cx.notify();
 
-        type UpSlot = Arc<Mutex<Option<Result<Vec<core::account::upgrades::UpgradeItem>, String>>>>;
-        let slot: UpSlot = Arc::new(Mutex::new(None));
+        #[derive(Clone)]
+        struct ScanSnap {
+            done_tabs: usize,
+            total_tabs: usize,
+            scored: usize,
+            to_score: usize,
+            items: Vec<core::account::upgrades::UpgradeItem>,
+            /// Após a 1ª tab pontuada, deixamos de mostrar o cache e passamos aos resultados live.
+            live: bool,
+            finished: Option<Result<(), String>>,
+            last_progress: Instant,
+        }
+
+        let slot: Arc<Mutex<ScanSnap>> = Arc::new(Mutex::new(ScanSnap {
+            done_tabs: 0,
+            total_tabs,
+            scored: 0,
+            to_score: 0,
+            items: cached.clone().unwrap_or_default(),
+            live: false,
+            finished: None,
+            last_progress: Instant::now(),
+        }));
         let worker_slot = slot.clone();
+        let cache_name = name.clone();
+        let cache_game = game.clone();
+        let cache_league = league.clone();
+
         std::thread::spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2395,92 +2460,214 @@ impl ExileApp {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    if let Ok(mut g) = worker_slot.lock() {
+                        g.finished = Some(Err(format!("runtime: {e}")));
+                    }
                     return;
                 }
             };
-            let res = rt.block_on(async {
-                let client = reqwest::Client::new();
-                let token = auth::access_token(&client).await?;
-                let league = auth::league();
-                let game = auth::game();
-                let mut all_items = Vec::new();
-                let mut tab_errors = Vec::new();
-                for (i, tab_id) in tab_ids.iter().enumerate() {
-                    if i > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(250));
-                    }
-                    match core::account::stash::get_tab(&client, &token, &league, tab_id).await {
-                        Ok(tab) => all_items.extend(tab.items.unwrap_or_default()),
-                        Err(e) => {
-                            if e.contains("limite de pedidos") {
-                                return Err(e);
+
+            let outcome: Result<Vec<core::account::upgrades::UpgradeItem>, String> =
+                rt.block_on(async {
+                    let client = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(25))
+                        .build()
+                        .map_err(|e| format!("http client: {e}"))?;
+                    let token = auth::access_token(&client).await?;
+                    let league = auth::league();
+                    let game = auth::game();
+                    eprintln!(
+                        "[upgrades] token ok, scanning {} gear tabs",
+                        tab_ids.len()
+                    );
+
+                    let conn = core::db::open_file(auth::user_db_path())?;
+                    let game_db = core::db::open_file(auth::game_db_path())?;
+
+                    let mut live: Vec<core::account::upgrades::UpgradeItem> = Vec::new();
+                    let mut tab_errors: Vec<String> = Vec::new();
+                    let total = tab_ids.len();
+                    let mut scored_any_tab = false;
+
+                    for (i, tab_id) in tab_ids.iter().enumerate() {
+                        if i > 0 {
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                        let tab = match core::account::stash::get_tab(
+                            &client, &token, &league, tab_id,
+                        )
+                        .await
+                        {
+                            Ok(tab) => tab,
+                            Err(e) => {
+                                eprintln!("[upgrades] tab {}/{} err: {e}", i + 1, total);
+                                if e.contains("limite de pedidos") {
+                                    if let Ok(mut g) = worker_slot.lock() {
+                                        if scored_any_tab {
+                                            g.items = live.clone();
+                                            g.live = true;
+                                        }
+                                        g.done_tabs = i;
+                                        g.last_progress = Instant::now();
+                                        g.finished = Some(Err(e.clone()));
+                                    }
+                                    return Err(e);
+                                }
+                                tab_errors.push(e);
+                                if let Ok(mut g) = worker_slot.lock() {
+                                    g.done_tabs = i + 1;
+                                    g.last_progress = Instant::now();
+                                }
+                                continue;
                             }
-                            tab_errors.push(e);
+                        };
+                        let items = tab.items.unwrap_or_default();
+                        eprintln!(
+                            "[upgrades] tab {}/{} fetched items={}",
+                            i + 1,
+                            total,
+                            items.len()
+                        );
+
+                        core::account::upgrades::stash_upgrades_into(
+                            &conn,
+                            &game_db,
+                            &game,
+                            &name,
+                            &items,
+                            Some(0),
+                            skill_group,
+                            skill_name.as_deref(),
+                            &mut live,
+                            |scored, to_score, current| {
+                                if let Ok(mut g) = worker_slot.lock() {
+                                    g.done_tabs = i;
+                                    g.total_tabs = total;
+                                    g.scored = scored;
+                                    g.to_score = to_score;
+                                    g.items = current.clone();
+                                    g.live = true;
+                                    g.last_progress = Instant::now();
+                                }
+                            },
+                        );
+                        scored_any_tab = true;
+                        if let Ok(mut g) = worker_slot.lock() {
+                            g.done_tabs = i + 1;
+                            g.scored = 0;
+                            g.to_score = 0;
+                            g.items = live.clone();
+                            g.live = true;
+                            g.last_progress = Instant::now();
                         }
                     }
-                }
-                if all_items.is_empty() && !tab_errors.is_empty() {
-                    return Err(tab_errors.join("; "));
-                }
-                let conn = core::db::open_file(auth::user_db_path())?;
-                let game_db = core::db::open_file(auth::game_db_path())?;
-                Ok(core::account::upgrades::stash_upgrades(
-                    &conn,
-                    &game_db,
-                    &game,
-                    &name,
-                    &all_items,
-                    Some(0),
-                    skill_group,
-                    skill_name.as_deref(),
-                ))
-            });
+
+                    if live.is_empty() && !tab_errors.is_empty() && tab_errors.len() == total {
+                        return Err(tab_errors.join("; "));
+                    }
+                    eprintln!(
+                        "[upgrades] scan done upgrades={} tab_errs={}",
+                        live.len(),
+                        tab_errors.len()
+                    );
+                    Ok(live)
+                });
+
             if let Ok(mut g) = worker_slot.lock() {
-                *g = Some(res);
+                match outcome {
+                    Ok(items) => {
+                        g.items = items;
+                        g.done_tabs = g.total_tabs;
+                        g.live = true;
+                        g.last_progress = Instant::now();
+                        g.finished = Some(Ok(()));
+                    }
+                    Err(e) => {
+                        g.last_progress = Instant::now();
+                        g.finished = Some(Err(e));
+                    }
+                }
             }
         });
 
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
-            let taken = slot.lock().ok().and_then(|mut g| g.take());
-            if let Some(res) = taken {
-                let _ = this.update(cx, |app, cx| {
-                    app.stashes.upgrades = match res {
-                        Ok(items) => {
-                            let urls: Vec<String> = items
-                                .iter()
-                                .filter_map(|u| u.icon.as_deref())
-                                .filter_map(crate::icons::resolve)
-                                .filter(|u| crate::icons::cached(u).is_none())
-                                .collect();
-                            if !urls.is_empty() {
-                                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                                let d2 = done.clone();
-                                std::thread::spawn(move || {
-                                    crate::icons::download_all(&urls);
-                                    d2.store(true, std::sync::atomic::Ordering::SeqCst);
-                                });
-                                cx.spawn(async move |this, cx| loop {
-                                    cx.background_executor()
-                                        .timer(std::time::Duration::from_millis(400))
-                                        .await;
-                                    if done.load(std::sync::atomic::Ordering::SeqCst) {
-                                        let _ = this.update(cx, |_, cx| cx.notify());
-                                        break;
-                                    }
-                                })
-                                .detach();
-                            }
-                            UpgradesLoad::Done(items)
+        cx.spawn(async move |this, cx| {
+            let stall = Duration::from_secs(90);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                let snap = match slot.lock() {
+                    Ok(g) => g.clone(),
+                    Err(_) => break,
+                };
+                let progress = if snap.to_score > 0 && snap.done_tabs < snap.total_tabs {
+                    format!(
+                        "{}/{} tabs ({}/{} itens)",
+                        snap.done_tabs, snap.total_tabs, snap.scored, snap.to_score
+                    )
+                } else {
+                    format!("{}/{} tabs", snap.done_tabs, snap.total_tabs)
+                };
+                let stalled = snap.finished.is_none() && snap.last_progress.elapsed() > stall;
+                let stop = this.update(cx, |app, cx| {
+                    match &snap.finished {
+                        Some(Ok(())) => {
+                            crate::upgrades_panel::save_upgrades_cache(
+                                &cache_game,
+                                &cache_name,
+                                &cache_league,
+                                &snap.items,
+                            );
+                            Self::prefetch_upgrade_icons(&snap.items, cx);
+                            app.stashes.upgrades = UpgradesLoad::Done(snap.items.clone());
+                            cx.notify();
+                            true
                         }
-                        Err(e) => UpgradesLoad::Err(e),
-                    };
-                    cx.notify();
+                        Some(Err(e)) => {
+                            if snap.items.is_empty() || !snap.live {
+                                app.stashes.upgrades = UpgradesLoad::Err(e.clone());
+                            } else {
+                                eprintln!("[upgrades] finished with error, keeping {} partial: {e}", snap.items.len());
+                                crate::upgrades_panel::save_upgrades_cache(
+                                    &cache_game,
+                                    &cache_name,
+                                    &cache_league,
+                                    &snap.items,
+                                );
+                                Self::prefetch_upgrade_icons(&snap.items, cx);
+                                app.stashes.upgrades = UpgradesLoad::Done(snap.items.clone());
+                            }
+                            cx.notify();
+                            true
+                        }
+                        None if stalled => {
+                            let msg = format!(
+                                "o scan parou de responder após 90s ({progress}) — tenta Actualizar upgrades"
+                            );
+                            if snap.items.is_empty() {
+                                app.stashes.upgrades = UpgradesLoad::Err(msg);
+                            } else {
+                                app.stashes.upgrades = UpgradesLoad::Loading {
+                                    progress: msg,
+                                    items: snap.items.clone(),
+                                };
+                            }
+                            cx.notify();
+                            false
+                        }
+                        None => {
+                            app.stashes.upgrades = UpgradesLoad::Loading {
+                                progress,
+                                items: snap.items.clone(),
+                            };
+                            cx.notify();
+                            false
+                        }
+                    }
                 });
-                break;
+                if stop.unwrap_or(true) {
+                    break;
+                }
             }
         })
         .detach();
@@ -2524,7 +2711,7 @@ impl ExileApp {
             }
             TabsLoad::Loading => {}
             TabsLoad::Done(tabs) => {
-                if matches!(self.stashes.upgrades, UpgradesLoad::Loading) {
+                if self.stashes.upgrades.is_running() {
                     return;
                 }
                 let char_changed =
@@ -2532,7 +2719,7 @@ impl ExileApp {
                 let need = force
                     || matches!(self.stashes.upgrades, UpgradesLoad::Idle)
                     || (char_changed
-                        && !matches!(self.stashes.upgrades, UpgradesLoad::Loading));
+                        && !self.stashes.upgrades.is_running());
                 if !need {
                     return;
                 }

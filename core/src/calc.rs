@@ -910,7 +910,7 @@ pub fn calculate(
 /// Contribuição de uma fonte: delta de um stat entre o cálculo base e o
 /// cálculo sem essa fonte. `delta = base − sem` (quanto a fonte dá). Como no
 /// hover verde/vermelho do PoB (`AddStatComparesToTooltip`).
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct StatDelta {
     pub stat: String,
     pub base: f64,

@@ -12,7 +12,12 @@ use crate::upgrade_card::{upgrade_card, UpgradeCardData};
 pub enum UpgradeListState {
     /// Ainda não houve pesquisa.
     NotSearched,
-    Loading,
+    Loading {
+        /// Ex.: "3/8 tabs" ou aviso de stall.
+        progress: SharedString,
+        cards: Vec<UpgradeCardData>,
+        total: usize,
+    },
     Empty,
     Error(SharedString),
     /// Ex.: PoE2 / API fechada.
@@ -50,8 +55,23 @@ pub fn upgrade_list(
                 "À espera do scan automático dos stashes…",
             ));
         }
-        UpgradeListState::Loading => {
-            col = col.child(spinner(theme, Some("A procurar upgrades…")));
+        UpgradeListState::Loading {
+            progress,
+            cards,
+            total,
+        } => {
+            let label = format!("A procurar upgrades… {progress}");
+            col = col.child(spinner(theme, Some(label.as_str())));
+            if *total > 0 {
+                col = col.child(badge(
+                    theme,
+                    format!("{total} já encontrados"),
+                    Some(theme.c_rare),
+                ));
+                for card in cards {
+                    col = col.child(upgrade_card(theme, card));
+                }
+            }
         }
         UpgradeListState::Empty => {
             col = col.child(muted_hint(
