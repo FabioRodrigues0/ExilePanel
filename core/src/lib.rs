@@ -17,6 +17,7 @@ pub mod gamedata;
 pub mod logs;
 pub mod passive_path;
 pub mod pob;
+pub mod tree_scan;
 pub mod price_check;
 pub mod settings;
 pub mod timeless;

@@ -46,6 +46,32 @@ pub struct TreeNode {
     pub icon_key_off: Option<Arc<str>>,
     pub frame_key_on: Option<Arc<str>>,
     pub frame_key_off: Option<Arc<str>>,
+    /// --- jewels --- socket preenchido / conquistado (só p/ hover rápido).
+    pub socket_jewel: Option<SocketJewelInfo>,
+    pub conquered: Option<ConqueredNodeInfo>,
+}
+
+/// Jewel no socket (dados p/ tooltip + ícone no canvas).
+#[derive(Clone, Debug)]
+pub struct SocketJewelInfo {
+    pub name: String,
+    pub base_type: String,
+    pub rarity: String,
+    pub mods: Vec<String>,
+    pub icon_key: Option<Arc<str>>,
+    pub radius: Option<f32>,
+    pub empty: bool,
+}
+
+/// Nó conquistado por Timeless.
+#[derive(Clone, Debug)]
+pub struct ConqueredNodeInfo {
+    pub by_jewel: String,
+    pub conqueror: String,
+    pub seed: i64,
+    pub pending_notable: bool,
+    pub pool_names: Vec<String>,
+    pub legion_icon_key: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +131,8 @@ pub struct PassiveTree {
     pub class_index: Option<i64>,
     /// Grafo PoB-id (caminho / dependentes no hover).
     pub graph: Arc<core::passive_path::TreeGraph>,
+    /// Alocação no load (p/ botão «Repor»).
+    pub imported_allocated: HashSet<i64>,
     /// Bounding box dos nós (fix no load).
     bounds_min: (f32, f32),
     bounds_size: (f32, f32),
@@ -113,6 +141,10 @@ pub struct PassiveTree {
     sprite_sizes: Arc<HashMap<String, (u32, u32)>>,
     sprite_cache: Arc<Mutex<HashMap<String, Arc<RenderImage>>>>,
     layout: Arc<Mutex<TreeLayout>>,
+    /// --- jewels --- resumo agregado (painel colapsável).
+    pub stats_summary: Vec<String>,
+    /// Mods de raio não aplicados automaticamente.
+    pub radius_unhandled: Vec<String>,
 }
 
 fn to_arc_key(s: Option<String>) -> Option<Arc<str>> {
@@ -374,6 +406,7 @@ impl PassiveTree {
             game: "poe1".into(),
             class_index: None,
             graph: Arc::new(core::passive_path::TreeGraph::new()),
+            imported_allocated: HashSet::new(),
             bounds_min: (0.0, 0.0),
             bounds_size: (1.0, 1.0),
             backgrounds: Vec::new(),
@@ -381,6 +414,8 @@ impl PassiveTree {
             sprite_sizes: Arc::new(HashMap::new()),
             sprite_cache: Arc::new(Mutex::new(HashMap::new())),
             layout: Arc::new(Mutex::new(TreeLayout::default())),
+            stats_summary: Vec::new(),
+            radius_unhandled: Vec::new(),
         }
     }
 
@@ -457,6 +492,8 @@ impl PassiveTree {
                 icon_key_off: None,
                 frame_key_on: None,
                 frame_key_off: None,
+                socket_jewel: None,
+                conquered: None,
             });
             id_map.insert(n.id, idx);
         }
@@ -618,7 +655,7 @@ impl PassiveTree {
             graph.add_edge(nodes[c.from].pob_id, nodes[c.to].pob_id);
         }
 
-        Ok(PassiveTree {
+        let mut tree = PassiveTree {
             nodes,
             connections,
             pan: Point::new(0.0, 0.0),
@@ -626,6 +663,7 @@ impl PassiveTree {
             game: game.to_string(),
             class_index: class_index.map(|i| i as i64),
             graph: Arc::new(graph),
+            imported_allocated: HashSet::new(),
             bounds_min: (minx, miny),
             bounds_size: ((maxx - minx).max(1.0), (maxy - miny).max(1.0)),
             backgrounds,
@@ -633,7 +671,250 @@ impl PassiveTree {
             sprite_sizes: Arc::new(sprite_sizes),
             sprite_cache: Arc::new(Mutex::new(HashMap::new())),
             layout: Arc::new(Mutex::new(TreeLayout::default())),
-        })
+            stats_summary: Vec::new(),
+            radius_unhandled: Vec::new(),
+        };
+        tree.remember_imported();
+        // --- jewels --- sockets / timeless / raio / resumo
+        if let Some(ch) = character {
+            if let Err(e) = tree.attach_jewels(&gconn, game, ch) {
+                eprintln!("[tree] jewels: {e}");
+            }
+        }
+        Ok(tree)
+    }
+
+    /// Carrega jewels da personagem, aplica Timeless e prepinta ícones.
+    fn attach_jewels(
+        &mut self,
+        gconn: &core::rusqlite::Connection,
+        game: &str,
+        character: &str,
+    ) -> Result<(), String> {
+        let uconn = core::db::open_file(crate::auth::user_db_path())
+            .map_err(|e| format!("user db: {e}"))?;
+        let data_str: String = uconn
+            .query_row(
+                "SELECT data FROM characters WHERE game = ?1 AND name = ?2",
+                (game, character),
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("character data: {e}"))?;
+        let character_json: serde_json::Value =
+            serde_json::from_str(&data_str).map_err(|e| e.to_string())?;
+        let version = core::gamedata::tree_version_of(&uconn, game, character)
+            .or_else(|| {
+                gconn
+                    .query_row(
+                        "SELECT tree_version FROM passive_tree_versions WHERE game = ?1 ORDER BY is_latest DESC LIMIT 1",
+                        [game],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+            })
+            .unwrap_or_else(|| if game == "poe2" { "0_5".into() } else { "3_29".into() });
+
+        let positions: Vec<core::tree_jewels::NodePos> = self
+            .nodes
+            .iter()
+            .map(|n| core::tree_jewels::NodePos {
+                id: n.pob_id,
+                x: n.x as f64,
+                y: n.y as f64,
+                kind: match n.raw_type.as_str() {
+                    "notable" => "notable",
+                    "keystone" => "keystone",
+                    "jewel_socket" => "jewel_socket",
+                    "mastery" => "mastery",
+                    "attribute" => "attribute",
+                    "class_start" => "class_start",
+                    _ => "normal",
+                },
+            })
+            .collect();
+
+        let cache = core::timeless::LutCache::default();
+        let state = core::tree_jewels::compute_tree_jewels(
+            gconn,
+            Some(&uconn),
+            &cache,
+            game,
+            &version,
+            &character_json,
+            &positions,
+        )?;
+
+        // Carregar sprites legion + ícones de jewel para o canvas.
+        let mut png_bytes = (*self.png_bytes).clone();
+        let mut sprite_sizes = (*self.sprite_sizes).clone();
+
+        if let Ok(mut st) = gconn.prepare(
+            "SELECT key, w, h, png FROM tree_sprites WHERE game = ?1 AND tree_version = 'legion'",
+        ) {
+            if let Ok(rows) = st.query_map([game], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (k, w, h, png) = row;
+                    let key = if k.starts_with("legion:") {
+                        k
+                    } else {
+                        format!("legion:{k}")
+                    };
+                    sprite_sizes.insert(key.clone(), (w.max(0) as u32, h.max(0) as u32));
+                    png_bytes.insert(key, png);
+                }
+            }
+        }
+
+        let by_pob: HashMap<i64, usize> =
+            self.nodes.iter().map(|n| (n.pob_id, n.id)).collect();
+
+        // Prefetch ícones em falta (bloqueante, poucas jewels).
+        let jewel_urls: Vec<String> = state
+            .sockets
+            .iter()
+            .filter_map(|s| s.item.as_ref()?.icon.as_ref())
+            .filter_map(|raw| crate::icons::resolve(raw))
+            .collect();
+        if !jewel_urls.is_empty() {
+            let _ = crate::icons::download_all(&jewel_urls);
+        }
+
+        for sock in &state.sockets {
+            let Some(&idx) = by_pob.get(&sock.node_id) else {
+                continue;
+            };
+            let (info, icon_key) = match &sock.item {
+                Some(it) => {
+                    let key = it.icon.as_ref().and_then(|raw| {
+                        let url = crate::icons::resolve(raw)?;
+                        let path = crate::icons::cached(&url)?;
+                        let bytes = std::fs::read(&path).ok()?;
+                        let key = format!("jewel_icon:{}", sock.socket_index);
+                        // Decodifica p/ obter w/h aproximado.
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            sprite_sizes
+                                .insert(key.clone(), (img.width(), img.height()));
+                        } else {
+                            sprite_sizes.insert(key.clone(), (48, 48));
+                        }
+                        png_bytes.insert(key.clone(), bytes);
+                        Some(Arc::<str>::from(key))
+                    });
+                    (
+                        SocketJewelInfo {
+                            name: it.name.clone(),
+                            base_type: it.base_type.clone(),
+                            rarity: it.rarity.clone(),
+                            mods: it.mods.clone(),
+                            icon_key: key.clone(),
+                            radius: sock.radius.map(|r| r as f32),
+                            empty: false,
+                        },
+                        key,
+                    )
+                }
+                None => (
+                    SocketJewelInfo {
+                        name: String::new(),
+                        base_type: String::new(),
+                        rarity: "Normal".into(),
+                        mods: vec![],
+                        icon_key: None,
+                        radius: sock.radius.map(|r| r as f32),
+                        empty: true,
+                    },
+                    None,
+                ),
+            };
+            let _ = icon_key;
+            if let Some(n) = self.nodes.get_mut(idx) {
+                n.socket_jewel = Some(info);
+            }
+        }
+
+        for (nid, c) in &state.conquered {
+            let Some(&idx) = by_pob.get(nid) else {
+                continue;
+            };
+            let legion_key = c.overlay.as_ref().and_then(|o| {
+                let icon = o.icon.as_ref()?;
+                let k = format!("legion:{icon}");
+                if png_bytes.contains_key(&k) {
+                    Some(Arc::<str>::from(k))
+                } else {
+                    // tenta sem prefixo / só ficheiro
+                    let alt = format!("legion:{}", icon.rsplit('/').next().unwrap_or(icon));
+                    png_bytes.contains_key(&alt).then(|| Arc::<str>::from(alt))
+                }
+            });
+            if let Some(n) = self.nodes.get_mut(idx) {
+                if let Some(o) = &c.overlay {
+                    if o.replaced || o.kind.as_deref() == Some("pending_notable") {
+                        if !o.name.is_empty() {
+                            n.name = o.name.clone();
+                        }
+                        if !o.stats.is_empty() {
+                            n.stats = o.stats.clone();
+                        }
+                    } else if !o.added.is_empty() {
+                        n.stats.extend(o.added.iter().cloned());
+                    }
+                    if let Some(ref lk) = legion_key {
+                        n.icon_key_on = Some(lk.clone());
+                        n.icon_key_off = Some(lk.clone());
+                    }
+                }
+                if let Some(extra) = state.radius_grants.get(nid) {
+                    n.stats.extend(extra.iter().cloned());
+                }
+                n.conquered = Some(ConqueredNodeInfo {
+                    by_jewel: c.jewel_name.clone(),
+                    conqueror: c.conqueror.clone(),
+                    seed: c.seed,
+                    pending_notable: c.pending_notable,
+                    pool_names: c.notable_pool.iter().map(|p| p.name.clone()).collect(),
+                    legion_icon_key: legion_key,
+                });
+            }
+        }
+
+        // Grants de raio em nós não conquistados.
+        for (nid, extra) in &state.radius_grants {
+            if state.conquered.contains_key(nid) {
+                continue;
+            }
+            if let Some(&idx) = by_pob.get(nid) {
+                if let Some(n) = self.nodes.get_mut(idx) {
+                    n.stats.extend(extra.iter().cloned());
+                }
+            }
+        }
+
+        let mut alloc_stats = Vec::new();
+        for n in &self.nodes {
+            if n.allocated {
+                alloc_stats.extend(n.stats.iter().cloned());
+            }
+        }
+        let mut jewel_mods = Vec::new();
+        for sock in &state.sockets {
+            if let Some(it) = &sock.item {
+                jewel_mods.extend(it.mods.iter().cloned());
+            }
+        }
+        self.stats_summary =
+            core::tree_jewels::summarize_tree_stats(alloc_stats, jewel_mods);
+        self.radius_unhandled = state.radius_unhandled;
+        self.png_bytes = Arc::new(png_bytes);
+        self.sprite_sizes = Arc::new(sprite_sizes);
+        Ok(())
     }
 
     pub fn allocated_set(&self) -> HashSet<i64> {
@@ -779,11 +1060,107 @@ impl PassiveTree {
         }
     }
 
-    /// `preview`: índices locais a realçar + `true`=alocar (verde) / `false`=remover (vermelho).
+    /// Guarda a alocação atual como «importada» (Repor).
+    pub fn remember_imported(&mut self) {
+        self.imported_allocated = self.allocated_set();
+    }
+
+    /// `(usados main, usados ascendancy)`.
+    pub fn point_counts(&self) -> (usize, usize) {
+        core::passive_path::count_points(&self.graph, &self.allocated_set())
+    }
+
+    /// Ascendancies presentes nos nós carregados (= visíveis).
+    pub fn visible_asc_set(&self) -> HashSet<String> {
+        self.nodes
+            .iter()
+            .filter_map(|n| n.asc.clone())
+            .collect()
+    }
+
+    /// Clique: aloca caminho inteiro **ou** desaloca nó + órfãos.
+    /// Nunca desaloca `class_start`. Devolve `(added, removed)` pob_ids.
+    pub fn click_allocate(&mut self, idx: usize) -> Option<(Vec<i64>, Vec<i64>)> {
+        let n = self.nodes.get(idx)?;
+        if n.raw_type == "class_start" {
+            return None;
+        }
+        let alloc = self.allocated_set();
+        let start =
+            core::passive_path::find_start(&self.graph, &alloc, self.class_index);
+        let by_pob: HashMap<i64, usize> =
+            self.nodes.iter().map(|x| (x.pob_id, x.id)).collect();
+
+        if n.allocated {
+            // Nunca desalocar o start da classe.
+            if Some(n.pob_id) == start {
+                return None;
+            }
+            let dep = core::passive_path::remove_dependents(
+                &self.graph,
+                &alloc,
+                start,
+                n.pob_id,
+            );
+            let removed: Vec<i64> = dep
+                .into_iter()
+                .filter(|id| Some(*id) != start)
+                .collect();
+            for id in &removed {
+                if let Some(&li) = by_pob.get(id) {
+                    if let Some(node) = self.nodes.get_mut(li) {
+                        node.allocated = false;
+                    }
+                }
+            }
+            Some((Vec::new(), removed))
+        } else {
+            let path =
+                core::passive_path::add_path(&self.graph, &alloc, n.pob_id);
+            let mut added = Vec::new();
+            for id in path {
+                if alloc.contains(&id) {
+                    continue;
+                }
+                if let Some(&li) = by_pob.get(&id) {
+                    if let Some(node) = self.nodes.get_mut(li) {
+                        if !node.allocated {
+                            node.allocated = true;
+                            added.push(id);
+                        }
+                    }
+                }
+            }
+            Some((added, Vec::new()))
+        }
+    }
+
+    /// Volta à alocação do load. Devolve `(added, removed)` vs estado anterior.
+    pub fn reset_to_imported(&mut self) -> (Vec<i64>, Vec<i64>) {
+        let want = self.imported_allocated.clone();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for n in &mut self.nodes {
+            let should = want.contains(&n.pob_id);
+            if n.allocated && !should {
+                n.allocated = false;
+                removed.push(n.pob_id);
+            } else if !n.allocated && should {
+                n.allocated = true;
+                added.push(n.pob_id);
+            }
+        }
+        (added, removed)
+    }
+
+    /// `preview`: índices locais a realçar + `true`=alocar / `false`=remover.
+    /// `power_heat`: `(idx local, valor)` — positivo=ganho (verde), alocado
+    /// usa valor positivo = «quanto perdes» (laranja). Intensidade ∝ |v|/max.
     pub fn render(
         &self,
         th: &Theme,
         preview: Option<&(Vec<usize>, bool)>,
+        power_heat: Option<&[(usize, f32)]>,
     ) -> impl IntoElement {
         let (minx, miny, scale, pad) = self.fit_params();
         let panx = self.pan.x;
@@ -847,7 +1224,16 @@ impl PassiveTree {
             }
         }
 
-        // (cx, cy, sz, color, icon_key, frame_key, ring) — Arc clone, sem format!
+        // Heatmap: mapa idx→valor; max abs p/ normalizar.
+        let heat_map: HashMap<usize, f32> = power_heat
+            .map(|rows| rows.iter().copied().collect())
+            .unwrap_or_default();
+        let heat_max = heat_map
+            .values()
+            .map(|v| v.abs())
+            .fold(0.0_f32, f32::max);
+
+        // (cx, cy, sz, color, icon_key, frame_key, ring, heat)
         let mut node_dots: Vec<(
             f32,
             f32,
@@ -856,6 +1242,7 @@ impl PassiveTree {
             Option<Arc<str>>,
             Option<Arc<str>>,
             bool,
+            Option<Hsla>,
         )> = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
             let sz = Self::fallback_dot_size(n);
@@ -869,7 +1256,7 @@ impl PassiveTree {
             let color = if n.allocated { th.ok } else { base };
             let cx = (n.x - minx) * scale + pad + panx;
             let cy = (n.y - miny) * scale + pad + pany;
-            let (ik, fk) = if draw_sprites {
+            let (mut ik, fk) = if draw_sprites {
                 if n.allocated {
                     (n.icon_key_on.clone(), n.frame_key_on.clone())
                 } else {
@@ -878,9 +1265,56 @@ impl PassiveTree {
             } else {
                 (None, None)
             };
+            // --- jewels --- ícone da jewel no socket
+            if draw_sprites {
+                if let Some(sj) = n.socket_jewel.as_ref().and_then(|s| s.icon_key.clone()) {
+                    ik = Some(sj);
+                }
+            }
             let ring = preview_set.contains(&n.id);
-            node_dots.push((cx, cy, sz, color, ik, fk, ring));
+            // --- power heatmap ---
+            let heat = if heat_max > 0.0 {
+                heat_map.get(&n.id).and_then(|&pv| {
+                    if pv == 0.0 {
+                        return None;
+                    }
+                    let k = (pv.abs() / heat_max).min(1.0);
+                    let a = 0.18 + 0.62 * k;
+                    // Alocado: laranja. Não alocado: verde ganho / vermelho perda.
+                    Some(if n.allocated {
+                        hsla(0.08, 0.95, 0.55, a)
+                    } else if pv > 0.0 {
+                        hsla(0.36, 0.72, 0.55, a)
+                    } else {
+                        hsla(0.02, 0.85, 0.55, a)
+                    })
+                })
+            } else {
+                None
+            };
+            node_dots.push((cx, cy, sz, color, ik, fk, ring, heat));
         }
+
+        // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado
+        let mut radius_rings: Vec<(f32, f32, f32)> = Vec::new();
+        let mut conquered_rings: Vec<(f32, f32, f32)> = Vec::new();
+        for n in &self.nodes {
+            let cx = (n.x - minx) * scale + pad + panx;
+            let cy = (n.y - miny) * scale + pad + pany;
+            if let Some(sj) = &n.socket_jewel {
+                if let Some(r) = sj.radius {
+                    if r > 0.0 {
+                        radius_rings.push((cx, cy, r * scale));
+                    }
+                }
+            }
+            if n.conquered.is_some() {
+                let rr = (Self::fallback_dot_size(n) * 0.9).max(7.0);
+                conquered_rings.push((cx, cy, rr));
+            }
+        }
+        let radius_col = hsla(0.55, 0.35, 0.55, 0.22);
+        let conquered_col = hsla(0.08, 0.85, 0.55, 0.75);
 
         let line_col = th.line_1;
         let alloc_col = th.ok;
@@ -997,10 +1431,44 @@ impl PassiveTree {
                     window.paint_path(p, preview_col);
                 }
 
+                // --- jewels --- anéis de raio (sob os nós)
+                for (cx, cy, rr) in &radius_rings {
+                    if !vis(*cx, *cy) || *rr < 2.0 {
+                        continue;
+                    }
+                    let mut pb = PathBuilder::stroke(px(1.5));
+                    const SEG: i32 = 48;
+                    for i in 0..=SEG {
+                        let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                        let x = o.x + px(*cx + *rr * a.cos());
+                        let y = o.y + px(*cy + *rr * a.sin());
+                        if i == 0 {
+                            pb.move_to(point(x, y));
+                        } else {
+                            pb.line_to(point(x, y));
+                        }
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, radius_col);
+                    }
+                }
+
                 // 3) Ícones + molduras (ou dots se LOD) + anel de preview
-                for (cx, cy, sz, color, icon_key, frame_key, ring) in &node_dots {
+                //    (+ heatmap de power sob o ícone)
+                for (cx, cy, sz, color, icon_key, frame_key, ring, heat) in &node_dots {
                     if !vis(*cx, *cy) {
                         continue;
+                    }
+                    // --- power heatmap ---
+                    if let Some(hc) = heat {
+                        let rr = (sz * 0.85).max(7.0);
+                        let b = Bounds::new(
+                            point(o.x + px(*cx - rr), o.y + px(*cy - rr)),
+                            size(px(rr * 2.0), px(rr * 2.0)),
+                        );
+                        let mut q = fill(b, *hc);
+                        q.corner_radii = Corners::all(px(rr));
+                        window.paint_quad(q);
                     }
                     let mut drew = false;
                     if let Some(k) = icon_key {
@@ -1078,6 +1546,28 @@ impl PassiveTree {
                         if let Ok(p) = pb.build() {
                             window.paint_path(p, preview_col);
                         }
+                    }
+                }
+
+                // --- jewels --- realce de nós conquistados
+                for (cx, cy, rr) in &conquered_rings {
+                    if !vis(*cx, *cy) {
+                        continue;
+                    }
+                    let mut pb = PathBuilder::stroke(px(2.0));
+                    const SEG: i32 = 24;
+                    for i in 0..=SEG {
+                        let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                        let x = o.x + px(*cx + *rr * a.cos());
+                        let y = o.y + px(*cy + *rr * a.sin());
+                        if i == 0 {
+                            pb.move_to(point(x, y));
+                        } else {
+                            pb.line_to(point(x, y));
+                        }
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, conquered_col);
                     }
                 }
             },

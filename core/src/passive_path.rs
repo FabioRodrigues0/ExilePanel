@@ -221,6 +221,44 @@ pub fn remove_dependents(
     dep
 }
 
+/// Nó que gasta um ponto de passiva (exclui starts / mastery / proxy).
+pub fn costs_point(meta: &NodeMeta) -> bool {
+    !matches!(
+        meta.node_type.as_str(),
+        "class_start" | "ascendancy_start" | "mastery" | "proxy" | "only_image"
+    )
+}
+
+/// Contagem de pontos usados: `(árvore principal, ascendancy)`.
+/// Ascendancy = nós com `asc` que custam ponto; o resto que custa → main.
+pub fn count_points(g: &TreeGraph, allocated: &HashSet<i64>) -> (usize, usize) {
+    let mut main = 0usize;
+    let mut asc = 0usize;
+    for &id in allocated {
+        let Some(meta) = g.meta.get(&id) else {
+            continue;
+        };
+        if !costs_point(meta) {
+            continue;
+        }
+        if meta.asc.is_some() {
+            asc += 1;
+        } else {
+            main += 1;
+        }
+    }
+    (main, asc)
+}
+
+/// Pontos disponíveis na árvore principal (PoE2): 1 por nível.
+/// PoB2 `PassiveSpec.lua` não expõe fórmula fiável aparte; PoE2 = `level`.
+pub fn available_main_points(level: Option<u64>) -> Option<usize> {
+    level.map(|l| l as usize)
+}
+
+/// Cap de pontos de ascendancy (PoE1/PoE2).
+pub const ASCENDANCY_POINT_CAP: usize = 8;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +309,83 @@ mod tests {
         p.sort();
         // Do 1º alocado (1) até ao nó: 2 e 3 (ordem BFS = do alvo para trás).
         assert_eq!(p, vec![2, 3]);
+    }
+
+    #[test]
+    fn add_path_picks_shorter_of_two() {
+        // start(0)—a(1)—target(9)
+        //         └—b(2)—c(3)—target(9)  (mais longo)
+        let mut g = TreeGraph::new();
+        g.add_node(0, meta_start(0));
+        g.add_node(1, meta("normal"));
+        g.add_node(2, meta("normal"));
+        g.add_node(3, meta("normal"));
+        g.add_node(9, meta("notable"));
+        g.add_edge(0, 1);
+        g.add_edge(1, 9);
+        g.add_edge(0, 2);
+        g.add_edge(2, 3);
+        g.add_edge(3, 9);
+        let alloc: HashSet<i64> = [1, 2, 3].into_iter().collect();
+        // A partir de 1 (alocado) o caminho curto é só [9].
+        assert_eq!(add_path(&g, &alloc, 9), vec![9]);
+        // Sem 1: caminho curto via 1 não existe; via 2–3 → [9] ainda (3 alocado).
+        let alloc2: HashSet<i64> = [2, 3].into_iter().collect();
+        assert_eq!(add_path(&g, &alloc2, 9), vec![9]);
+        // Só start vizinho 1 alocado vs caminho longo — alocado só {1}:
+        let alloc3: HashSet<i64> = [1].into_iter().collect();
+        assert_eq!(add_path(&g, &alloc3, 9), vec![9]);
+        // Só {2}: caminho = [3,9] (mais curto até alocado).
+        let alloc4: HashSet<i64> = [2].into_iter().collect();
+        let mut p = add_path(&g, &alloc4, 9);
+        p.sort();
+        assert_eq!(p, vec![3, 9]);
+    }
+
+    #[test]
+    fn add_path_hidden_ascendancy_blocked() {
+        // 1 — asc(2) — 3; 2 não alocado → sem atravessar → [3]
+        let mut g = TreeGraph::new();
+        g.add_node(1, meta("normal"));
+        g.add_node(2, meta_asc("notable", "Hidden"));
+        g.add_node(3, meta("normal"));
+        g.add_edge(1, 2);
+        g.add_edge(2, 3);
+        let alloc: HashSet<i64> = [1].into_iter().collect();
+        assert_eq!(add_path(&g, &alloc, 3), vec![3]);
+    }
+
+    #[test]
+    fn remove_middle_keeps_cycle_other_branch() {
+        // start(0)—a(1)—mid(2)—b(3)
+        //              └———————┘  (ciclo 1-2-3-1)
+        // Tirar mid(2): b(3) continua ligado via a(1).
+        let mut g = TreeGraph::new();
+        g.add_node(0, meta_start(0));
+        g.add_node(1, meta("normal"));
+        g.add_node(2, meta("normal"));
+        g.add_node(3, meta("notable"));
+        g.add_edge(0, 1);
+        g.add_edge(1, 2);
+        g.add_edge(2, 3);
+        g.add_edge(3, 1);
+        let alloc: HashSet<i64> = [1, 2, 3].into_iter().collect();
+        let start = find_start(&g, &alloc, Some(0));
+        assert_eq!(remove_dependents(&g, &alloc, start, 2), vec![2]);
+    }
+
+    #[test]
+    fn count_points_main_and_asc() {
+        let mut g = TreeGraph::new();
+        g.add_node(0, meta_start(0));
+        g.add_node(1, meta("normal"));
+        g.add_node(2, meta("mastery")); // grátis
+        g.add_node(10, meta_asc("ascendancy_start", "Hiero"));
+        g.add_node(11, meta_asc("notable", "Hiero"));
+        let alloc: HashSet<i64> = [0, 1, 2, 10, 11].into_iter().collect();
+        assert_eq!(count_points(&g, &alloc), (1, 1));
+        assert_eq!(available_main_points(Some(90)), Some(90));
+        assert_eq!(available_main_points(None), None);
     }
 
     #[test]

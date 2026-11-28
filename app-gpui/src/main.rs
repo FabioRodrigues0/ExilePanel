@@ -128,6 +128,17 @@ struct ExileApp {
     tree_power_base: Arc<core::gamedata::BaseCache>,
     /// Geração do debounce 150 ms (descarta settles antigos).
     tree_hover_settle_gen: u64,
+    /// Geração do scan F2 (partilha `gamedata::SCAN_GEN`).
+    tree_scan_id: u64,
+    tree_scan_done: usize,
+    tree_scan_total: usize,
+    tree_scan_finished: bool,
+    /// Toggle «Mostrar power» (heatmap).
+    tree_show_power: bool,
+    /// Nível da personagem da árvore (p/ pontos disponíveis).
+    tree_char_level: Option<u64>,
+    /// Painel «Resumo de stats da árvore» expandido?
+    tree_stats_open: bool,
     settings: AppSettings,
     theme_name: String,
     /// Ecrã Builds: builds guardadas, ordenadas por última abertura.
@@ -1090,6 +1101,13 @@ impl ExileApp {
             tree_power_cache: HashMap::new(),
             tree_power_base: Arc::new(core::gamedata::BaseCache::default()),
             tree_hover_settle_gen: 0,
+            tree_scan_id: 0,
+            tree_scan_done: 0,
+            tree_scan_total: 0,
+            tree_scan_finished: true,
+            tree_show_power: false,
+            tree_char_level: None,
+            tree_stats_open: false,
             settings: auth::settings(),
             builds: vec![],
             account: auth::account_name(),
@@ -2323,6 +2341,237 @@ impl ExileApp {
         .detach();
     }
 
+    /// Cancela o scan anterior (bump `SCAN_GEN`) e arranca um novo.
+    fn cancel_tree_scan(&mut self) {
+        let _ = gamedata::SCAN_GEN.fetch_add(1, Ordering::SeqCst);
+        self.tree_scan_id = 0;
+        self.tree_scan_done = 0;
+        self.tree_scan_total = 0;
+        self.tree_scan_finished = true;
+    }
+
+    /// Scan F2 em background: alocados («tirar») + não alocados por BFS.
+    /// Lotes ~16 → `tree_power_cache` + progresso.
+    fn start_tree_power_scan(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.calc_load, CalcLoad::Done(_)) {
+            return;
+        }
+        let Some(name) = self.active_char_name(cx) else {
+            return;
+        };
+        self.cancel_tree_scan();
+        let scan = gamedata::SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        self.tree_scan_id = scan;
+        self.tree_scan_finished = false;
+
+        let alloc = self.passive_tree.allocated_set();
+        let start = core::passive_path::find_start(
+            &self.passive_tree.graph,
+            &alloc,
+            self.passive_tree.class_index,
+        );
+        let vis = self.passive_tree.visible_asc_set();
+        let clusters = std::collections::HashSet::new();
+        let (add, remove) = core::tree_scan::scan_queues(
+            &self.passive_tree.graph,
+            &alloc,
+            start,
+            &vis,
+            &clusters,
+        );
+        // Jobs: remove primeiro, depois add (já ordenado por distância).
+        let mut jobs: Vec<(bool, i64)> = remove.iter().map(|&id| (false, id)).collect();
+        jobs.extend(add.iter().map(|&id| (true, id)));
+        let total = jobs.len();
+        self.tree_scan_total = total;
+        self.tree_scan_done = 0;
+        if total == 0 {
+            self.tree_scan_finished = true;
+            cx.notify();
+            return;
+        }
+        cx.notify();
+
+        let game = auth::game();
+        let base = self.tree_power_base.clone();
+        let batch_size = 16usize;
+        // Canal: lotes → UI  (scan, done, total, finished, results)
+        type ScanChunk = (
+            u64,
+            usize,
+            usize,
+            bool,
+            Vec<(String, Vec<i64>, Result<Vec<StatDelta>, String>)>,
+        );
+        let slot: Arc<Mutex<Option<ScanChunk>>> = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+
+        std::thread::spawn(move || {
+            let Ok(conn) = core::db::open_file(auth::user_db_path()) else {
+                return;
+            };
+            let Ok(game_db) = core::db::open_file(auth::game_db_path()) else {
+                return;
+            };
+            let skill: gamedata::SkillRef = (None, None, None);
+            let ws = 0i64;
+            let live = || gamedata::SCAN_GEN.load(Ordering::SeqCst) == scan;
+            let mut done = 0usize;
+            for chunk in jobs.chunks(batch_size) {
+                if !live() {
+                    return;
+                }
+                let mut results = Vec::with_capacity(chunk.len());
+                for &(is_add, id) in chunk {
+                    if !live() {
+                        return;
+                    }
+                    let (a, r): (Vec<i64>, Vec<i64>) = if is_add {
+                        (vec![id], vec![])
+                    } else {
+                        (vec![], vec![id])
+                    };
+                    let key = if is_add {
+                        format!("add:{id}")
+                    } else {
+                        format!("rem:{id}")
+                    };
+                    let res = gamedata::node_power_compute(
+                        &base, &conn, &game_db, &game, &name, &a, &r, &skill, ws,
+                    );
+                    results.push((key, vec![id], res));
+                    done += 1;
+                }
+                let finished = done >= total;
+                if let Ok(mut g) = worker_slot.lock() {
+                    *g = Some((scan, done, total, finished, results));
+                }
+                if finished {
+                    break;
+                }
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            let Some((sid, done, total, finished, results)) = taken else {
+                // Sem lote novo — verifica se o scan ainda é o atual.
+                let still = this
+                    .update(cx, |app, _| {
+                        app.tree_scan_id == scan && !app.tree_scan_finished
+                    })
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                continue;
+            };
+            let cont = this
+                .update(cx, |app, cx| {
+                    if app.tree_scan_id != sid {
+                        return false;
+                    }
+                    for (key, _ids, res) in results {
+                        if app.tree_power_cache.contains_key(&key) {
+                            continue;
+                        }
+                        app.tree_power_cache.insert(
+                            key,
+                            match res {
+                                Ok(deltas) => {
+                                    let entries: Vec<ContribEntry> = deltas
+                                        .into_iter()
+                                        .map(|d| ContribEntry {
+                                            stat: d.stat,
+                                            base: d.base,
+                                            delta: d.delta,
+                                            pct: d.pct,
+                                        })
+                                        .collect();
+                                    if entries.is_empty() {
+                                        ContribLoad::Empty
+                                    } else {
+                                        ContribLoad::Ready(entries)
+                                    }
+                                }
+                                Err(_) => ContribLoad::Empty,
+                            },
+                        );
+                    }
+                    app.tree_scan_done = done;
+                    app.tree_scan_total = total;
+                    app.tree_scan_finished = finished;
+                    cx.notify();
+                    !finished
+                })
+                .unwrap_or(false);
+            if !cont {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Valores do heatmap a partir da cache (stat headline).
+    fn tree_power_heat_rows(&self) -> Vec<(usize, f32)> {
+        const HEAD: &[&str] = &[
+            "CombinedDPS",
+            "EffectiveDPS",
+            "DPS",
+            "AverageDamage",
+            "TotalDot",
+        ];
+        let mut rows = Vec::new();
+        for n in &self.passive_tree.nodes {
+            let key = if n.allocated {
+                format!("rem:{}", n.pob_id)
+            } else {
+                format!("add:{}", n.pob_id)
+            };
+            let Some(ContribLoad::Ready(entries)) = self.tree_power_cache.get(&key) else {
+                continue;
+            };
+            let delta = HEAD
+                .iter()
+                .find_map(|h| entries.iter().find(|e| e.stat == *h).map(|e| e.delta))
+                .or_else(|| entries.first().map(|e| e.delta))
+                .unwrap_or(0.0);
+            // Alocado: positivo = quanto perdes ao tirar (−delta do rem).
+            let v = if n.allocated { -delta } else { delta };
+            if v != 0.0 {
+                rows.push((n.id, v as f32));
+            }
+        }
+        rows
+    }
+
+    /// Persiste diffs de alocação via `character_passives` e recalcula.
+    fn persist_tree_alloc(
+        &mut self,
+        added: &[i64],
+        removed: &[i64],
+        cx: &mut Context<Self>,
+    ) {
+        if added.is_empty() && removed.is_empty() {
+            return;
+        }
+        let add = added.to_vec();
+        let rem = removed.to_vec();
+        let game = auth::game();
+        self.apply_edit(cx, move |conn, ch| {
+            for id in &rem {
+                core::build_edit::set_passive(conn, &game, ch, *id, false)?;
+            }
+            for id in &add {
+                core::build_edit::set_passive(conn, &game, ch, *id, true)?;
+            }
+            Ok(())
+        });
+    }
+
     fn prefetch_upgrade_icons(
         items: &[core::account::upgrades::UpgradeItem],
         cx: &mut Context<Self>,
@@ -3498,6 +3747,158 @@ impl ExileApp {
         let (lx, ly) = self.tree_hover_pos?;
         let n = self.passive_tree.nodes.get(idx)?;
         let th = &self.theme;
+
+        // --- jewels --- hover de socket com jewel encaixada (estilo ItemTip)
+        if n.node_type == passive_tree::NodeType::Jewel {
+            if let Some(sj) = &n.socket_jewel {
+                if !sj.empty {
+                    let rarity_col = ui::jewel_tip::jewel_rarity_color(th, &sj.rarity);
+                    let mut panel = div()
+                        .absolute()
+                        .left(px(lx))
+                        .top(px(ly))
+                        .w(px(280.0))
+                        .max_h(px(420.0))
+                        .overflow_hidden()
+                        .p_3()
+                        .bg(th.bg_1)
+                        .border_1()
+                        .border_color(th.line_1)
+                        .rounded_md()
+                        .child(
+                            div()
+                                .text_color(rarity_col)
+                                .font_family(FONT)
+                                .text_size(px(14.0))
+                                .child(sj.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_3)
+                                .font_family(FONT)
+                                .text_size(px(11.0))
+                                .child(sj.base_type.clone()),
+                        );
+                    if let Some(r) = sj.radius {
+                        panel = panel.child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_2)
+                                .font_family(FONT)
+                                .text_size(px(10.0))
+                                .child(format!("Raio: {r:.0}")),
+                        );
+                    }
+                    for m in sj.mods.iter().take(14) {
+                        panel = panel.child(
+                            div()
+                                .mt_1()
+                                .text_color(th.fg_0)
+                                .font_family(FONT)
+                                .text_size(px(11.0))
+                                .child(m.clone()),
+                        );
+                    }
+                    return Some(panel);
+                }
+                // Socket vazio
+                return Some(
+                    div()
+                        .absolute()
+                        .left(px(lx))
+                        .top(px(ly))
+                        .w(px(220.0))
+                        .p_3()
+                        .bg(th.bg_1)
+                        .border_1()
+                        .border_color(th.line_1)
+                        .rounded_md()
+                        .child(
+                            div()
+                                .text_color(th.c_currency)
+                                .font_family(FONT)
+                                .text_size(px(13.0))
+                                .child("Jewel Socket (vazio)"),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_3)
+                                .font_family(FONT)
+                                .text_size(px(10.0))
+                                .child(format!("id {}", n.pob_id)),
+                        ),
+                );
+            }
+        }
+
+        // --- jewels --- nó conquistado (Timeless)
+        if let Some(c) = &n.conquered {
+            let mut panel = div()
+                .absolute()
+                .left(px(lx))
+                .top(px(ly))
+                .w(px(320.0))
+                .max_h(px(460.0))
+                .overflow_hidden()
+                .p_3()
+                .bg(th.bg_1)
+                .border_1()
+                .border_color(th.line_1)
+                .rounded_md()
+                .child(
+                    div()
+                        .text_color(th.c_unique)
+                        .font_family(FONT)
+                        .text_size(px(14.0))
+                        .child(n.name.clone()),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_color(th.ramp_2)
+                        .font_family(FONT)
+                        .text_size(px(10.0))
+                        .child(format!(
+                            "Conquistado por {} ({}, seed {})",
+                            c.by_jewel, c.conqueror, c.seed
+                        )),
+                );
+            if c.pending_notable {
+                panel = panel.child(
+                    div()
+                        .mt_1()
+                        .text_color(th.c_magic)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .child("Notable depende do seed (ver no jogo). Pool possível:"),
+                );
+                for name in c.pool_names.iter().take(12) {
+                    panel = panel.child(
+                        div()
+                            .mt_0p5()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(format!("• {name}")),
+                    );
+                }
+            } else {
+                for s in n.stats.iter().take(12) {
+                    panel = panel.child(
+                        div()
+                            .mt_1()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(s.clone()),
+                    );
+                }
+            }
+            return Some(panel);
+        }
+
         let allocated = n.allocated;
         let title = if allocated {
             format!("{}  ·  alocado", n.name)
@@ -3617,6 +4018,92 @@ impl ExileApp {
             );
         }
         Some(panel)
+    }
+
+    /// Painel colapsável: soma das stats dos nós alocados + mods das jewels.
+    fn render_tree_stats_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        let open = self.tree_stats_open;
+        let summary = self.passive_tree.stats_summary.clone();
+        let n = summary.len();
+        let header = if open {
+            format!("▾ Resumo de stats ({n})")
+        } else {
+            format!("▸ Resumo de stats ({n})")
+        };
+        let mut panel = div()
+            .absolute()
+            .bottom(px(8.0))
+            .right(px(8.0))
+            .w(px(300.0))
+            .max_h(px(360.0))
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_md()
+            .child(
+                div()
+                    .id("tree-stats-toggle")
+                    .px_2()
+                    .py_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(th.bg_hover))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.tree_stats_open = !this.tree_stats_open;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.c_rare)
+                            .font_family(FONT)
+                            .text_size(px(12.0))
+                            .child(header),
+                    ),
+            );
+        if open {
+            let mut body = div()
+                .px_2()
+                .pb_2()
+                .max_h(px(320.0))
+                .overflow_hidden();
+            if summary.is_empty() {
+                body = body.child(
+                    div()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .child("Sem stats (abre uma personagem com árvore)."),
+                );
+            } else {
+                for line in summary.iter().take(40) {
+                    body = body.child(
+                        div()
+                            .mt_0p5()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(line.clone()),
+                    );
+                }
+                if n > 40 {
+                    body = body.child(
+                        div()
+                            .mt_1()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(format!("… e mais {}", n - 40)),
+                    );
+                }
+            }
+            panel = panel.child(body);
+        }
+        panel
     }
 
     fn render_placeholder(&self, label: &str) -> impl IntoElement {
@@ -3857,15 +4344,64 @@ impl Render for ExileApp {
                         self.tree_hover_pos = None;
                         self.tree_preview = None;
                         self.tree_power_cache.clear();
+                        self.tree_char_level = ch.as_ref().and_then(|name| {
+                            self.user_conn().and_then(|conn| {
+                                conn.query_row(
+                                    "SELECT level FROM characters WHERE game = ?1 AND name = ?2",
+                                    core::rusqlite::params![game.as_str(), name.as_str()],
+                                    |r| r.get::<_, i64>(0),
+                                )
+                                .ok()
+                                .map(|l| l as u64)
+                            })
+                        });
+                        self.start_tree_power_scan(cx);
                     }
                     self.tree_for_char = ch;
                 }
+                // Calc ficou Ready depois do load → arranca o scan (id ainda 0).
+                if matches!(self.calc_load, CalcLoad::Done(_))
+                    && self.tree_scan_id == 0
+                    && self.tree_for_char.as_ref().is_some_and(|c| c != "\0__unloaded__")
+                {
+                    self.start_tree_power_scan(cx);
+                }
+                let heat_rows = if self.tree_show_power {
+                    self.tree_power_heat_rows()
+                } else {
+                    Vec::new()
+                };
+                let heat_ref = if self.tree_show_power && !heat_rows.is_empty() {
+                    Some(heat_rows.as_slice())
+                } else {
+                    None
+                };
                 let tree = self
                     .passive_tree
-                    .render(&self.theme, self.tree_preview.as_ref())
+                    .render(&self.theme, self.tree_preview.as_ref(), heat_ref)
                     .into_any_element();
                 let hover_panel = self.render_tree_hover();
-                // Viewport: arrastar = pan; click sem arrasto = toggle caminho;
+                let stats_panel = self.render_tree_stats_panel(cx);
+                let (used, asc_used) = self.passive_tree.point_counts();
+                let pts_label = match core::passive_path::available_main_points(self.tree_char_level)
+                {
+                    Some(avail) => format!("Pontos: {used} / {avail}"),
+                    None => format!("Pontos: {used} (disponíveis: n/d)"),
+                };
+                let asc_label = format!(
+                    "Asc: {asc_used}/{}",
+                    core::passive_path::ASCENDANCY_POINT_CAP
+                );
+                let scan_label = if self.tree_scan_finished {
+                    None
+                } else {
+                    Some(format!(
+                        "node power: {}/{}",
+                        self.tree_scan_done, self.tree_scan_total
+                    ))
+                };
+                let show_power = self.tree_show_power;
+                // Viewport: arrastar = pan; click sem arrasto = aloca caminho;
                 // roda = zoom; move = hit-test hover (tooltip + power).
                 div()
                     .id("tree-viewport")
@@ -3941,17 +4477,23 @@ impl Render for ExileApp {
                         gpui::MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseUpEvent, _w, cx| {
                             this.tree_pan_last = None;
-                            // Click sem arrasto → toggle alocado (edição local do caminho).
+                            // Click sem arrasto → aloca caminho / remove dependentes.
                             if this.tree_press_origin.take().is_some() {
                                 let sx = f32::from(ev.position.x);
                                 let sy = f32::from(ev.position.y);
                                 if let Some(idx) = this.passive_tree.hit_test_screen(sx, sy) {
-                                    this.passive_tree.toggle_allocated(idx);
-                                    this.tree_power_cache.clear();
-                                    this.hovered_node = Some(idx);
-                                    let (ox, oy) = this.passive_tree.canvas_origin();
-                                    this.tree_hover_pos = Some((sx - ox + 14.0, sy - oy + 14.0));
-                                    this.schedule_tree_power_for(idx, cx);
+                                    if let Some((added, removed)) =
+                                        this.passive_tree.click_allocate(idx)
+                                    {
+                                        this.tree_power_cache.clear();
+                                        this.persist_tree_alloc(&added, &removed, cx);
+                                        this.hovered_node = Some(idx);
+                                        let (ox, oy) = this.passive_tree.canvas_origin();
+                                        this.tree_hover_pos =
+                                            Some((sx - ox + 14.0, sy - oy + 14.0));
+                                        this.schedule_tree_power_for(idx, cx);
+                                        this.start_tree_power_scan(cx);
+                                    }
                                 }
                             }
                             cx.notify();
@@ -3972,6 +4514,107 @@ impl Render for ExileApp {
                     }))
                     .child(tree)
                     .children(hover_panel)
+                    .child(stats_panel)
+                    // Overlay: pontos + Asc + Repor + Mostrar power
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(8.0))
+                            .left(px(8.0))
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(self.theme.fg_0)
+                                    .child(pts_label),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(self.theme.ramp_2)
+                                    .child(asc_label),
+                            )
+                            .child(
+                                div()
+                                    .id("tree-reset")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(self.theme.bg_2)
+                                    .text_sm()
+                                    .text_color(self.theme.fg_0)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(self.theme.bg_3))
+                                    .child("Repor")
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
+                                            // Evita pan/click no canvas.
+                                            this.tree_press_origin = None;
+                                            this.tree_pan_last = None;
+                                            let _ = ev;
+                                            let (added, removed) =
+                                                this.passive_tree.reset_to_imported();
+                                            this.tree_power_cache.clear();
+                                            this.persist_tree_alloc(&added, &removed, cx);
+                                            this.start_tree_power_scan(cx);
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("tree-show-power")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if show_power {
+                                        self.theme.ok
+                                    } else {
+                                        self.theme.bg_2
+                                    })
+                                    .text_sm()
+                                    .text_color(if show_power {
+                                        self.theme.bg_0
+                                    } else {
+                                        self.theme.fg_0
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(self.theme.bg_3))
+                                    .child(if show_power {
+                                        "Power ✓"
+                                    } else {
+                                        "Mostrar power"
+                                    })
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                                            this.tree_press_origin = None;
+                                            this.tree_pan_last = None;
+                                            this.tree_show_power = !this.tree_show_power;
+                                            if this.tree_show_power
+                                                && this.tree_scan_finished
+                                                && this.tree_scan_total == 0
+                                            {
+                                                this.start_tree_power_scan(cx);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .children(scan_label.map(|txt| {
+                        div()
+                            .absolute()
+                            .left(px(8.0))
+                            .bottom(px(6.0))
+                            .text_xs()
+                            .text_color(self.theme.ramp_2)
+                            .child(txt)
+                    }))
                     .into_any_element()
             }
             "Settings" => self.render_settings(cx).into_any_element(),
