@@ -44,5 +44,6 @@ Sim: `character_passives` via `core::build_edit::set_passive` + `apply_edit` (re
 8. Mudar de personagem / clicar a meio do scan → cancela o anterior (sem misturar resultados).
 
 ## Commits (ordem coordenador: jewels → PHASE2)
-- `05846c7` — `feat(tree): jewels + timeless (BRIEF_TREE_JEWELS)` (JEWELS_COMMIT)
-- PHASE2 — hash após este commit (path click + power scan + UI mista jewels em passive_tree/main)
+- `05846c7` — `feat(tree): jewels + timeless (BRIEF_TREE_JEWELS)` (JEWELS_COMMIT / t9d)
+- `2f4effd` — `feat(tree): path click + power scan (BRIEF_TREE_PHASE2)` (inclui UI jewels misturada em passive_tree/main)
+- HEAD verificado: cargo build app-gpui OK; cargo test passive_path 13; tree_scan 4
