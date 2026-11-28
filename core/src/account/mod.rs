@@ -4,6 +4,7 @@ pub mod pob_import;
 pub mod pricing;
 pub mod stash;
 pub mod valuation;
+pub mod wealth;
 
 pub const API_BASE: &str = "https://api.pathofexile.com";
 pub const OAUTH_USER_AGENT: &str = "OAuth exilepanel/1.0.0 (contact: fabio.rod@outlook.pt)";

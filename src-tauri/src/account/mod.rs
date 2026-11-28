@@ -7,8 +7,8 @@ pub mod pob_import;
 pub mod pricing;
 pub mod stash;
 pub mod valuation;
+pub mod wealth;
 
-use rusqlite::OptionalExtension;
 use tauri::{AppHandle, Manager};
 
 use crate::db::DbState;
@@ -107,31 +107,8 @@ pub async fn get_priced_stash_tab(
     })
 }
 
-// ---- Sell-finder (M8 Wealth) ----------------------------------------------
-// Ligado só por botão (default off). Avalia os items da tab aberta e devolve-os
-// ordenados por valor desc, com a fonte do preço (guardado > poe.ninja >
-// pesos). Reusa o fetch de preços do `get_priced_stash_tab`.
-#[derive(serde::Serialize)]
-pub struct SellItem {
-    pub name: String,
-    pub type_line: String,
-    pub base_type: Option<String>,
-    pub icon: Option<String>,
-    pub frame_type: u8,
-    pub ilvl: u32,
-    pub stack_size: Option<u32>,
-    pub note: Option<String>,
-    pub value: f64,
-    pub source: String,
-}
-
-#[derive(serde::Serialize)]
-pub struct SellTabResult {
-    pub primary_currency: String,
-    pub items: Vec<SellItem>,
-    /// Items sem preço nenhum (nem guardado, nem ninja, nem pesos).
-    pub unpriced: usize,
-}
+// ---- Sell-finder / Wealth (M8) — tipos + cálculo em core::account::wealth ----
+pub use wealth::{AccountValueSnapshot, CachedSnapshot, SellItem, SellTabResult};
 
 #[tauri::command]
 pub async fn evaluate_tab_for_sale(app: AppHandle, id: String) -> Result<SellTabResult, String> {
@@ -140,38 +117,14 @@ pub async fn evaluate_tab_for_sale(app: AppHandle, id: String) -> Result<SellTab
     let client = state.http_client();
     let league = state.league.lock().unwrap().clone();
     let game = state.game.lock().unwrap().clone();
-
+    // HTTP primeiro; a `Connection` (não é `Sync`) só existe na parte
+    // síncrona, sem atravessar nenhum `.await` (senão o comando não é `Send`).
     let tab = stash::get_tab(&client, &access_token, &league, &id).await?;
     let ninja = pricing::cached_ninja_prices(&state.ninja_cache, &client, &league, &game).await?;
-    let primary_currency = ninja.primary_currency.clone();
-    let ds = pricing::dataset(&game);
     let stash_items = tab.items.unwrap_or_default();
-
-    let (mut items, unpriced) = crate::db::with_read(&app, |conn| {
-        let mut out: Vec<SellItem> = vec![];
-        let mut unpriced = 0usize;
-        for it in &stash_items {
-            match valuation::value_for_sale(conn, &game, it, &ninja.exchange, &ninja.item, &ninja.base_type, ds) {
-                Some((value, source)) => out.push(SellItem {
-                    name: if it.name.is_empty() { it.type_line.clone() } else { it.name.clone() },
-                    type_line: it.type_line.clone(),
-                    base_type: it.base_type.clone(),
-                    icon: it.icon.clone(),
-                    frame_type: it.frame_type,
-                    ilvl: it.ilvl,
-                    stack_size: it.stack_size,
-                    note: it.note.clone(),
-                    value,
-                    source,
-                }),
-                None => unpriced += 1,
-            }
-        }
-        Ok((out, unpriced))
-    })?;
-    items.sort_by(|a, b| b.value.total_cmp(&a.value));
-
-    Ok(SellTabResult { primary_currency, items, unpriced })
+    crate::db::with_read(&app, |conn| {
+        Ok(wealth::value_items_for_sale(conn, &game, &stash_items, &ninja))
+    })
 }
 
 // ---- Upgrades da stash (Personagens → Equipamento, painel direita) --------
@@ -268,6 +221,7 @@ pub async fn stash_upgrades(
                     stat_id: None,
                     value: None,
                     group: None,
+                    is_implicit: false,
                 })
                 .collect(),
             requirements: vec![],
@@ -429,16 +383,8 @@ pub async fn save_listing_price_check(
     Ok(value_chaos)
 }
 
-// Soma o valor de todas as tabs de tipos "currency-exchange" (ver
-// `pricing::EXCHANGE_STASH_TYPES` — currency, fragments, essences, div
-// cards, delirium, oils, ultimatum, breach splinters, expedition, ritual,
-// delve, não só "CurrencyStash") — escopo pedido pelo user: "todos os
-// items que possam ser trade pelo Currency Exchange contam como currency".
-// Fica dentro do rate limit real da GGG pro account:stashes (~30
-// pedidos/300s) porque só lê tabs desses tipos, não as ~250 duma conta
-// inteira. poe.ninja tem economia PoE1 e PoE2 (confirmado 2026-09-10,
-// `poe.ninja/poe2/api/...`) — mas `/stash` continua PoE1-only na GGG, por
-// isso o gate abaixo persiste até isso mudar, não é limitação do preço.
+// Soma o valor das tabs currency-exchange + items. Gate PoE1 fica aqui
+// (orquestração Tauri); o cálculo no core é agnóstico do jogo.
 #[tauri::command]
 pub async fn get_currency_value(app: AppHandle) -> Result<pricing::CurrencyValueResult, String> {
     let access_token = oauth::access_token(&app).await?;
@@ -450,217 +396,36 @@ pub async fn get_currency_value(app: AppHandle) -> Result<pricing::CurrencyValue
         return Err("stash só funciona em PoE1 por agora (API oficial da GGG é PoE1-only, ver SPEC.md M7) — troca o jogo em Settings".into());
     }
 
-    let all_tabs = stash::list_tabs(&client, &access_token, &league).await?;
-    // Currency-exchange + tabs de items genéricos (gems/maps/uniques/rares) —
-    // escopo pedido pelo user: contar também o que dá p/ vender, não só currency.
-    let value_tabs: Vec<stash::StashTab> = all_tabs
-        .into_iter()
-        .filter(|t| {
-            pricing::EXCHANGE_STASH_TYPES.contains(&t.type_line.as_str())
-                || pricing::ITEM_STASH_TYPES.contains(&t.type_line.as_str())
-        })
-        .collect();
-
-    let ninja =
-        pricing::cached_ninja_prices(&state.ninja_cache, &client, &league, &game).await?;
-    let result =
-        pricing::value_exchange_tabs(&client, &access_token, &league, &game, &value_tabs, &ninja)
-            .await?;
-
-    // Best-effort: um snapshot falhado (disco cheio, etc) não deve derrubar
-    // um cálculo que já correu (custou minutos de rate limit) — só regista.
-    let db = app.state::<DbState>();
-    if let Err(e) = save_value_snapshot(&db, &game, &league, &result) {
-        log::warn!("falha a guardar snapshot de valor da conta: {e}");
-    }
-
-    Ok(result)
-}
-
-#[derive(serde::Serialize)]
-pub struct AccountValueSnapshot {
-    pub taken_at: String,
-    pub total_primary: f64,
-    pub total_secondary: f64,
-    pub primary_currency: String,
-    pub secondary_currency: String,
-}
-
-// Grava o snapshot E o breakdown item-a-item (pedido do user: "não é só
-// guardado o valor final? e não o dos items também?") numa transação só —
-// ou os dois ficam gravados, ou nenhum (evita um snapshot "órfão" sem
-// items se a app fechar a meio, por exemplo).
-fn save_value_snapshot(
-    db: &DbState,
-    game: &str,
-    league: &str,
-    result: &pricing::CurrencyValueResult,
-) -> Result<(), String> {
-    let mut conn = db.0.lock().unwrap();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-    tx.execute(
-        "INSERT INTO account_value_snapshots
-            (game, league, total_primary, total_secondary, primary_currency, secondary_currency)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![
-            game,
-            league,
-            result.total_primary,
-            result.total_secondary,
-            result.primary_currency,
-            result.secondary_currency,
-        ],
+    let mut conn = crate::db::open(&app)?;
+    wealth::get_currency_value(
+        &client,
+        &access_token,
+        &league,
+        &game,
+        &state.ninja_cache,
+        &mut conn,
     )
-    .map_err(|e| e.to_string())?;
-    let snapshot_id = tx.last_insert_rowid();
-
-    for item in &result.items {
-        tx.execute(
-            "INSERT INTO account_value_snapshot_items
-                (snapshot_id, name, icon, quantity, unit_value, total_value)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                snapshot_id,
-                item.name,
-                item.icon,
-                item.quantity,
-                item.unit_value,
-                item.total_value
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    tx.commit().map_err(|e| e.to_string())
+    .await
 }
 
-// Histórico de valor da conta pra liga/jogo ativos (settings) — alimenta o
-// gráfico "evolução do valor da conta" na tab Stashes (pedido do user
-// 2026-09-11) e dá pra mostrar o último valor conhecido ao abrir a tab sem
-// forçar recálculo (que bate na trade API/poe.ninja/GGG, pode levar
-// minutos). Ordenado do mais antigo pro mais recente (ordem de gráfico).
 #[tauri::command]
 pub fn get_value_history(app: AppHandle) -> Result<Vec<AccountValueSnapshot>, String> {
     let state = app.state::<crate::price_check::PriceCheckState>();
     let league = state.league.lock().unwrap().clone();
     let game = state.game.lock().unwrap().clone();
-
     let db = app.state::<DbState>();
     let conn = db.0.lock().unwrap();
-    let mut stmt = conn
-        .prepare(
-            "SELECT taken_at, total_primary, total_secondary, primary_currency, secondary_currency
-             FROM account_value_snapshots
-             WHERE game = ?1 AND league = ?2
-             ORDER BY taken_at ASC",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let rows = stmt
-        .query_map(rusqlite::params![game, league], |row| {
-            Ok(AccountValueSnapshot {
-                taken_at: row.get(0)?,
-                total_primary: row.get(1)?,
-                total_secondary: row.get(2)?,
-                primary_currency: row.get(3)?,
-                secondary_currency: row.get(4)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
+    wealth::get_value_history(&conn, &game, &league)
 }
 
-#[derive(serde::Serialize)]
-pub struct CachedSnapshot {
-    pub taken_at: String,
-    pub total_primary: f64,
-    pub total_secondary: f64,
-    pub primary_currency: String,
-    pub secondary_currency: String,
-    pub items: Vec<pricing::PricedItem>,
-}
-
-// Snapshot mais recente + o breakdown item-a-item guardado com ele — dá pra
-// mostrar o mesmo detalhe de `get_currency_value` (não só o total) ao abrir
-// a tab, sem forçar recálculo. `None` se ainda não houver nenhum cálculo
-// guardado pra esta liga/jogo (user ainda não clicou "Calcular" nenhuma
-// vez).
 #[tauri::command]
 pub fn get_latest_snapshot(app: AppHandle) -> Result<Option<CachedSnapshot>, String> {
     let state = app.state::<crate::price_check::PriceCheckState>();
     let league = state.league.lock().unwrap().clone();
     let game = state.game.lock().unwrap().clone();
-
     let db = app.state::<DbState>();
     let conn = db.0.lock().unwrap();
-
-    let snapshot = conn
-        .query_row(
-            "SELECT id, taken_at, total_primary, total_secondary, primary_currency, secondary_currency
-             FROM account_value_snapshots
-             WHERE game = ?1 AND league = ?2
-             ORDER BY taken_at DESC
-             LIMIT 1",
-            rusqlite::params![game, league],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, f64>(2)?,
-                    row.get::<_, f64>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-
-    let Some((
-        snapshot_id,
-        taken_at,
-        total_primary,
-        total_secondary,
-        primary_currency,
-        secondary_currency,
-    )) = snapshot
-    else {
-        return Ok(None);
-    };
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT name, icon, quantity, unit_value, total_value
-             FROM account_value_snapshot_items
-             WHERE snapshot_id = ?1
-             ORDER BY total_value DESC",
-        )
-        .map_err(|e| e.to_string())?;
-    let items = stmt
-        .query_map(rusqlite::params![snapshot_id], |row| {
-            Ok(pricing::PricedItem {
-                name: row.get(0)?,
-                icon: row.get(1)?,
-                quantity: row.get(2)?,
-                unit_value: row.get(3)?,
-                total_value: row.get(4)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(Some(CachedSnapshot {
-        taken_at,
-        total_primary,
-        total_secondary,
-        primary_currency,
-        secondary_currency,
-        items,
-    }))
+    wealth::get_latest_snapshot(&conn, &game, &league)
 }
 
 // ---------- Personagens (tab Personagens, 2026-10-18) ----------
