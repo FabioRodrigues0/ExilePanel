@@ -97,4 +97,7 @@ distrobox enter exilepanel-dev -- bash -lc 'export PATH=$HOME/.rustup/toolchains
 - `Finished dev profile … in 8.49s` (exit 0), `CARGO_TARGET_DIR=$HOME/.cache/exilepanel-target`
 - Sem commit / sem `cargo run` / app e PoE do Fábio intactos
 
+### Commit
+- `4819acb` (sem push)
+
 FEITO
