@@ -25,7 +25,7 @@ cargo test --lib timeless      # parse + rolls + poe2_undying_hate_keystone_and_
 Ordem pedida (sem push): jewels UI **depois** de `05846c7` (core), **antes** do PHASE2 do t9c.
 
 - **`05846c7`** — core jewels + timeless
-- **(este commit)** — UI jewels: `attach_jewels` / hover / stats / anéis em `passive_tree`+`main` (sem tree_scan/click_allocate/heatmap/Pontos)
+- **`43b0635`** — UI jewels: `attach_jewels` / hover / stats / anéis em `passive_tree`+`main` (sem tree_scan/click_allocate/heatmap/Pontos)
 - PHASE2 — t9c em cima
 
 Sem push.
