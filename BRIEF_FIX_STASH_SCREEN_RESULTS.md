@@ -126,6 +126,13 @@ env `EXILEPANEL_START_STASH_TAB` p/ prints sem clicar. Sem desfazer 12:01.
 ### Build
 - `Finished dev profile … in 10.81s` — **EXIT:0**
   (`CARGO_TARGET_DIR=$HOME/.cache/exilepanel-target`)
-- Sem commit / sem `cargo run` / app do Fábio e PoE intactos.
+- Sem `cargo run` / app do Fábio e PoE intactos.
+
+### Commit
+- `8777bcb` `feat(stash): grid, icons, rarity, auto-tab (BRIEF_FIX_STASH_SCREEN)`
+- Só ficheiros B (stash_screen, wealth, select, valued_item_list, item_grid,
+  item_icon, bar_chart, stat_card, briefs). **Sem** `main.rs` (partilhado com
+  t8t), **sem** items/upgrades_panel/upgrade_*, **sem** overview / .impeccable.
+- Sem push.
 
 FEITO
