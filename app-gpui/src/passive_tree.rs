@@ -1075,13 +1075,102 @@ impl PassiveTree {
         self.imported_allocated = self.allocated_set();
     }
 
+    /// `(usados main, usados ascendancy)`.
+    pub fn point_counts(&self) -> (usize, usize) {
+        core::passive_path::count_points(&self.graph, &self.allocated_set())
+    }
 
+    /// Ascendancies presentes nos nós carregados (= visíveis).
+    pub fn visible_asc_set(&self) -> HashSet<String> {
+        self.nodes
+            .iter()
+            .filter_map(|n| n.asc.clone())
+            .collect()
+    }
+
+    /// Clique: aloca caminho inteiro **ou** desaloca nó + órfãos.
+    /// Nunca desaloca `class_start`. Devolve `(added, removed)` pob_ids.
+    pub fn click_allocate(&mut self, idx: usize) -> Option<(Vec<i64>, Vec<i64>)> {
+        let n = self.nodes.get(idx)?;
+        if n.raw_type == "class_start" {
+            return None;
+        }
+        let alloc = self.allocated_set();
+        let start =
+            core::passive_path::find_start(&self.graph, &alloc, self.class_index);
+        let by_pob: HashMap<i64, usize> =
+            self.nodes.iter().map(|x| (x.pob_id, x.id)).collect();
+
+        if n.allocated {
+            // Nunca desalocar o start da classe.
+            if Some(n.pob_id) == start {
+                return None;
+            }
+            let dep = core::passive_path::remove_dependents(
+                &self.graph,
+                &alloc,
+                start,
+                n.pob_id,
+            );
+            let removed: Vec<i64> = dep
+                .into_iter()
+                .filter(|id| Some(*id) != start)
+                .collect();
+            for id in &removed {
+                if let Some(&li) = by_pob.get(id) {
+                    if let Some(node) = self.nodes.get_mut(li) {
+                        node.allocated = false;
+                    }
+                }
+            }
+            Some((Vec::new(), removed))
+        } else {
+            let path =
+                core::passive_path::add_path(&self.graph, &alloc, n.pob_id);
+            let mut added = Vec::new();
+            for id in path {
+                if alloc.contains(&id) {
+                    continue;
+                }
+                if let Some(&li) = by_pob.get(&id) {
+                    if let Some(node) = self.nodes.get_mut(li) {
+                        if !node.allocated {
+                            node.allocated = true;
+                            added.push(id);
+                        }
+                    }
+                }
+            }
+            Some((added, Vec::new()))
+        }
+    }
+
+    /// Volta à alocação do load. Devolve `(added, removed)` vs estado anterior.
+    pub fn reset_to_imported(&mut self) -> (Vec<i64>, Vec<i64>) {
+        let want = self.imported_allocated.clone();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for n in &mut self.nodes {
+            let should = want.contains(&n.pob_id);
+            if n.allocated && !should {
+                n.allocated = false;
+                removed.push(n.pob_id);
+            } else if !n.allocated && should {
+                n.allocated = true;
+                added.push(n.pob_id);
+            }
+        }
+        (added, removed)
+    }
 
     /// `preview`: índices locais a realçar + `true`=alocar / `false`=remover.
+    /// `power_heat`: `(idx local, valor)` — positivo=ganho (verde), alocado
+    /// usa valor positivo = «quanto perdes» (laranja). Intensidade ∝ |v|/max.
     pub fn render(
         &self,
         th: &Theme,
         preview: Option<&(Vec<usize>, bool)>,
+        power_heat: Option<&[(usize, f32)]>,
     ) -> impl IntoElement {
         let (minx, miny, scale, pad) = self.fit_params();
         let panx = self.pan.x;
@@ -1145,7 +1234,16 @@ impl PassiveTree {
             }
         }
 
-        // (cx, cy, sz, color, icon_key, frame_key, ring)
+        // Heatmap: mapa idx→valor; max abs p/ normalizar.
+        let heat_map: HashMap<usize, f32> = power_heat
+            .map(|rows| rows.iter().copied().collect())
+            .unwrap_or_default();
+        let heat_max = heat_map
+            .values()
+            .map(|v| v.abs())
+            .fold(0.0_f32, f32::max);
+
+        // (cx, cy, sz, color, icon_key, frame_key, ring, heat)
         let mut node_dots: Vec<(
             f32,
             f32,
@@ -1154,6 +1252,7 @@ impl PassiveTree {
             Option<Arc<str>>,
             Option<Arc<str>>,
             bool,
+            Option<Hsla>,
         )> = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
             let sz = Self::fallback_dot_size(n);
@@ -1183,7 +1282,27 @@ impl PassiveTree {
                 }
             }
             let ring = preview_set.contains(&n.id);
-            node_dots.push((cx, cy, sz, color, ik, fk, ring));
+            // --- power heatmap ---
+            let heat = if heat_max > 0.0 {
+                heat_map.get(&n.id).and_then(|&pv| {
+                    if pv == 0.0 {
+                        return None;
+                    }
+                    let k = (pv.abs() / heat_max).min(1.0);
+                    let a = 0.18 + 0.62 * k;
+                    // Alocado: laranja. Não alocado: verde ganho / vermelho perda.
+                    Some(if n.allocated {
+                        hsla(0.08, 0.95, 0.55, a)
+                    } else if pv > 0.0 {
+                        hsla(0.36, 0.72, 0.55, a)
+                    } else {
+                        hsla(0.02, 0.85, 0.55, a)
+                    })
+                })
+            } else {
+                None
+            };
+            node_dots.push((cx, cy, sz, color, ik, fk, ring, heat));
         }
 
         // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado
@@ -1351,9 +1470,21 @@ impl PassiveTree {
                 }
 
                 // 3) Ícones + molduras (ou dots se LOD) + anel de preview
-                for (cx, cy, sz, color, icon_key, frame_key, ring) in &node_dots {
+                //    (+ heatmap de power sob o ícone)
+                for (cx, cy, sz, color, icon_key, frame_key, ring, heat) in &node_dots {
                     if !vis(*cx, *cy) {
                         continue;
+                    }
+                    // --- power heatmap ---
+                    if let Some(hc) = heat {
+                        let rr = (sz * 0.85).max(7.0);
+                        let b = Bounds::new(
+                            point(o.x + px(*cx - rr), o.y + px(*cy - rr)),
+                            size(px(rr * 2.0), px(rr * 2.0)),
+                        );
+                        let mut q = fill(b, *hc);
+                        q.corner_radii = Corners::all(px(rr));
+                        window.paint_quad(q);
                     }
                     let mut drew = false;
                     if let Some(k) = icon_key {
