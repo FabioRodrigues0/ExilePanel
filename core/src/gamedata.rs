@@ -1211,6 +1211,130 @@ pub fn node_power_compute(
     Ok(crate::calc::contribution_deltas(&with, &base, g, n.as_deref(), p.as_deref()))
 }
 
+/// Faz parse do `owner_id` de uma runa/idol: `"<item_id>|<socket>"`.
+/// Devolve `Err` se faltar `|` ou o socket não for número inteiro.
+pub fn parse_rune_owner(owner_id: &str) -> Result<(&str, i64), String> {
+    let (item_id, socket_str) = owner_id.split_once('|').ok_or("runa sem item")?;
+    let socket: i64 = socket_str.parse().map_err(|_| "socket inválido".to_string())?;
+    Ok((item_id, socket))
+}
+
+/// Escolhe a skill de referência para medir a contribuição de uma fonte.
+///
+/// Prioridade:
+/// (a) `skill_group` fornecido → usa-o diretamente.
+/// (b) `owner_type == "support"` sem grupo → a skill que contém o support
+///     (`base.skills[].supports[].id == owner_id`).
+/// (c) Senão → `top_skill(&base)` (maior headline).
+///
+/// Devolve `(group, skill_name, skill_part)`.
+pub fn reference_skill(
+    base: &crate::calc::CalcResult,
+    owner_type: &str,
+    owner_id: &str,
+    skill_group: Option<i64>,
+    skill_name: Option<&str>,
+    skill_part: Option<&str>,
+) -> (Option<i64>, Option<String>, Option<String>) {
+    if let Some(g) = skill_group {
+        return (Some(g), skill_name.map(str::to_string), skill_part.map(str::to_string));
+    }
+    if owner_type == "support" {
+        if let Some(found) = base
+            .skills
+            .iter()
+            .find(|s| s.supports.iter().any(|x| x.id.as_deref() == Some(owner_id)))
+        {
+            return (Some(found.group), Some(found.name.clone()), found.part.clone());
+        }
+    }
+    crate::calc::top_skill(base)
+        .map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p))
+}
+
+/// Contribuição de uma fonte (item / support / runa) para a build: difere o
+/// cálculo base do cálculo sem essa fonte e devolve os `StatDelta` ordenados
+/// (maiores primeiro), prontos para o hover verde/vermelho.
+///
+/// Porta de `src-tauri::gamedata::source_contribution` sem `AppHandle`: recebe
+/// as conexões (user DB + game DB) direto. Regras obrigatórias (idênticas ao
+/// Tauri):
+///   * runa/idol (`owner_type == "rune"`, `owner_id = "<item>|<socket>"`):
+///     exclui TODAS as runas do item (`("runes", item_id)`) e volta a pôr as
+///     das restantes runas desse item via `rune_lines_for` + clean/template/numbers.
+///   * support sem grupo explícito (`skill_group == None`): mede-se na SUA
+///     própria skill (a que a contém em `base.skills[].supports[].id`).
+///   * sem pin: skill de referência = `top_skill(&base)` (maior headline).
+#[allow(clippy::too_many_arguments)]
+pub fn source_contribution(
+    cache: &BaseCache,
+    conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    name: &str,
+    owner_type: &str,
+    owner_id: &str,
+    skill_group: Option<i64>,
+    skill_name: Option<&str>,
+    skill_part: Option<&str>,
+    weapon_set: i64,
+) -> Result<Vec<crate::calc::StatDelta>, String> {
+    use crate::account::character_link::{clean, numbers, template};
+
+    let base = base_calc(cache, conn, game_db, game, name, weapon_set)?;
+
+    // Uma runa/idol agrega as runas do item: tira-se TODAS e voltam-se a pôr
+    // as das OUTRAS runas desse item. Não simplificar.
+    let mut added = crate::calc::Extra::default();
+    let exclude = if owner_type == "rune" {
+        let (item_id, socket) = parse_rune_owner(owner_id)?;
+        let item = saved_item(conn, game, name, item_id)?;
+        for r in item["socketedItems"].as_array().into_iter().flatten() {
+            if r["socket"].as_i64() == Some(socket) {
+                continue;
+            }
+            let rname = r["typeLine"].as_str().or(r["baseType"].as_str()).unwrap_or_default();
+            for (text, bonded) in rune_lines_for(game_db, game, &item, rname) {
+                let text = clean(&text);
+                let tpl = template(&text);
+                let vals =
+                    serde_json::to_string(&numbers(&text)).unwrap_or_else(|_| "[]".into());
+                added.rows.push((
+                    "item".into(),
+                    item_id.to_string(),
+                    if bonded { "bonded" } else { "rune" }.into(),
+                    text,
+                    tpl,
+                    vals,
+                ));
+            }
+        }
+        ("runes".to_string(), item_id.to_string())
+    } else {
+        (owner_type.to_string(), owner_id.to_string())
+    };
+
+    // Skill de referência — via fn pura (testável sem BD).
+    let (g, n, p) = reference_skill(base.as_ref(), owner_type, owner_id, skill_group, skill_name, skill_part);
+
+    let without = crate::calc::calculate_ex_added(
+        conn,
+        game_db,
+        game,
+        name,
+        weapon_set,
+        std::slice::from_ref(&exclude),
+        &added,
+    )?;
+    Ok(crate::calc::contribution_deltas(
+        &base,
+        &without,
+        g,
+        n.as_deref(),
+        p.as_deref(),
+    ))
+}
+
 /// mod_id substrings that mark a trade hash's band as an off-ladder variant
 /// (unique rolls, jewel-only bands, grafts, corrupted/essence/synthesis/fractured
 /// crafts). These share a hash with the normal tiers but have bands that do not
@@ -1507,5 +1631,289 @@ mod classifier_tests {
         // Dano/DoT: sem stat aditivo único → None (o resumo global trata).
         assert_eq!(line_char_stat("+40% to Damage over Time Multiplier"), None);
         assert_eq!(line_char_stat("Adds 60 to 140 Fire Damage"), None);
+    }
+}
+
+#[cfg(test)]
+mod contrib_tests {
+    use super::*;
+    use crate::calc::{CalcResult, Stat};
+    use std::collections::HashMap;
+
+    fn stat(value: f64) -> Stat {
+        Stat { value, breakdown: vec![] }
+    }
+
+    // ── helpers para construir CalcResult sintéticos ──────────────────────
+
+    fn empty_result() -> CalcResult {
+        CalcResult {
+            game: "poe2".into(),
+            character: "Test".into(),
+            class: "Ranger".into(),
+            base_class: None,
+            ascendancy: None,
+            level: 1,
+            league: None,
+            weapon_set: 1,
+            linked_at: None,
+            stats: HashMap::new(),
+            weapons: vec![],
+            skills: vec![],
+            config: vec![],
+            notes: vec![],
+            flasks: vec![],
+            ignored: vec![],
+            lines_used: 0,
+            auto_found: Default::default(),
+            buffs: vec![],
+        }
+    }
+
+    fn with_stats(mut r: CalcResult, entries: &[(&str, f64)]) -> CalcResult {
+        for (k, v) in entries {
+            r.stats.insert((*k).into(), stat(*v));
+        }
+        r
+    }
+
+    fn make_skill_out(group: i64, name: &str) -> crate::calc::skills::SkillOut {
+        crate::calc::skills::SkillOut {
+            group,
+            name: name.into(),
+            level: 1,
+            quality: 0,
+            source: None,
+            kind: "spell".into(),
+            types: vec![],
+            icon: None,
+            description: None,
+            stat_lines: vec![],
+            supports: vec![],
+            hand: None,
+            damage: vec![],
+            stats: HashMap::new(),
+            notes: vec![],
+            part: None,
+            parent: name.into(),
+            wrong_set: false,
+            weapon_set: None,
+            bound_set: None,
+        }
+    }
+
+    fn make_skill_with_dps(group: i64, name: &str, dps: f64) -> crate::calc::skills::SkillOut {
+        let mut s = make_skill_out(group, name);
+        s.stats.insert("CombinedDPS".into(), stat(dps));
+        s
+    }
+
+    fn make_support_out(id: &str) -> crate::calc::skills::SupportOut {
+        crate::calc::skills::SupportOut {
+            name: id.into(),
+            id: Some(id.into()),
+            level: 1,
+            level_bonus: vec![],
+            applies: true,
+            minion: false,
+        }
+    }
+
+    // ── parse_rune_owner ─────────────────────────────────────────────────
+
+    #[test]
+    fn rune_parse_ok() {
+        let (item, socket) = parse_rune_owner("abc123|2").unwrap();
+        assert_eq!(item, "abc123");
+        assert_eq!(socket, 2);
+    }
+
+    #[test]
+    fn rune_parse_no_pipe() {
+        assert!(parse_rune_owner("abc123").is_err());
+    }
+
+    #[test]
+    fn rune_parse_bad_socket() {
+        assert!(parse_rune_owner("abc123|notanumber").is_err());
+    }
+
+    #[test]
+    fn rune_parse_zero_socket() {
+        let (_, socket) = parse_rune_owner("item|0").unwrap();
+        assert_eq!(socket, 0);
+    }
+
+    // ── reference_skill ──────────────────────────────────────────────────
+
+    /// (a) skill_group fornecido → usa-o diretamente, ignora tudo o resto.
+    #[test]
+    fn ref_skill_explicit_group() {
+        let base = empty_result();
+        let (g, n, p) = reference_skill(
+            &base,
+            "item",
+            "someitem",
+            Some(42),
+            Some("Fireball"),
+            Some("part2"),
+        );
+        assert_eq!(g, Some(42));
+        assert_eq!(n.as_deref(), Some("Fireball"));
+        assert_eq!(p.as_deref(), Some("part2"));
+    }
+
+    /// (b) support sem grupo → encontra a skill que o contém.
+    #[test]
+    fn ref_skill_support_no_group_finds_containing_skill() {
+        let mut base = empty_result();
+        let mut skill = make_skill_out(7, "Lightning Arrow");
+        skill.supports.push(make_support_out("supp_gem_id_xyz"));
+        base.skills.push(skill);
+
+        let (g, n, p) = reference_skill(
+            &base,
+            "support",
+            "supp_gem_id_xyz",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(g, Some(7));
+        assert_eq!(n.as_deref(), Some("Lightning Arrow"));
+        assert!(p.is_none());
+    }
+
+    /// (b) support sem grupo mas o support não está em nenhuma skill → cai em top_skill.
+    #[test]
+    fn ref_skill_support_no_group_no_containing_skill_falls_back_to_top() {
+        let mut base = empty_result();
+        base.skills.push(make_skill_with_dps(3, "Galvanic Shards", 50_000.0));
+
+        let (g, n, _) = reference_skill(
+            &base,
+            "support",
+            "ghost_support_id",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(g, Some(3));
+        assert_eq!(n.as_deref(), Some("Galvanic Shards"));
+    }
+
+    /// (c) item (não support) sem grupo → top_skill.
+    #[test]
+    fn ref_skill_item_no_group_uses_top_skill() {
+        let mut base = empty_result();
+        base.skills.push(make_skill_with_dps(1, "LowDPS", 1_000.0));
+        base.skills.push(make_skill_with_dps(2, "HighDPS", 99_000.0));
+
+        let (g, n, _) = reference_skill(&base, "item", "helm_id", None, None, None);
+        assert_eq!(g, Some(2));
+        assert_eq!(n.as_deref(), Some("HighDPS"));
+    }
+
+    /// (c) sem skills → group None.
+    #[test]
+    fn ref_skill_no_skills_returns_none() {
+        let base = empty_result();
+        let (g, n, p) = reference_skill(&base, "item", "x", None, None, None);
+        assert!(g.is_none());
+        assert!(n.is_none());
+        assert!(p.is_none());
+    }
+
+    // ── contribution_deltas (puro, sem BD) ───────────────────────────────
+
+    /// Ganho positivo → delta > 0.
+    #[test]
+    fn deltas_gain_positive() {
+        let base = with_stats(empty_result(), &[("Life", 2000.0), ("Mana", 500.0)]);
+        let without = with_stats(empty_result(), &[("Life", 1800.0), ("Mana", 500.0)]);
+        let d = crate::calc::contribution_deltas(&base, &without, None, None, None);
+        let life = d.iter().find(|x| x.stat == "Life").expect("Life delta");
+        assert!(life.delta > 0.0, "delta deve ser positivo (ganho)");
+        assert_eq!(life.base, 2000.0);
+    }
+
+    /// Perda → delta < 0.
+    #[test]
+    fn deltas_loss_negative() {
+        let base = with_stats(empty_result(), &[("Armour", 1000.0)]);
+        let without = with_stats(empty_result(), &[("Armour", 1500.0)]);
+        let d = crate::calc::contribution_deltas(&base, &without, None, None, None);
+        let arm = d.iter().find(|x| x.stat == "Armour").expect("Armour delta");
+        assert!(arm.delta < 0.0, "delta deve ser negativo (perda)");
+    }
+
+    /// Stats sem diferença não aparecem no resultado.
+    #[test]
+    fn deltas_no_change_omitted() {
+        let base = with_stats(empty_result(), &[("Life", 1000.0), ("Mana", 300.0)]);
+        let without = with_stats(empty_result(), &[("Life", 800.0), ("Mana", 300.0)]);
+        let d = crate::calc::contribution_deltas(&base, &without, None, None, None);
+        assert!(
+            d.iter().all(|x| x.stat != "Mana"),
+            "Mana não mudou — não devia aparecer"
+        );
+    }
+
+    /// Ordenação: maiores % primeiro.
+    #[test]
+    fn deltas_sorted_by_magnitude() {
+        // Life perde 1000 (50%), Armour perde 100 (20%).
+        let base = with_stats(empty_result(), &[("Life", 2000.0), ("Armour", 500.0)]);
+        let without = with_stats(empty_result(), &[("Life", 1000.0), ("Armour", 400.0)]);
+        let d = crate::calc::contribution_deltas(&base, &without, None, None, None);
+        assert!(!d.is_empty());
+        if d.len() >= 2 {
+            assert!(d[0].pct.abs() >= d[1].pct.abs());
+        }
+    }
+
+    /// Dedupe: skill stat e global homónimo → só aparece uma vez.
+    #[test]
+    fn deltas_dedupe() {
+        let mut base = empty_result();
+        let mut without = empty_result();
+        base.stats.insert("CritChance".into(), stat(20.0));
+        without.stats.insert("CritChance".into(), stat(10.0));
+        let mut sk_base = make_skill_with_dps(1, "Skill", 1000.0);
+        sk_base.stats.insert("CritChance".into(), stat(20.0));
+        base.skills.push(sk_base);
+        let mut sk_without = make_skill_with_dps(1, "Skill", 500.0);
+        sk_without.stats.insert("CritChance".into(), stat(10.0));
+        without.skills.push(sk_without);
+
+        let d = crate::calc::contribution_deltas(&base, &without, Some(1), Some("Skill"), None);
+        let crit_count = d.iter().filter(|x| x.stat == "CritChance").count();
+        assert_eq!(crit_count, 1, "CritChance não deve aparecer duas vezes");
+    }
+
+    /// `pct` com base 0 → deve devolver 0 (sem divisão por zero / NaN).
+    #[test]
+    fn deltas_pct_zero_base() {
+        // Stat só existe no without → base=0, pct deve ser 0 (não NaN/inf).
+        let base2 = empty_result();
+        let without2 = with_stats(empty_result(), &[("SomeNewStat", 50.0)]);
+        let d = crate::calc::contribution_deltas(&base2, &without2, None, None, None);
+        if let Some(entry) = d.iter().find(|x| x.stat == "SomeNewStat") {
+            assert_eq!(entry.pct, 0.0, "pct com base 0 deve ser 0");
+            assert!(!entry.pct.is_nan(), "pct não deve ser NaN");
+        }
+    }
+
+    /// Skill de referência inexistente → só globais (nenhum resultado de skill).
+    #[test]
+    fn deltas_nonexistent_ref_skill_only_globals() {
+        let base = with_stats(empty_result(), &[("Life", 2000.0)]);
+        let without = with_stats(empty_result(), &[("Life", 1000.0)]);
+        // Passa grupo que não existe em nenhum resultado.
+        let d = crate::calc::contribution_deltas(&base, &without, Some(99), Some("GhostSkill"), None);
+        // Life (global) deve aparecer mesmo sem a skill.
+        assert!(d.iter().any(|x| x.stat == "Life"), "Life global deve aparecer");
+        // Não deve haver stats de skill pois a skill não existe.
+        assert!(!d.iter().any(|x| x.stat == "CombinedDPS"));
     }
 }

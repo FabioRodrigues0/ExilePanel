@@ -3,6 +3,7 @@ pub mod character_link;
 pub mod pob_import;
 pub mod pricing;
 pub mod stash;
+pub mod upgrades;
 pub mod valuation;
 pub mod wealth;
 

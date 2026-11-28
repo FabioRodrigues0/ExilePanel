@@ -1,0 +1,436 @@
+//! Painel de upgrades do stash — Stashes (completo) + Items (por slot).
+
+use std::sync::Arc;
+
+use core::account::pricing::{EXCHANGE_STASH_TYPES, ITEM_STASH_TYPES};
+use core::account::stash::StashTab;
+use core::account::upgrades::{upgrade_score, UpgradeItem};
+use core::build_view::{ItemView, ModLineView};
+use gpui::{div, prelude::*, px, AnyElement, Context, Entity, IntoElement, SharedString};
+use ui::{
+    badge, button, error_text, muted_hint, panel_container, spinner, upgrade_badge, upgrade_card,
+    upgrade_list, UpgradeBadgeData, UpgradeCardData, UpgradeCardTooltip, UpgradeDeltaLine,
+    UpgradeListState, FONT,
+};
+use ui::theme::Theme;
+
+use crate::items_screen::ItemTip;
+use crate::stash_screen::{TabsLoad, UpgradesLoad};
+use crate::ExileApp;
+
+/// Tabs com gear (não currency/map/fragment/…). A 1ª tab do Fábio é `$$`
+/// CurrencyStash — varrer só essa dava sempre lista vazia.
+pub fn upgrade_scan_tab_ids(tabs: &[StashTab]) -> Vec<String> {
+    tabs.iter()
+        .filter(|t| is_upgrade_scan_tab(t))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+fn is_upgrade_scan_tab(t: &StashTab) -> bool {
+    let ty = t.type_line.as_str();
+    if ty.is_empty() || ty == "Folder" {
+        return false;
+    }
+    if EXCHANGE_STASH_TYPES.contains(&ty) {
+        return false;
+    }
+    // Maps/gems não trazem upgrades de equipamento.
+    if matches!(ty, "MapStash" | "GemStash") {
+        return false;
+    }
+    ITEM_STASH_TYPES.contains(&ty)
+        || matches!(
+            ty,
+            "PremiumStash" | "NormalStash" | "QuadStash" | "UniqueStash" | "FlaskStash"
+        )
+}
+
+fn rarity_from_frame(frame: u8) -> &'static str {
+    match frame {
+        1 => "magic",
+        2 => "rare",
+        3 | 9 => "unique",
+        _ => "normal",
+    }
+}
+
+fn push_mod_texts(out: &mut Vec<ModLineView>, kind: &str, texts: &[String], start: &mut i64) {
+    for text in texts {
+        out.push(ModLineView {
+            line_index: *start,
+            kind: kind.to_string(),
+            text: text.clone(),
+            template: text.clone(),
+            values: "[]".into(),
+            active: true,
+        });
+        *start += 1;
+    }
+}
+
+/// `UpgradeItem` → `ItemView` p/ reutilizar `ItemTip` (sem contrib).
+fn upgrade_to_item_view(u: &UpgradeItem, idx: usize) -> ItemView {
+    let mut mods = Vec::new();
+    let mut i = 0i64;
+    push_mod_texts(&mut mods, "implicit", &u.implicit_mods, &mut i);
+    push_mod_texts(&mut mods, "explicit", &u.explicit_mods, &mut i);
+    let named = !u.name.is_empty() && u.name != u.type_line;
+    ItemView {
+        item_id: format!("upg:{idx}:{}", u.name),
+        slot: u.slot.clone(),
+        rarity: Some(rarity_from_frame(u.frame_type).to_string()),
+        name: named.then(|| u.name.clone()),
+        base_type: u
+            .base_type
+            .clone()
+            .or_else(|| Some(u.type_line.clone())),
+        ilvl: Some(u.ilvl as i64),
+        quality: None,
+        corrupted: false,
+        icon: u.icon.clone(),
+        properties: vec![],
+        requirements: vec![],
+        mods,
+        container: "pool".into(),
+        x: None,
+    }
+}
+
+fn icon_cached_path(raw: Option<&str>) -> Option<std::path::PathBuf> {
+    raw.and_then(crate::icons::resolve)
+        .and_then(|r| crate::icons::cached(&r))
+}
+
+fn upgrade_tip(u: &UpgradeItem, idx: usize, host: Entity<ExileApp>) -> UpgradeCardTooltip {
+    let tip = upgrade_to_item_view(u, idx);
+    Arc::new(move |_window, app| {
+        let th = host.read_with(app, |exile, _| exile.theme.clone());
+        let tip = tip.clone();
+        app.new(|cx| ItemTip::new(tip, th, None, "", None, cx))
+            .into()
+    })
+}
+
+fn card_data_at(
+    u: &UpgradeItem,
+    idx: usize,
+    host: Option<&Entity<ExileApp>>,
+) -> UpgradeCardData {
+    let deltas: Vec<UpgradeDeltaLine> = u
+        .deltas
+        .iter()
+        .filter(|d| d.delta.abs() > 0.05)
+        .take(8)
+        .map(|d| UpgradeDeltaLine {
+            stat: SharedString::from(d.stat.clone()),
+            delta_i: d.delta.round() as i32,
+        })
+        .collect();
+    UpgradeCardData {
+        id: SharedString::from(format!("upg-card-{idx}-{}", u.name)),
+        name: SharedString::from(u.name.clone()),
+        rarity: SharedString::from(rarity_from_frame(u.frame_type)),
+        slot: u.slot.as_ref().map(|s| SharedString::from(s.clone())),
+        replaces: u
+            .replaces_name
+            .as_ref()
+            .map(|s| SharedString::from(s.clone())),
+        deltas,
+        lines_matched: u.lines_matched,
+        lines_total: u.lines_total,
+        icon_path: icon_cached_path(u.icon.as_deref()),
+        tooltip: host.map(|h| upgrade_tip(u, idx, h.clone())),
+    }
+}
+
+/// Lista filtrada por slot no detalhe de Items (substitui o placeholder).
+pub fn for_slot(
+    th: &Theme,
+    slot: Option<&str>,
+    snap: &UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    // `snap` vem por referência do ExileApp::render — não ler a entidade
+    // aqui (panic: ExileApp já está em update durante o render).
+
+    let mut col = div().flex().flex_col().gap_1().pt_1();
+    col = col.child(
+        div()
+            .text_color(th.ramp_2)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .child("Upgrades do stash"),
+    );
+
+    match snap {
+        UpgradesLoad::Idle => {
+            col = col.child(muted_hint(
+                th,
+                "A app procura upgrades sozinha quando as tabs estão prontas.",
+            ));
+            col = col.child(
+                div()
+                    .id("items-slot-find-upgrades")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        start_items_upgrade_search(app, cx);
+                    }))
+                    .child(button(th, "Actualizar upgrades", true)),
+            );
+        }
+        UpgradesLoad::Loading => {
+            col = col.child(spinner(th, Some("A procurar upgrades…")));
+        }
+        UpgradesLoad::Err(e) => {
+            col = col.child(error_text(th, e.clone()));
+        }
+        UpgradesLoad::Done(items) => {
+            let filtered: Vec<&UpgradeItem> = match slot {
+                Some(s) => items
+                    .iter()
+                    .filter(|u| u.slot.as_deref() == Some(s))
+                    .collect(),
+                None => items.iter().collect(),
+            };
+            if filtered.is_empty() {
+                col = col.child(muted_hint(
+                    th,
+                    "Nenhum upgrade para este slot na última pesquisa.",
+                ));
+            } else {
+                col = col.child(
+                    badge(
+                        th,
+                        format!("{} neste slot", filtered.len()),
+                        Some(th.ok),
+                    ),
+                );
+                let host = cx.entity();
+                for (i, u) in filtered.iter().take(8).enumerate() {
+                    col = col.child(upgrade_card(th, &card_data_at(u, i, Some(&host))));
+                }
+            }
+        }
+    }
+
+    col.into_any_element()
+}
+
+// ── Items: indicadores por slot + painel «Upgrades sugeridos» ───────────────
+
+fn best_gain_label(u: &UpgradeItem) -> SharedString {
+    let score = upgrade_score(&u.deltas);
+    let stat = u
+        .deltas
+        .iter()
+        .find(|d| d.stat == "CombinedDPS")
+        .map(|d| d.stat.as_str())
+        .or_else(|| {
+            u.deltas
+                .iter()
+                .filter(|d| d.delta > 0.0)
+                .max_by(|a, b| a.delta.total_cmp(&b.delta))
+                .map(|d| d.stat.as_str())
+        })
+        .unwrap_or("gain");
+    SharedString::from(format!("+{:.0} {stat}", score))
+}
+
+/// Dados do badge para um slot (None = sem upgrades nesse slot / sem Done).
+pub fn slot_badge_data(slot: &str, snap: &UpgradesLoad) -> Option<UpgradeBadgeData> {
+    let UpgradesLoad::Done(items) = snap else {
+        return None;
+    };
+    let mut for_slot: Vec<&UpgradeItem> = items
+        .iter()
+        .filter(|u| u.slot.as_deref() == Some(slot))
+        .collect();
+    if for_slot.is_empty() {
+        return None;
+    }
+    for_slot.sort_by(|a, b| upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas)));
+    let best = for_slot[0];
+    let tip_lines: Vec<SharedString> = for_slot
+        .iter()
+        .take(5)
+        .map(|u| {
+            SharedString::from(format!(
+                "{} · {}",
+                u.name,
+                best_gain_label(u)
+            ))
+        })
+        .collect();
+    Some(UpgradeBadgeData {
+        count: for_slot.len(),
+        best_gain_label: best_gain_label(best),
+        tip_lines,
+    })
+}
+
+/// Tooltip simples (lista de linhas) p/ o badge do slot.
+struct UpgradeBadgeTip {
+    th: Theme,
+    title: SharedString,
+    lines: Vec<SharedString>,
+}
+
+impl gpui::Render for UpgradeBadgeTip {
+    fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .bg(self.th.bg_0)
+            .border_1()
+            .border_color(self.th.line_2)
+            .rounded_xs()
+            .px_2()
+            .py_1()
+            .max_w(px(280.0))
+            .child(
+                div()
+                    .text_color(self.th.c_rare)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(self.title.clone()),
+            );
+        for line in &self.lines {
+            col = col.child(
+                div()
+                    .text_color(self.th.fg_0)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(line.clone()),
+            );
+        }
+        col
+    }
+}
+
+/// Badge «▲ N» no canto do slot; hover = top upgrades desse slot.
+pub fn slot_upgrade_badge(
+    th: &Theme,
+    slot: &str,
+    snap: &UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+) -> Option<AnyElement> {
+    let data = slot_badge_data(slot, snap)?;
+    let tip_title = SharedString::from(format!(
+        "{} · melhor {}",
+        data.count,
+        data.best_gain_label
+    ));
+    let tip_lines = data.tip_lines.clone();
+    let th_tip = th.clone();
+    let _ = cx; // tooltip usa App, não Context<ExileApp>
+    Some(
+        div()
+            .id(SharedString::from(format!("upg-badge-{slot}")))
+            .child(upgrade_badge(th, &data))
+            .tooltip(move |_w, app| {
+                let th = th_tip.clone();
+                let title = tip_title.clone();
+                let lines = tip_lines.clone();
+                app.new(|_| UpgradeBadgeTip {
+                    th,
+                    title,
+                    lines,
+                })
+                .into()
+            })
+            .into_any_element(),
+    )
+}
+
+const SUGGESTED_TOP_N: usize = 12;
+
+fn list_state_from_load(
+    game: &str,
+    tabs: &TabsLoad,
+    upgrades: &UpgradesLoad,
+    host: &Entity<ExileApp>,
+) -> UpgradeListState {
+    if game != "poe1" || matches!(tabs, TabsLoad::BlockedPoE2) {
+        return UpgradeListState::Blocked(SharedString::from(
+            "API de stash PoE2 ainda fechada — upgrades só em PoE1 por agora.",
+        ));
+    }
+    match upgrades {
+        UpgradesLoad::Idle => UpgradeListState::NotSearched,
+        UpgradesLoad::Loading => UpgradeListState::Loading,
+        UpgradesLoad::Err(e) => UpgradeListState::Error(SharedString::from(e.clone())),
+        UpgradesLoad::Done(items) if items.is_empty() => UpgradeListState::Empty,
+        UpgradesLoad::Done(items) => {
+            let cards: Vec<UpgradeCardData> = items
+                .iter()
+                .take(SUGGESTED_TOP_N)
+                .enumerate()
+                .map(|(i, u)| card_data_at(u, i, Some(host)))
+                .collect();
+            UpgradeListState::Ready {
+                total: items.len(),
+                cards,
+            }
+        }
+    }
+}
+
+/// Refresh manual (o auto-scan corre em `ExileApp::ensure_upgrades_scan`).
+fn start_items_upgrade_search(app: &mut ExileApp, cx: &mut Context<ExileApp>) {
+    app.ensure_upgrades_scan(true, cx);
+}
+
+/// Painel visível no Items: auto-scan + botão só como refresh.
+pub fn suggested_panel(
+    th: &Theme,
+    game: &str,
+    tabs: &TabsLoad,
+    upgrades: &UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    let host = cx.entity();
+    let state = list_state_from_load(game, tabs, upgrades, &host);
+    let waiting_tabs = matches!(tabs, TabsLoad::Idle | TabsLoad::Loading) && game == "poe1";
+
+    let mut box_ = panel_container(th)
+        .id("items-upgrades-suggested")
+        .gap_2()
+        .max_h(px(520.0))
+        .overflow_y_scroll()
+        .child(upgrade_list(th, "Upgrades sugeridos", &state));
+
+    if waiting_tabs && matches!(upgrades, UpgradesLoad::Idle) {
+        box_ = box_.child(spinner(
+            th,
+            Some("A carregar tabs do stash — o scan corre sozinho…"),
+        ));
+    } else if matches!(tabs, TabsLoad::Loading) {
+        box_ = box_.child(spinner(th, Some("A carregar tabs do stash…")));
+    }
+
+    let can_search = game == "poe1" && !matches!(tabs, TabsLoad::BlockedPoE2);
+    if can_search {
+        let btn_label = if matches!(upgrades, UpgradesLoad::Loading) {
+            "A procurar…"
+        } else {
+            "Actualizar upgrades"
+        };
+        box_ = box_.child(
+            div()
+                .id("items-find-upgrades")
+                .cursor_pointer()
+                .on_click(cx.listener(|app, _, _, cx| {
+                    start_items_upgrade_search(app, cx);
+                }))
+                .child(button(
+                    th,
+                    btn_label,
+                    !matches!(upgrades, UpgradesLoad::Loading),
+                )),
+        );
+    }
+
+    box_.into_any_element()
+}

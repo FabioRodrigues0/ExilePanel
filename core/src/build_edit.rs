@@ -537,8 +537,11 @@ pub fn set_item_quality(
 }
 
 /// Equipa `item_id` no slot de equipamento `slot` da personagem (draft). Tira do
-/// slot qualquer OUTRO item que lá esteja (passa `slot` a NULL → fica fora do
-/// equipamento), e mete o item escolhido em `container='equipment'` nesse slot.
+/// slot qualquer OUTRO item que lá esteja (passa para `container='pool'`), e
+/// mete o item escolhido em `container='equipment'` nesse slot.
+///
+/// `x` distingue frascos/charms (todos com `slot="Flask"`): só o ocupante desse
+/// índice é desequipado. `None` = comportamento clássico (único por slot).
 pub fn set_slot_item(
     conn: &Connection,
     game: &str,
@@ -546,20 +549,46 @@ pub fn set_slot_item(
     slot: &str,
     item_id: &str,
 ) -> Result<(), String> {
-    // Move o ocupante atual do slot para o pool (fica disponível, não some).
-    conn.execute(
-        "UPDATE character_items SET container = 'pool' \
-         WHERE game = ?1 AND character = ?2 AND container = 'equipment' AND slot = ?3 AND item_id != ?4",
-        params![game, character, slot, item_id],
-    )
-    .map_err(|e| e.to_string())?;
-    // Equipa o item escolhido nesse slot.
-    conn.execute(
-        "UPDATE character_items SET container = 'equipment', slot = ?3 \
-         WHERE game = ?1 AND character = ?2 AND item_id = ?4",
-        params![game, character, slot, item_id],
-    )
-    .map_err(|e| e.to_string())?;
+    set_slot_item_at(conn, game, character, slot, None, item_id)
+}
+
+/// Como [`set_slot_item`], com índice `x` opcional (frascos/charms).
+pub fn set_slot_item_at(
+    conn: &Connection,
+    game: &str,
+    character: &str,
+    slot: &str,
+    x: Option<i64>,
+    item_id: &str,
+) -> Result<(), String> {
+    if let Some(xi) = x {
+        conn.execute(
+            "UPDATE character_items SET container = 'pool' \
+             WHERE game = ?1 AND character = ?2 AND container = 'equipment' \
+               AND slot = ?3 AND COALESCE(x, 0) = ?4 AND item_id != ?5",
+            params![game, character, slot, xi, item_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE character_items SET container = 'equipment', slot = ?3, x = ?4 \
+             WHERE game = ?1 AND character = ?2 AND item_id = ?5",
+            params![game, character, slot, xi, item_id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "UPDATE character_items SET container = 'pool' \
+             WHERE game = ?1 AND character = ?2 AND container = 'equipment' AND slot = ?3 AND item_id != ?4",
+            params![game, character, slot, item_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE character_items SET container = 'equipment', slot = ?3 \
+             WHERE game = ?1 AND character = ?2 AND item_id = ?4",
+            params![game, character, slot, item_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

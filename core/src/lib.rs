@@ -15,6 +15,7 @@ pub mod calc;
 pub mod db;
 pub mod gamedata;
 pub mod logs;
+pub mod passive_path;
 pub mod pob;
 pub mod price_check;
 pub mod settings;

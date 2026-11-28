@@ -6,11 +6,139 @@
 use crate::ExileApp;
 use core::build_view::{ItemView, ModLineView, PropView};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, Context, Hsla,
+    div, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, Context, Entity, Hsla,
     SharedString,
 };
+use std::collections::HashMap;
 use ui::theme::Theme;
-use ui::FONT;
+use ui::contrib::{ContribState, contrib_block};
+use ui::{Select, SelectEvent, SelectOption, FONT};
+
+/// Como filtrar candidatos / ocupante dum select da aba Equipar.
+#[derive(Clone, Copy, Debug)]
+enum EquipSlotKind {
+    /// Slot único (Helm, Ring, IncursionHead, …).
+    Unique(&'static str),
+    /// Frasco/charm: `slot="Flask"` + índice `x` (+ filtro charm).
+    Flask { x: i64, charm: bool },
+}
+
+/// Uma linha da aba Equipar.
+#[derive(Clone, Debug)]
+struct EquipSlotDef {
+    /// Chave estável no mapa de `Select`s.
+    key: String,
+    label: &'static str,
+    kind: EquipSlotKind,
+    /// Slot API a gravar em `set_slot_item_at`.
+    api_slot: &'static str,
+    /// Índice `x` (só frascos/charms).
+    x: Option<i64>,
+}
+
+/// Linhas da aba Equipar: gear + frascos/charms + viscera (sempre).
+fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
+    let mut out = Vec::new();
+    let gear: &[(&str, &str)] = &[
+        ("Weapon", "Arma"),
+        ("Offhand", "Secundária"),
+        ("Helm", "Capacete"),
+        ("BodyArmour", "Peito"),
+        ("Gloves", "Luvas"),
+        ("Boots", "Botas"),
+        ("Belt", "Cinto"),
+        ("Amulet", "Amuleto"),
+        ("Ring", "Anel E"),
+        ("Ring2", "Anel D"),
+    ];
+    for (slot, label) in gear {
+        out.push(EquipSlotDef {
+            key: (*slot).to_string(),
+            label,
+            kind: EquipSlotKind::Unique(slot),
+            api_slot: slot,
+            x: None,
+        });
+    }
+
+    // Frascos: PoE1 tem 5; PoE2 tem 2 + charms (x≥2).
+    let flask_n = if game == "poe2" { 2 } else { 5 };
+    for i in 0..flask_n {
+        out.push(EquipSlotDef {
+            key: format!("Flask#{i}"),
+            label: match i {
+                0 => "Frasco 1",
+                1 => "Frasco 2",
+                2 => "Frasco 3",
+                3 => "Frasco 4",
+                _ => "Frasco 5",
+            },
+            kind: EquipSlotKind::Flask { x: i, charm: false },
+            api_slot: "Flask",
+            x: Some(i),
+        });
+    }
+    if game == "poe2" {
+        for (i, label) in [(2i64, "Charm 1"), (3, "Charm 2"), (4, "Charm 3")] {
+            out.push(EquipSlotDef {
+                key: format!("Charm#{i}"),
+                label,
+                kind: EquipSlotKind::Flask { x: i, charm: true },
+                api_slot: "Flask",
+                x: Some(i),
+            });
+        }
+    }
+
+    // Viscera (PoE1 órgãos / PoE2 membros) — sempre visíveis, mesmo vazios.
+    let viscera: &[(&str, &str)] = &[
+        ("IncursionHead", "Viscera cabeça"),
+        ("IncursionBody", "Viscera corpo"),
+        ("IncursionArmLeft", "Viscera braço"),
+        ("IncursionLegLeft", "Viscera perna"),
+    ];
+    for (slot, label) in viscera {
+        out.push(EquipSlotDef {
+            key: (*slot).to_string(),
+            label,
+            kind: EquipSlotKind::Unique(slot),
+            api_slot: slot,
+            x: None,
+        });
+    }
+    out
+}
+
+fn item_matches_kind(it: &ItemView, kind: EquipSlotKind) -> bool {
+    match kind {
+        EquipSlotKind::Unique(slot) => it.slot.as_deref() == Some(slot),
+        EquipSlotKind::Flask { charm, .. } => {
+            it.slot.as_deref() == Some("Flask") && is_charm(it) == charm
+        }
+    }
+}
+
+fn item_occupies(it: &ItemView, def: &EquipSlotDef) -> bool {
+    if it.container != "equipment" {
+        return false;
+    }
+    match def.kind {
+        EquipSlotKind::Unique(slot) => it.slot.as_deref() == Some(slot),
+        EquipSlotKind::Flask { x, charm } => {
+            it.slot.as_deref() == Some("Flask")
+                && it.x.unwrap_or(0) == x
+                && is_charm(it) == charm
+        }
+    }
+}
+
+fn select_option_for(it: &ItemView) -> SelectOption {
+    let mut opt = SelectOption::new(it.item_id.clone(), it.label());
+    if let Some(r) = &it.rarity {
+        opt = opt.with_rarity(r.clone());
+    }
+    opt
+}
 
 /// Cores FIXAS do jogo p/ o tooltip de item (NÃO vêm do theme — o tooltip
 /// replica a caixa de item do PoE, como o price-check; não devem mudar com o
@@ -49,13 +177,54 @@ fn mix(c: u32, f: f32) -> u32 {
 /// Tooltip de item com o visual FIXO do jogo (independente do theme) — réplica
 /// da caixa de item do PoE: cabeçalho a gradiente de raridade, texto centrado,
 /// secções separadas por linhas suaves, implícitos em bloco próprio.
+///
+/// O bloco de contribuição **rele** o `contrib_cache` do `ExileApp` a cada
+/// render (via `cx.observe`) — senão ficava preso em «Contribuição…».
 pub(crate) struct ItemTip {
     pub it: ItemView,
+    /// Tema (cores ok/bad iguais às fixas do jogo: 0x5fbf5f / 0xd26b6b).
+    pub th: Theme,
+    /// Chave no `contrib_cache` (`item:…` ou `equip:…`). `None` = sem bloco.
+    pub contrib_key: Option<String>,
+    /// Cabeçalho do bloco («Se removeres…» / «Se equipares…»).
+    pub contrib_header: SharedString,
+    /// Host p/ reler o estado quando o cálculo termina.
+    pub host: Option<Entity<ExileApp>>,
+}
+
+impl ItemTip {
+    /// Constrói o tooltip e observa o host p/ actualizar quando a contrib chega.
+    pub(crate) fn new(
+        it: ItemView,
+        th: Theme,
+        contrib_key: Option<String>,
+        contrib_header: impl Into<SharedString>,
+        host: Option<Entity<ExileApp>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if let Some(h) = &host {
+            cx.observe(h, |_, _, cx| cx.notify()).detach();
+        }
+        Self {
+            it,
+            th,
+            contrib_key,
+            contrib_header: contrib_header.into(),
+            host,
+        }
+    }
 }
 
 impl gpui::Render for ItemTip {
-    fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _w: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let it = &self.it;
+        let contrib_state: ContribState = match (&self.host, &self.contrib_key) {
+            (Some(host), Some(key)) => host
+                .read(cx)
+                .contrib_state(key)
+                .unwrap_or(ContribState::Pending),
+            _ => ContribState::None,
+        };
         let rc = rarity_fixed(it.rarity.as_deref());
         let title = rgb(rc);
         let named = it.name.as_deref().is_some_and(|n| !n.is_empty());
@@ -222,6 +391,16 @@ impl gpui::Render for ItemTip {
             );
         }
 
+        // Bloco de contribuição — rele o cache do host (Pending → Ready).
+        if !matches!(contrib_state, ContribState::None) {
+            body = body.child(sep());
+            body = body.child(contrib_block(
+                &self.th,
+                self.contrib_header.as_ref(),
+                &contrib_state,
+            ));
+        }
+
         div()
             .flex()
             .flex_col()
@@ -235,34 +414,12 @@ impl gpui::Render for ItemTip {
     }
 }
 
-/// Ícone do item: `img()` do ficheiro em cache (ver `crate::icons`) ou um
-/// quadrado-placeholder enquanto não há arte (personagens de PoB, ou ainda a
-/// descarregar).
+/// Ícone do item: resolve URL → cache (`crate::icons`) e desenha via `ui::item_icon`.
 fn item_ico(th: &Theme, url: Option<&str>, w: f32, h: f32) -> AnyElement {
-    // O download guarda pelo URL RESOLVIDO (PoB `.dds` → poe2db `.webp`); por isso
-    // resolver primeiro, senão o `.dds` cru nunca bate na cache.
-    // `object_fit: Contain` faz a imagem adaptar-se à célula: enche a largura
-    // (ex. cinto largo) ou a altura (ex. arma/escudo altos) mantendo o rácio.
-    if let Some(path) = url
+    let path = url
         .and_then(crate::icons::resolve)
-        .and_then(|r| crate::icons::cached(&r))
-    {
-        return img(path)
-            .w(px(w))
-            .h(px(h))
-            .object_fit(gpui::ObjectFit::Contain)
-            .rounded_sm()
-            .into_any_element();
-    }
-    div()
-        .w(px(w))
-        .h(px(h))
-        .flex_shrink_0()
-        .bg(th.bg_2)
-        .border_1()
-        .border_color(th.line_0)
-        .rounded_sm()
-        .into_any_element()
+        .and_then(|r| crate::icons::cached(&r));
+    ui::item_icon(th, path.as_deref(), w, h)
 }
 
 fn rarity_color(th: &Theme, rarity: Option<&str>) -> Hsla {
@@ -422,12 +579,38 @@ fn rarity_tint(rarity: Option<&str>) -> u32 {
     }
 }
 
+/// Overlay do badge de upgrades no canto do slot (se houver).
+fn doll_with_upgrade_badge(
+    th: &Theme,
+    slot: Option<&str>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
+    cell: AnyElement,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    let badge = slot.and_then(|s| crate::upgrades_panel::slot_upgrade_badge(th, s, upgrades, cx));
+    let Some(badge) = badge else {
+        return cell;
+    };
+    div()
+        .relative()
+        .child(cell)
+        .child(
+            div()
+                .absolute()
+                .right(px(1.0))
+                .top(px(1.0))
+                .child(badge),
+        )
+        .into_any_element()
+}
+
 /// Célula do boneco com um item concreto: arte + tinta de raridade, hover =
 /// tooltip, clique = selecionar.
 fn doll_item_cell(
     th: &Theme,
     it: &ItemView,
     selected: &Option<String>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
     cx: &mut Context<ExileApp>,
     w: f32,
     h: f32,
@@ -435,7 +618,12 @@ fn doll_item_cell(
     let iid = it.item_id.clone();
     let tip = it.clone();
     let is_sel = selected.as_deref() == Some(it.item_id.as_str());
-    div()
+    let is_equip = it.container == "equipment";
+    let key = format!("item:{}", iid);
+    // O callback do `.tooltip()` recebe `&mut gpui::App`, não o ExileApp —
+    // lê-se o estado via Entity.
+    let host = cx.entity();
+    let cell = div()
         .id(SharedString::from(format!("doll-{}", it.item_id)))
         .w(px(w))
         .h(px(h))
@@ -449,18 +637,62 @@ fn doll_item_cell(
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.border_color(th.c_rare))
-        .child(item_ico(th, it.icon.as_deref(), w - 4.0, h - 4.0))
-        .tooltip(move |_w, app| app.new(|_| ItemTip { it: tip.clone() }).into())
-        .on_click(cx.listener(move |app, _, _, cx| {
-            app.selected_item = Some(iid.clone());
-            cx.notify();
+        // Hover sobre item equipado dispara o cálculo de contribuição (idem o
+        // clique, que abre o detalhe).
+        .on_mouse_move(cx.listener({
+            let key = key.clone();
+            move |app, _, _, cx| {
+                if is_equip {
+                    app.start_contrib(key.clone(), cx);
+                }
+            }
         }))
-        .into_any_element()
+        .child(item_ico(th, it.icon.as_deref(), w - 4.0, h - 4.0))
+        .tooltip({
+            let key = key.clone();
+            let host = host.clone();
+            move |_w, app| {
+                let th = host.read_with(app, |exile, _| exile.theme.clone());
+                let contrib_key = is_equip.then(|| key.clone());
+                let host_obs = is_equip.then(|| host.clone());
+                app.new(|cx| {
+                    ItemTip::new(
+                        tip.clone(),
+                        th,
+                        contrib_key,
+                        "Se removeres isto perdes:",
+                        host_obs,
+                        cx,
+                    )
+                })
+                .into()
+            }
+        })
+        .on_click(cx.listener({
+            let key = key.clone();
+            move |app, _, _, cx| {
+                app.selected_item = Some(iid.clone());
+                if is_equip {
+                    app.start_contrib(key.clone(), cx);
+                }
+                cx.notify();
+            }
+        }))
+        .into_any_element();
+    doll_with_upgrade_badge(th, it.slot.as_deref(), upgrades, cell, cx)
 }
 
 /// Quadrado vazio rotulado (slot sem item).
-fn doll_empty(th: &Theme, label: &str, w: f32, h: f32) -> AnyElement {
-    div()
+fn doll_empty(
+    th: &Theme,
+    label: &str,
+    slot: Option<&str>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+    w: f32,
+    h: f32,
+) -> AnyElement {
+    let cell = div()
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
@@ -475,7 +707,8 @@ fn doll_empty(th: &Theme, label: &str, w: f32, h: f32) -> AnyElement {
         .font_family(FONT)
         .text_size(px(9.0))
         .child(SharedString::from(label.to_string()))
-        .into_any_element()
+        .into_any_element();
+    doll_with_upgrade_badge(th, slot, upgrades, cell, cx)
 }
 
 /// Célula do boneco por slot: o item desse slot, ou um quadrado vazio rotulado.
@@ -485,6 +718,7 @@ fn doll_cell(
     slot: &'static str,
     label: &'static str,
     selected: &Option<String>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
     cx: &mut Context<ExileApp>,
     w: f32,
     h: f32,
@@ -493,8 +727,8 @@ fn doll_cell(
         .iter()
         .find(|x| x.slot.as_deref() == Some(slot) && x.container == "equipment")
     {
-        Some(it) => doll_item_cell(th, it, selected, cx, w, h),
-        None => doll_empty(th, label, w, h),
+        Some(it) => doll_item_cell(th, it, selected, upgrades, cx, w, h),
+        None => doll_empty(th, label, Some(slot), upgrades, cx, w, h),
     }
 }
 
@@ -507,7 +741,13 @@ fn is_charm(it: &ItemView) -> bool {
 /// Boneco de equipamento (grelha ~estilo jogo). Slots grandes (2×) exceto
 /// anéis/amuleto (pequenos); cinto só mais largo. Charms, frascos e viscera
 /// em filas próprias por baixo.
-pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx: &mut Context<ExileApp>) -> AnyElement {
+pub(crate) fn doll(
+    th: &Theme,
+    items: &[ItemView],
+    selected: &Option<String>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
     // Formas tipo jogo:
     //  • Retângulos ALTOS (w<h): arma, peito, secundária (escudo/foci/buckler).
     //  • Quadrados: elmo, luvas, botas.
@@ -519,7 +759,7 @@ pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx
     let sm = 52.0_f32; // anéis · amuleto
     let belt = (body_w, 52.0_f32); // cinto = largura do peito (pedido)
     let cell = |slot: &'static str, label: &'static str, w: f32, h: f32, cx: &mut Context<ExileApp>| {
-        doll_cell(th, items, slot, label, selected, cx, w, h)
+        doll_cell(th, items, slot, label, selected, upgrades, cx, w, h)
     };
     let spacer = |h: f32| div().h(px(h));
     // Geometria vertical da coluna central (elmo→peito→cinto) p/ alinhar as
@@ -600,7 +840,7 @@ pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx
         );
         let mut row = div().flex().flex_wrap().justify_center().w_full().gap_1();
         for c in charms {
-            row = row.child(doll_item_cell(th, c, selected, cx, sm, sm));
+            row = row.child(doll_item_cell(th, c, selected, upgrades, cx, sm, sm));
         }
         col = col.child(row);
     }
@@ -616,7 +856,7 @@ pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx
         );
         let mut row = div().flex().flex_wrap().justify_center().w_full().gap_1();
         for f in flasks {
-            row = row.child(doll_item_cell(th, f, selected, cx, 44.0, 72.0));
+            row = row.child(doll_item_cell(th, f, selected, upgrades, cx, 44.0, 72.0));
         }
         col = col.child(row);
     }
@@ -635,8 +875,8 @@ pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx
     let mut vrow = div().flex().flex_wrap().justify_center().w_full().gap_1();
     for (slot, label) in viscera {
         match items.iter().find(|x| x.slot.as_deref() == Some(*slot)) {
-            Some(it) => vrow = vrow.child(doll_item_cell(th, it, selected, cx, sm, sm)),
-            None => vrow = vrow.child(doll_empty(th, label, sm, sm)),
+            Some(it) => vrow = vrow.child(doll_item_cell(th, it, selected, upgrades, cx, sm, sm)),
+            None => vrow = vrow.child(doll_empty(th, label, Some(*slot), upgrades, cx, sm, sm)),
         }
     }
     col = col.child(vrow);
@@ -645,7 +885,13 @@ pub(crate) fn doll(th: &Theme, items: &[ItemView], selected: &Option<String>, cx
 }
 
 /// Painel de detalhe + edição do item selecionado (à direita).
-fn item_detail(th: &Theme, it: &ItemView, cx: &mut Context<ExileApp>) -> AnyElement {
+fn item_detail(
+    th: &Theme,
+    it: &ItemView,
+    sel_contrib: Option<ContribState>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
     let mut card = div()
         .flex()
         .flex_col()
@@ -785,17 +1031,21 @@ fn item_detail(th: &Theme, it: &ItemView, cx: &mut Context<ExileApp>) -> AnyElem
         );
     }
 
-    // Zona de upgrades (vindos do stash) — feature principal desta coluna, a
-    // ligar quando houver query ao stash + arte dos items.
+    // Contribuição do item seleccionado (equipado). O start_contrib é disparado
+    // no clique/hover; aqui só se lê o cache. (t86 = dono do bloco upgrades abaixo.)
+    if it.container == "equipment" {
+        let key = format!("item:{}", it.item_id);
+        // Snapshot passado pelo ExileApp::render (ler a entidade aqui faz
+        // panic: o ExileApp está em update durante o render).
+        let _ = &key;
+        let state = sel_contrib.unwrap_or(ContribState::Pending);
+        card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
+        card = card.child(contrib_block(th, "Se removeres isto perdes:", &state));
+    }
+
+    // Zona de upgrades do stash (dono: t86) — filtra a última pesquisa por slot.
     card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
-    card = card.child(
-        div()
-            .pt_1()
-            .text_color(th.ramp_3)
-            .font_family(FONT)
-            .text_size(px(11.0))
-            .child("Upgrades do stash — em breve."),
-    );
+    card = card.child(crate::upgrades_panel::for_slot(th, it.slot.as_deref(), upgrades, cx));
 
     div()
         .id("item-detail")
@@ -805,29 +1055,108 @@ fn item_detail(th: &Theme, it: &ItemView, cx: &mut Context<ExileApp>) -> AnyElem
         .into_any_element()
 }
 
-/// ABA "Equipar": mostra um select (dropdown) por slot de equipamento,
-/// listando os items do pool que servem nesse slot. Mudar o select troca
-/// o item equipado nesse slot via build_edit::set_slot_item.
+/// Fingerprint dos candidatos/equipados por slot — muda só quando a lista muda.
+fn slot_selects_fingerprint(game: &str, items: &[ItemView]) -> String {
+    let mut s = String::new();
+    s.push_str(game);
+    s.push('|');
+    for def in equip_slot_defs(game) {
+        let current = items
+            .iter()
+            .find(|it| item_occupies(it, &def))
+            .map(|it| it.item_id.as_str())
+            .unwrap_or("");
+        s.push_str(&def.key);
+        s.push(':');
+        s.push_str(current);
+        s.push('|');
+        let mut cands: Vec<&str> = items
+            .iter()
+            .filter(|it| item_matches_kind(it, def.kind))
+            .map(|it| it.item_id.as_str())
+            .collect();
+        cands.sort_unstable();
+        for c in cands {
+            s.push_str(c);
+            s.push(',');
+        }
+        s.push(';');
+    }
+    s
+}
+
+/// Cria / actualiza os `Select` por slot (só quando o fingerprint muda).
+pub(crate) fn sync_slot_selects(
+    app: &mut ExileApp,
+    items: &[ItemView],
+    cx: &mut Context<ExileApp>,
+) {
+    let game = app.settings.game.clone();
+    let fp = slot_selects_fingerprint(&game, items);
+    if fp == app.slot_selects_fp && !app.slot_selects.is_empty() {
+        return;
+    }
+    app.slot_selects_fp = fp;
+    let theme = app.theme.clone();
+    let defs = equip_slot_defs(&game);
+
+    for def in defs {
+        let opts: Vec<SelectOption> = items
+            .iter()
+            .filter(|it| item_matches_kind(it, def.kind))
+            .map(select_option_for)
+            .collect();
+        let selected = items
+            .iter()
+            .find(|it| item_occupies(it, &def))
+            .map(|it| it.item_id.clone())
+            .unwrap_or_default();
+
+        if let Some(sel) = app.slot_selects.get(&def.key).cloned() {
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_options(opts, cx);
+                s.set_selected(selected, cx);
+            });
+        } else {
+            let sel = Select::new(cx);
+            let api_slot = def.api_slot.to_string();
+            let slot_x = def.x;
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_placeholder("— vazio —");
+                s.set_options(opts, cx);
+                s.set_selected(selected, cx);
+            });
+            cx.subscribe(&sel, move |app, _sel, ev, cx| {
+                let SelectEvent::Changed(item_id) = ev;
+                let item_id = item_id.trim().to_string();
+                if item_id.is_empty() {
+                    return;
+                }
+                let game = crate::auth::game();
+                let slot = api_slot.clone();
+                let iid = item_id.clone();
+                let x = slot_x;
+                app.selected_item = Some(item_id);
+                app.slot_selects_fp.clear();
+                app.apply_edit(cx, move |conn, ch| {
+                    core::build_edit::set_slot_item_at(conn, &game, ch, &slot, x, &iid)
+                });
+            })
+            .detach();
+            app.slot_selects.insert(def.key, sel);
+        }
+    }
+}
+
+/// ABA "Equipar": um `ui::Select` por slot (gear, frascos, viscera).
 fn render_equipar_tab(
     th: &Theme,
-    items: &[ItemView],
-    selected: &Option<String>,
-    cx: &mut Context<ExileApp>,
+    game: &str,
+    slot_selects: &HashMap<String, Entity<Select>>,
+    _cx: &mut Context<ExileApp>,
 ) -> AnyElement {
-    // Slots de equipamento em ordem
-    let equip_slots = [
-        ("Weapon", "Arma"),
-        ("Offhand", "Secundária"),
-        ("Helm", "Capacete"),
-        ("BodyArmour", "Peito"),
-        ("Gloves", "Luvas"),
-        ("Boots", "Botas"),
-        ("Belt", "Cinto"),
-        ("Amulet", "Amuleto"),
-        ("Ring", "Anel E"),
-        ("Ring2", "Anel D"),
-    ];
-
     let mut col = div().flex().flex_col().gap_0p5();
 
     col = col.child(
@@ -839,17 +1168,7 @@ fn render_equipar_tab(
             .child("EQUIPAR"),
     );
 
-    for (slot_id, slot_label) in equip_slots {
-        // Item atualmente equipado neste slot (container 'equipment')
-        let current = items
-            .iter()
-            .find(|it| it.slot.as_deref() == Some(slot_id) && it.container == "equipment");
-        // Items que servem neste slot (equipados + pool com o mesmo slot)
-        let candidates: Vec<&ItemView> = items
-            .iter()
-            .filter(|it| it.slot.as_deref() == Some(slot_id))
-            .collect();
-
+    for def in equip_slot_defs(game) {
         let mut row = div()
             .flex()
             .items_center()
@@ -861,61 +1180,28 @@ fn render_equipar_tab(
             .border_1()
             .border_color(th.line_0);
 
-        // Label do slot
         row = row.child(
             div()
-                .w(px(90.0))
+                .w(px(100.0))
                 .flex_shrink_0()
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child(SharedString::from(slot_label.to_string())),
+                .child(SharedString::from(def.label.to_string())),
         );
 
-        // Candidatos como chips SEMPRE clicáveis (um por item que serve no slot).
-        // O equipado está destacado; clicar noutro equipa-o (troca container via
-        // set_slot_item). Sem candidatos → "— vazio —".
-        if candidates.is_empty() {
+        // Sempre Select (mesmo vazio) — Viscera/frascos vazios ficam escolhíveis.
+        if let Some(sel) = slot_selects.get(&def.key) {
+            row = row.child(div().flex_1().min_w(px(140.0)).child(sel.clone()));
+        } else {
             row = row.child(
                 div()
                     .flex_1()
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child("— vazio —"),
+                    .child("…"),
             );
-        } else {
-            let mut opts = div().flex().flex_wrap().gap_1().flex_1();
-            for (idx, cand) in candidates.iter().enumerate() {
-                let is_sel = current.map(|c| c.item_id == cand.item_id).unwrap_or(false);
-                let cand_id = cand.item_id.clone();
-                let cand_label = cand.label();
-                let slot_id_owned = slot_id.to_string();
-                let btn = div()
-                    .id(SharedString::from(format!("slot-opt-{slot_id}-{idx}")))
-                    .cursor_pointer()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(if is_sel { th.focus } else { th.line_1 })
-                    .bg(if is_sel { th.bg_2 } else { th.bg_0 })
-                    .text_color(if is_sel { th.fg_0 } else { th.ramp_2 })
-                    .font_family(FONT)
-                    .text_size(px(11.0))
-                    .hover(|s| s.bg(th.bg_hover))
-                    .child(SharedString::from(cand_label))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let game = crate::auth::game();
-                        let slot = slot_id_owned.clone();
-                        let item_id = cand_id.clone();
-                        app.apply_edit(cx, move |conn, ch| {
-                            core::build_edit::set_slot_item(conn, &game, ch, &slot, &item_id)
-                        });
-                    }));
-                opts = opts.child(btn);
-            }
-            row = row.child(opts);
         }
 
         col = col.child(row);
@@ -971,6 +1257,7 @@ fn render_disponiveis_tab(
 
     // ABA "Disponíveis" = TODOS os itens (equipados + pool). Os equipados/API
     // mostram-se mas NÃO se apagam; só os adicionados pelo user (item_id "user:…").
+    let host = cx.entity();
     for (i, it) in items.iter().enumerate() {
         let slot = it.slot.clone().unwrap_or_default();
         let is_sel = selected.as_deref() == Some(it.item_id.as_str());
@@ -980,6 +1267,17 @@ fn render_disponiveis_tab(
         let has_name = it.name.as_deref().is_some_and(|n| !n.is_empty());
         // Só os itens do user (item_id "user:…") são apagáveis.
         let is_user = it.item_id.starts_with("user:");
+        let is_equip = it.container == "equipment";
+        let contrib_key = if is_equip {
+            format!("item:{}", iid)
+        } else {
+            format!("equip:{}", iid)
+        };
+        let contrib_header: SharedString = if is_equip {
+            "Se removeres isto perdes:".into()
+        } else {
+            "Se equipares isto:".into()
+        };
 
         let mut row = div()
             .id(SharedString::from(format!("item-row-{i}")))
@@ -994,7 +1292,28 @@ fn render_disponiveis_tab(
             .border_1()
             .border_color(if is_sel { th.focus } else { th.line_0 })
             .hover(|s| s.bg(th.bg_hover))
-            .tooltip(move |_w, app| app.new(|_| ItemTip { it: tip_it.clone() }).into());
+            .on_mouse_move(cx.listener({
+                let key = contrib_key.clone();
+                move |app, _, _, cx| {
+                    app.start_contrib(key.clone(), cx);
+                }
+            }))
+            .tooltip({
+                let host = host.clone();
+                let key = contrib_key.clone();
+                let header = contrib_header.clone();
+                move |_w, app| {
+                    let th = host.read_with(app, |exile, _| exile.theme.clone());
+                    let tip_it = tip_it.clone();
+                    let key = key.clone();
+                    let header = header.clone();
+                    let host_obs = host.clone();
+                    app.new(move |cx| {
+                        ItemTip::new(tip_it, th, Some(key), header, Some(host_obs), cx)
+                    })
+                    .into()
+                }
+            });
 
         row = row.child(
             div()
@@ -1005,6 +1324,7 @@ fn render_disponiveis_tab(
                 .text_size(px(11.0))
                 .child(SharedString::from(slot_label(&slot).to_string())),
         );
+        row = row.child(item_ico(th, it.icon.as_deref(), 28.0, 28.0));
         row = row.child(
             div()
                 .flex_1()
@@ -1054,9 +1374,13 @@ fn render_disponiveis_tab(
             );
         }
 
-        row = row.on_click(cx.listener(move |app, _, _, cx| {
-            app.selected_item = Some(iid.clone());
-            cx.notify();
+        row = row.on_click(cx.listener({
+            let key = contrib_key.clone();
+            move |app, _, _, cx| {
+                app.selected_item = Some(iid.clone());
+                app.start_contrib(key.clone(), cx);
+                cx.notify();
+            }
         }));
 
         col = col.child(row);
@@ -1067,10 +1391,14 @@ fn render_disponiveis_tab(
 
 pub fn render(
     th: &Theme,
-    _game: &str,
+    game: &str,
     active: Option<String>,
     selected: Option<String>,
     items_subtab: u8,
+    slot_selects: &HashMap<String, Entity<Select>>,
+    sel_contrib: Option<ContribState>,
+    upgrades: &crate::stash_screen::UpgradesLoad,
+    stash_tabs: &crate::stash_screen::TabsLoad,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let items = load_items(&active);
@@ -1122,7 +1450,7 @@ pub fn render(
             .into_any_element();
     }
 
-    dollcol = dollcol.child(doll(th, &items, &selected, cx));
+    dollcol = dollcol.child(doll(th, &items, &selected, upgrades, cx));
 
     // ── Coluna 2: sub-tabs "Equipar" / "Disponíveis" ─────────────────────────
     let mut listcol = div()
@@ -1140,11 +1468,11 @@ pub fn render(
 
     // Abas no topo da coluna do meio
     let tab_labels = ["Equipar", "Disponíveis"];
-    let mut tabs = div().flex().gap_1().mb_2();
+    let mut mid_tabs = div().flex().gap_1().mb_2();
     for (idx, label) in tab_labels.iter().enumerate() {
         let is_active = items_subtab == idx as u8;
         let idx_u8 = idx as u8;
-        tabs = tabs.child(
+        mid_tabs = mid_tabs.child(
             div()
                 .id(SharedString::from(format!("items-tab-{idx}")))
                 .px_3()
@@ -1165,29 +1493,41 @@ pub fn render(
                 })),
         );
     }
-    listcol = listcol.child(tabs);
+    listcol = listcol.child(mid_tabs);
 
     // Conteúdo da aba ativa
     if items_subtab == 0 {
-        // ABA "Equipar": selects por slot
-        listcol = listcol.child(render_equipar_tab(th, &items, &selected, cx));
+        // ABA "Equipar": ui::Select por slot
+        listcol = listcol.child(render_equipar_tab(th, game, slot_selects, cx));
     } else {
         // ABA "Disponíveis": lista legível do pool (movida daqui)
         listcol = listcol.child(render_disponiveis_tab(th, &items, &selected, cx));
     }
 
-    // ── Coluna 3: detalhe/edição do item selecionado ───────────────────────
+    // ── Coluna 3: detalhe do item OU painel de upgrades (sem selecção) ─────
     let sel_item = selected
         .as_deref()
         .and_then(|id| items.iter().find(|it| it.item_id == id));
     let right_body: AnyElement = match sel_item {
-        Some(it) => item_detail(th, it, cx),
+        Some(it) => item_detail(th, it, sel_contrib, upgrades, cx),
         None => div()
-            .p_3()
-            .text_color(th.ramp_3)
-            .font_family(FONT)
-            .text_size(px(13.0))
-            .child("Seleciona um item para ver e editar.")
+            .id("items-right-upgrades")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child("Seleciona um item para editar — ou vê upgrades abaixo."),
+            )
+            .child(crate::upgrades_panel::suggested_panel(
+                th, game, stash_tabs, upgrades, cx,
+            ))
             .into_any_element(),
     };
     let right = div().flex_1().h_full().p_1().child(right_body);

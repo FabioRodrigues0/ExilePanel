@@ -25,6 +25,9 @@ pub struct GemView {
     pub granted_effect_id: Option<String>,
     /// Item onde a gem está socketada (p/ agrupar por item/arma).
     pub host_item_id: Option<String>,
+    /// `item_id` da gem em `character_skills` — o `owner_id` p/ a contribuição
+    /// de suporte (`owner_type="support", owner_id=item_id`).
+    pub item_id: Option<String>,
 }
 
 /// Um grupo de socket: gems ativas + supports, pela ordem do import.
@@ -46,7 +49,7 @@ pub fn gems(conn: &Connection, game: &str, character: &str) -> Result<Vec<GemGro
     let mut st = conn
         .prepare(
             "SELECT s.group_index, s.position, s.name, s.support, COALESCE(s.level,0), COALESCE(s.quality,0), \
-                    s.granted_effect_id, s.host_item_id, COALESCE(i.corrupted, 0) \
+                    s.granted_effect_id, s.host_item_id, s.item_id, COALESCE(i.corrupted, 0) \
              FROM character_skills s \
              LEFT JOIN character_items i ON i.game = s.game AND i.character = s.character AND i.item_id = s.item_id AND i.rarity = 'gem' \
              WHERE s.game = ?1 AND s.character = ?2 \
@@ -64,7 +67,8 @@ pub fn gems(conn: &Connection, game: &str, character: &str) -> Result<Vec<GemGro
                 quality: r.get(5)?,
                 granted_effect_id: r.get(6)?,
                 host_item_id: r.get(7)?,
-                corrupted: r.get::<_, i64>(8)? != 0,
+                item_id: r.get(8)?,
+                corrupted: r.get::<_, i64>(9)? != 0,
             })
         })
         .map_err(|e| e.to_string())?
@@ -133,6 +137,9 @@ pub struct ItemView {
     /// Container do item: 'equipment' (equipado, entra no calc) ou 'pool'
     /// (disponível/reserva, NÃO entra no calc). Usado pelas sub-tabs dos Items.
     pub container: String,
+    /// Índice no inventário do slot (frascos/charms partilham `slot="Flask"` e
+    /// distinguem-se por `x`: PoE1 flasks 0..4; PoE2 flasks 0..1, charms ≥2).
+    pub x: Option<i64>,
 }
 
 /// Extrai `properties`/`requirements` do JSON cru de import (formato GGG).
@@ -198,11 +205,11 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
     let mut st = conn
         .prepare(
             "SELECT item_id, slot, rarity, name, base_type, ilvl, quality, corrupted, \
-                    json_extract(data, '$.icon'), data, container \
+                    json_extract(data, '$.icon'), data, container, x \
              FROM character_items \
              WHERE game = ?1 AND character = ?2 AND container IN ('equipment', 'pool') \
                AND COALESCE(slot, '') != '' AND COALESCE(rarity, '') != 'gem' \
-             ORDER BY slot",
+             ORDER BY slot, x",
         )
         .map_err(|e| e.to_string())?;
     let mut out = st
@@ -224,6 +231,7 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
                 requirements,
                 mods: Vec::new(),
                 container: r.get::<_, Option<String>>(10)?.unwrap_or_else(|| "equipment".to_string()),
+                x: r.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?

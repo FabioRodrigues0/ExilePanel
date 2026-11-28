@@ -1,8 +1,15 @@
-//! Real Passive Skill Tree rendering using data from the game database.
-//! Substitui o PoC sintético por árvore real carregada dos dados PoB/PoE.
-//! Liga ao core::gamedata para carregar nós, edges, constants e sprites.
+//! Real Passive Skill Tree — canvas único como o PoB/JS:
+//! fundos de cluster → edges → ícone (clip circular) → moldura.
+//! Hit-test partilhado p/ hover e p/ editar o caminho depois.
 
-use gpui::{canvas, div, fill, point, prelude::*, px, size, Bounds, Hsla, PathBuilder, Point};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    canvas, div, fill, hsla, point, prelude::*, px, size, Bounds, Corners, Hsla, PathBuilder,
+    Point, RenderImage,
+};
+use image::RgbaImage;
 use ui::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,16 +18,34 @@ pub enum NodeType {
     Notable,
     Keystone,
     Jewel,
+    Mastery,
 }
 
 #[derive(Clone, Debug)]
 pub struct TreeNode {
     pub id: usize,
+    /// `node_id` PoB — p/ gravar `character_passives` ao editar o caminho.
+    pub pob_id: i64,
     pub x: f32,
     pub y: f32,
     pub node_type: NodeType,
+    pub raw_type: String,
     pub allocated: bool,
     pub name: String,
+    pub icon: Option<String>,
+    pub inactive_icon: Option<String>,
+    pub active_icon: Option<String>,
+    /// Overlay PoE2 `{alloc,unalloc}` se existir em `art`.
+    pub overlay_alloc: Option<String>,
+    pub overlay_unalloc: Option<String>,
+    pub asc: Option<String>,
+    pub class_start_idx: Option<i64>,
+    pub stats: Vec<String>,
+    /// Keys pré-calculadas (evita format! por frame).
+    pub icon_key_on: Option<Arc<str>>,
+    pub icon_key_off: Option<Arc<str>>,
+    pub frame_key_on: Option<Arc<str>>,
+    pub frame_key_off: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -29,141 +54,427 @@ pub struct TreeConnection {
     pub to: usize,
 }
 
+#[derive(Clone, Debug)]
+struct TreeBg {
+    /// Key `asset:…` em tree_sprites.
+    key: Arc<str>,
+    x: f32,
+    y: f32,
+    /// Meia-imagem (topo) + espelho em baixo — como o PoB.
+    half: bool,
+    /// Meia-largura/altura em unidades da árvore (já resolvido no load).
+    pw: f32,
+    ph: f32,
+    asc: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TreeLayout {
+    pub minx: f32,
+    pub miny: f32,
+    pub scale: f32,
+    pub pad: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+}
+
+impl Default for TreeLayout {
+    fn default() -> Self {
+        Self {
+            minx: 0.0,
+            miny: 0.0,
+            scale: 1.0,
+            pad: 24.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+        }
+    }
+}
+
 pub struct PassiveTree {
     pub nodes: Vec<TreeNode>,
     pub connections: Vec<TreeConnection>,
     pub pan: Point<f32>,
     pub zoom: f32,
+    game: String,
+    /// Índice de classe PoE1 (p/ `find_start` / class_start art).
+    pub class_index: Option<i64>,
+    /// Grafo PoB-id (caminho / dependentes no hover).
+    pub graph: Arc<core::passive_path::TreeGraph>,
+    /// Bounding box dos nós (fix no load).
+    bounds_min: (f32, f32),
+    bounds_size: (f32, f32),
+    backgrounds: Vec<TreeBg>,
+    png_bytes: Arc<HashMap<String, Vec<u8>>>,
+    sprite_sizes: Arc<HashMap<String, (u32, u32)>>,
+    sprite_cache: Arc<Mutex<HashMap<String, Arc<RenderImage>>>>,
+    layout: Arc<Mutex<TreeLayout>>,
 }
 
-impl PassiveTree {
-    /// Cria uma árvore sintética para testes de performance (mantido para compatibilidade).
-    pub fn new() -> Self {
-        let mut nodes = Vec::with_capacity(1600);
-        let mut connections = Vec::new();
+fn to_arc_key(s: Option<String>) -> Option<Arc<str>> {
+    s.map(Arc::from)
+}
 
-        let center_x = 400.0;
-        let center_y = 350.0;
+fn parse_stats(v: &serde_json::Value) -> Vec<String> {
+    match v {
+        serde_json::Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
 
-        // 1. Center / Scion starting hub
-        nodes.push(TreeNode {
-            id: 0,
-            x: center_x,
-            y: center_y,
-            node_type: NodeType::Keystone,
-            allocated: true,
-            name: "Scion".to_string(),
-        });
+fn art_str(art: &serde_json::Value, field: &str) -> Option<String> {
+    art.get(field)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
 
-        let mut node_id = 1;
+fn art_overlay(art: &serde_json::Value, which: &str) -> Option<String> {
+    art.get("overlay")
+        .and_then(|o| o.get(which))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
 
-        // Major concentric rings
-        let ring_radii = [60.0, 110.0, 170.0, 230.0, 290.0, 360.0, 430.0];
-        let nodes_per_ring = [18, 36, 60, 96, 144, 180, 216];
+fn map_node_type(raw: &str) -> NodeType {
+    match raw {
+        "Notable" | "notable" => NodeType::Notable,
+        "Keystone" | "keystone" => NodeType::Keystone,
+        "Jewel" | "JewelSocket" | "jewel_socket" => NodeType::Jewel,
+        "mastery" | "Mastery" => NodeType::Mastery,
+        _ => NodeType::Small,
+    }
+}
 
-        for (ring_idx, (&radius, &count)) in
-            ring_radii.iter().zip(nodes_per_ring.iter()).enumerate()
-        {
-            let start_ring_id = node_id;
-            for i in 0..count {
-                let angle = (i as f32 / count as f32) * std::f32::consts::TAU;
-                let nx = center_x + radius * angle.cos();
-                let ny = center_y + radius * angle.sin();
+/// Molduras PoE1 (nomes dos assets do jogo) — iguais a `FRAMES` no JS.
+fn frame_asset_poe1(kind: &str, allocated: bool) -> Option<&'static str> {
+    let pair = match kind {
+        "normal" | "attribute" => ["PSSkillFrame", "PSSkillFrameActive"],
+        "notable" => ["NotableFrameUnallocated", "NotableFrameAllocated"],
+        "keystone" => ["KeystoneFrameUnallocated", "KeystoneFrameAllocated"],
+        "jewel_socket" => ["JewelFrameUnallocated", "JewelFrameAllocated"],
+        "ascNormal" => ["AscendancyFrameSmallNormal", "AscendancyFrameSmallAllocated"],
+        "ascNotable" => ["AscendancyFrameLargeNormal", "AscendancyFrameLargeAllocated"],
+        _ => return None,
+    };
+    Some(pair[usize::from(allocated)])
+}
 
-                let n_type = if i % 12 == 0 {
-                    NodeType::Keystone
-                } else if i % 6 == 0 {
-                    NodeType::Notable
-                } else if i % 18 == 9 {
-                    NodeType::Jewel
-                } else {
-                    NodeType::Small
-                };
+const POE1_CLASS_ART: [&str; 7] = [
+    "centerscion",
+    "centermarauder",
+    "centerranger",
+    "centerwitch",
+    "centerduelist",
+    "centertemplar",
+    "centershadow",
+];
 
-                let curr_id = node_id;
-                nodes.push(TreeNode {
-                    id: curr_id,
-                    x: nx,
-                    y: ny,
-                    node_type: n_type,
-                    allocated: (curr_id % 7 == 0) || (ring_idx == 0 && curr_id < 6),
-                    name: format!("Node{}", curr_id),
-                });
+const POE1_CLASSES: [&str; 7] = [
+    "Scion", "Marauder", "Ranger", "Witch", "Duelist", "Templar", "Shadow",
+];
 
-                // Connect along the ring
-                if i > 0 {
-                    connections.push(TreeConnection {
-                        from: curr_id - 1,
-                        to: curr_id,
-                    });
-                }
-                node_id += 1;
+fn frame_kind(n: &TreeNode) -> &str {
+    if n.asc.is_some() && (n.raw_type == "normal" || n.raw_type == "notable") {
+        return if n.raw_type == "notable" {
+            "ascNotable"
+        } else {
+            "ascNormal"
+        };
+    }
+    n.raw_type.as_str()
+}
+
+pub fn icon_key_for(n: &TreeNode, allocated: bool, game: &str) -> Option<String> {
+    if game == "poe2" {
+        return n.icon.as_ref().map(|p| format!("skills:{p}"));
+    }
+    match n.raw_type.as_str() {
+        "mastery" => {
+            if allocated {
+                n.active_icon
+                    .as_ref()
+                    .map(|p| format!("masteryActiveSelected:{p}"))
+                    .or_else(|| n.icon.as_ref().map(|p| format!("mastery:{p}")))
+            } else {
+                n.inactive_icon
+                    .as_ref()
+                    .map(|p| format!("masteryInactive:{p}"))
+                    .or_else(|| n.icon.as_ref().map(|p| format!("mastery:{p}")))
             }
-            // Close ring
-            connections.push(TreeConnection {
-                from: node_id - 1,
-                to: start_ring_id,
-            });
         }
+        "keystone" => n
+            .icon
+            .as_ref()
+            .map(|p| format!("keystone{}:{p}", if allocated { "Active" } else { "Inactive" })),
+        "notable" => n
+            .icon
+            .as_ref()
+            .map(|p| format!("notable{}:{p}", if allocated { "Active" } else { "Inactive" })),
+        "normal" => n
+            .icon
+            .as_ref()
+            .map(|p| format!("normal{}:{p}", if allocated { "Active" } else { "Inactive" })),
+        _ => None,
+    }
+}
 
-        Self {
-            nodes,
-            connections,
-            pan: Point::new(0.0, 0.0),
-            zoom: 1.0,
+pub fn frame_key_for(
+    n: &TreeNode,
+    allocated: bool,
+    game: &str,
+    class_index: Option<usize>,
+) -> Option<String> {
+    if game == "poe2" {
+        if n.raw_type == "class_start" {
+            return None;
+        }
+        if let Some(name) = if allocated {
+            n.overlay_alloc.as_ref()
+        } else {
+            n.overlay_unalloc.as_ref()
+        } {
+            return Some(format!("asset:{name}"));
+        }
+        let kind = frame_kind(n);
+        return frame_asset_poe1(kind, allocated).map(|a| format!("asset:{a}"));
+    }
+    match n.raw_type.as_str() {
+        "class_start" => {
+            let idx = n.class_start_idx.unwrap_or(-1);
+            let active = class_index.map(|i| i as i64) == Some(idx);
+            let name = if active && (0..7).contains(&idx) {
+                POE1_CLASS_ART[idx as usize]
+            } else {
+                "PSStartNodeBackgroundInactive"
+            };
+            Some(format!("asset:{name}"))
+        }
+        "ascendancy_start" => Some("asset:AscendancyMiddle".into()),
+        "mastery" => None,
+        "jewel_socket" => frame_asset_poe1("jewel_socket", allocated).map(|a| format!("asset:{a}")),
+        _ => {
+            let kind = frame_kind(n);
+            frame_asset_poe1(kind, allocated).map(|a| format!("asset:{a}"))
+        }
+    }
+}
+
+/// Resolve ascendancies visíveis: a da personagem (+ alternativa) e **todas**
+/// da mesma classe base (jewels podem dar nodes de outra ascendancy da classe).
+/// PoE1: Hierophant → Templar → Guardian/Hierophant/Inquisitor.
+/// PoE2: Huntress3 → Ritualist → Amazon/Ritualist/Spirit Walker.
+fn resolve_character_asc(
+    gconn: &core::rusqlite::Connection,
+    game: &str,
+    class: &str,
+    alternate: Option<&str>,
+) -> (HashSet<String>, Option<usize>) {
+    let mut visible = HashSet::new();
+    let mut class_index = None;
+    let mut base_class: Option<String> = None;
+
+    let mut resolve_one = |label: &str| {
+        let row: Option<(String, String, Option<String>)> = gconn
+            .query_row(
+                "SELECT ascendancy_id, name, class_name FROM passive_ascendancies \
+                 WHERE game = ?1 AND (ascendancy_id = ?2 OR name = ?2 \
+                   OR json_extract(extra, '$.internalId') = ?2) LIMIT 1",
+                (game, label),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((id, name, class_name)) = row {
+            visible.insert(id);
+            visible.insert(name);
+            if let Some(cn) = class_name.filter(|s| !s.is_empty()) {
+                if base_class.is_none() {
+                    class_index = POE1_CLASSES.iter().position(|&c| c == cn);
+                    base_class = Some(cn);
+                }
+            }
+        } else if !label.is_empty() {
+            visible.insert(label.to_string());
+        }
+    };
+
+    resolve_one(class);
+    if let Some(alt) = alternate.filter(|s| !s.is_empty()) {
+        resolve_one(alt);
+    }
+
+    // Resto da classe (nodes grantáveis por jewels / timeless / etc.).
+    if let Some(cn) = base_class {
+        if let Ok(mut st) = gconn.prepare(
+            "SELECT ascendancy_id, name FROM passive_ascendancies \
+             WHERE game = ?1 AND class_name = ?2",
+        ) {
+            if let Ok(rows) = st.query_map((game, &cn), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    visible.insert(row.0);
+                    visible.insert(row.1);
+                }
+            }
         }
     }
 
-    /// Carrega a árvore REAL do game DB (nós com posição + edges) e marca os nós
-    /// alocados da personagem ativa (do user DB, `character_passives`). Se
-    /// `character` for None, mostra a estrutura sem destacar alocados.
+    (visible, class_index)
+}
+
+fn decode_png_bgra(png: &[u8]) -> Option<RgbaImage> {
+    let mut rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Some(rgba)
+}
+
+fn decode_png_to_render_image(png: &[u8]) -> Option<Arc<RenderImage>> {
+    let rgba = decode_png_bgra(png)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+/// Topo + espelho vertical → imagem completa do cluster (PoB `half`).
+fn decode_half_mirrored(png: &[u8]) -> Option<Arc<RenderImage>> {
+    let top = decode_png_bgra(png)?;
+    let (w, h) = (top.width(), top.height());
+    let mut full = RgbaImage::new(w, h * 2);
+    let row_bytes = (w as usize) * 4;
+    let src = top.as_raw();
+    let dst: &mut [u8] = full.as_mut();
+    for y in 0..h as usize {
+        let src_off = y * row_bytes;
+        let top_off = y * row_bytes;
+        let bot_off = ((h as usize) * 2 - 1 - y) * row_bytes;
+        dst[top_off..top_off + row_bytes].copy_from_slice(&src[src_off..src_off + row_bytes]);
+        dst[bot_off..bot_off + row_bytes].copy_from_slice(&src[src_off..src_off + row_bytes]);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(full)])))
+}
+
+impl PassiveTree {
+    pub fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            connections: Vec::new(),
+            pan: Point::new(0.0, 0.0),
+            zoom: 1.0,
+            game: "poe1".into(),
+            class_index: None,
+            graph: Arc::new(core::passive_path::TreeGraph::new()),
+            bounds_min: (0.0, 0.0),
+            bounds_size: (1.0, 1.0),
+            backgrounds: Vec::new(),
+            png_bytes: Arc::new(HashMap::new()),
+            sprite_sizes: Arc::new(HashMap::new()),
+            sprite_cache: Arc::new(Mutex::new(HashMap::new())),
+            layout: Arc::new(Mutex::new(TreeLayout::default())),
+        }
+    }
+
     pub fn load_from_core(game: &str, character: Option<&str>) -> Result<Self, String> {
         let gconn = core::db::open_file(crate::auth::game_db_path())
             .map_err(|e| format!("DB de jogo indisponível: {e}"))?;
         let (_, _, tree) = core::gamedata::load_tree(&gconn, game, false)
             .map_err(|e| format!("Erro ao carregar árvore: {e}"))?;
 
-        // node_id do PoB -> índice na nossa Vec.
-        let mut id_map: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-        let mut nodes = Vec::with_capacity(tree.nodes.len());
-        for (i, n) in tree.nodes.iter().enumerate() {
-            let node_type = match n.node_type.as_str() {
-                "Notable" => NodeType::Notable,
-                "Keystone" => NodeType::Keystone,
-                "Jewel" | "JewelSocket" => NodeType::Jewel,
-                _ => NodeType::Small,
-            };
-            nodes.push(TreeNode {
-                id: i,
-                x: n.x as f32,
-                y: n.y as f32,
-                node_type,
-                allocated: false,
-                name: n.name.clone(),
-            });
-            id_map.insert(n.id, i);
-        }
-
-        // Alocados da personagem (user DB).
+        // Ascendancy da personagem (e alternativa, se houver) — esconde as outras.
+        let mut visible_asc: HashSet<String> = HashSet::new();
+        let mut class_index: Option<usize> = None;
+        let mut allocated_ids: Vec<i64> = Vec::new();
         if let Some(ch) = character {
             if let Ok(uconn) = core::db::open_file(crate::auth::user_db_path()) {
+                let row: Option<(String, Option<String>)> = uconn
+                    .query_row(
+                        "SELECT class, json_extract(data, '$.passives.alternate_ascendancy') \
+                         FROM characters WHERE game = ?1 AND name = ?2",
+                        (game, ch),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok();
+                if let Some((class, alt)) = row {
+                    let (vis, idx) =
+                        resolve_character_asc(&gconn, game, &class, alt.as_deref());
+                    visible_asc = vis;
+                    class_index = idx;
+                }
                 if let Ok(mut st) = uconn.prepare(
                     "SELECT node_id FROM character_passives WHERE game = ?1 AND character = ?2",
                 ) {
-                    let ids: Vec<i64> = st
+                    allocated_ids = st
                         .query_map(core::rusqlite::params![game, ch], |r| r.get::<_, i64>(0))
                         .map(|rows| rows.filter_map(|r| r.ok()).collect())
                         .unwrap_or_default();
-                    for nid in ids {
-                        if let Some(&idx) = id_map.get(&nid) {
-                            nodes[idx].allocated = true;
-                        }
-                    }
                 }
             }
         }
 
-        // Edges reais.
+        let mut id_map: HashMap<i64, usize> = HashMap::new();
+        let mut nodes = Vec::with_capacity(tree.nodes.len() / 2);
+        for n in &tree.nodes {
+            // Só a árvore principal + ascendancy(s) da personagem.
+            if let Some(a) = n.asc.as_deref() {
+                if !visible_asc.contains(a) {
+                    continue;
+                }
+            }
+            let class_start_idx = n
+                .class_start
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_i64());
+            let idx = nodes.len();
+            nodes.push(TreeNode {
+                id: idx,
+                pob_id: n.id,
+                x: n.x as f32,
+                y: n.y as f32,
+                node_type: map_node_type(&n.node_type),
+                raw_type: n.node_type.clone(),
+                allocated: false,
+                name: n.name.clone(),
+                icon: n.icon.clone(),
+                inactive_icon: art_str(&n.art, "inactiveIcon"),
+                active_icon: art_str(&n.art, "activeIcon"),
+                overlay_alloc: art_overlay(&n.art, "alloc"),
+                overlay_unalloc: art_overlay(&n.art, "unalloc"),
+                asc: n.asc.clone(),
+                class_start_idx,
+                stats: parse_stats(&n.stats),
+                icon_key_on: None,
+                icon_key_off: None,
+                frame_key_on: None,
+                frame_key_off: None,
+            });
+            id_map.insert(n.id, idx);
+        }
+
+        for nid in allocated_ids {
+            if let Some(&idx) = id_map.get(&nid) {
+                nodes[idx].allocated = true;
+            }
+        }
+
+        // Keys uma vez no load (Arc<str> — clone barato no render).
+        for n in &mut nodes {
+            n.icon_key_on = to_arc_key(icon_key_for(n, true, game));
+            n.icon_key_off = to_arc_key(icon_key_for(n, false, game));
+            n.frame_key_on = to_arc_key(frame_key_for(n, true, game, class_index));
+            n.frame_key_off = to_arc_key(frame_key_for(n, false, game, class_index));
+        }
+
         let mut connections = Vec::with_capacity(tree.edges.len());
         for e in &tree.edges {
             if let (Some(&from), Some(&to)) = (id_map.get(&e.a), id_map.get(&e.b)) {
@@ -171,27 +482,119 @@ impl PassiveTree {
             }
         }
 
-        Ok(PassiveTree {
-            nodes,
-            connections,
-            pan: Point::new(0.0, 0.0),
-            zoom: 1.0,
-        })
-    }
+        let mut backgrounds: Vec<TreeBg> = tree
+            .backgrounds
+            .iter()
+            .filter(|b| match b.asc.as_deref() {
+                None => true,
+                Some(a) => visible_asc.contains(a),
+            })
+            .map(|b| TreeBg {
+                key: Arc::from(format!("asset:{}", b.image)),
+                x: b.x as f32,
+                y: b.y as f32,
+                half: b.half,
+                pw: if b.w > 0.0 { b.w as f32 } else { 0.0 },
+                ph: if b.h > 0.0 { b.h as f32 } else { 0.0 },
+                asc: b.asc.clone(),
+            })
+            .collect();
 
-    /// Desenha a árvore: nós reais nas suas posições (auto-fit à viewport,
-    /// scrollable), coloridos por tipo; os alocados a verde. Edges ficam p/ um
-    /// passo seguinte (desenho de linhas/arcos). Base div (sem canvas) para
-    /// compilar de forma fiável.
-    pub fn render(&self, th: &Theme) -> impl IntoElement {
-        // Bounding box dos nós → escala para caber num canvas scrollável.
+        let mut needed: HashSet<String> = HashSet::new();
+        for n in &nodes {
+            if let Some(k) = &n.icon_key_on {
+                needed.insert(k.to_string());
+            }
+            if let Some(k) = &n.icon_key_off {
+                needed.insert(k.to_string());
+            }
+            if let Some(k) = &n.frame_key_on {
+                needed.insert(k.to_string());
+            }
+            if let Some(k) = &n.frame_key_off {
+                needed.insert(k.to_string());
+            }
+        }
+        for b in &backgrounds {
+            needed.insert(b.key.to_string());
+        }
+        // Molduras base (garante presença mesmo se nenhum nó daquele tipo).
+        for name in [
+            "PSSkillFrame",
+            "PSSkillFrameActive",
+            "NotableFrameUnallocated",
+            "NotableFrameAllocated",
+            "KeystoneFrameUnallocated",
+            "KeystoneFrameAllocated",
+            "JewelFrameUnallocated",
+            "JewelFrameAllocated",
+            "AscendancyFrameSmallNormal",
+            "AscendancyFrameSmallAllocated",
+            "AscendancyFrameLargeNormal",
+            "AscendancyFrameLargeAllocated",
+            "AscendancyMiddle",
+            "PSStartNodeBackgroundInactive",
+        ] {
+            needed.insert(format!("asset:{name}"));
+        }
+        for name in POE1_CLASS_ART {
+            needed.insert(format!("asset:{name}"));
+        }
+
+        let mut sprite_sizes = HashMap::new();
+        let mut png_bytes = HashMap::new();
+        if let Ok(mut st) = gconn.prepare(
+            "SELECT key, w, h, png FROM tree_sprites WHERE game = ?1 AND tree_version = ?2",
+        ) {
+            if let Ok(rows) = st.query_map((game, &tree.art_version), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (k, w, h, png) = row;
+                    if needed.contains(&k) {
+                        sprite_sizes.insert(k.clone(), (w.max(0) as u32, h.max(0) as u32));
+                        png_bytes.insert(k, png);
+                    }
+                }
+            }
+        }
+
+        // Resolve tamanhos dos fundos a partir dos sprites (se a DB não trouxe w/h).
+        for b in &mut backgrounds {
+            if b.pw <= 0.0 || b.ph <= 0.0 {
+                if let Some(&(w, h)) = sprite_sizes.get(b.key.as_ref()) {
+                    b.pw = w as f32 * 1.33;
+                    b.ph = h as f32 * 1.33;
+                }
+            }
+        }
+
+        // Fit na árvore principal (ascendancies ficam fora do enquadramento inicial).
         let (mut minx, mut miny, mut maxx, mut maxy) =
             (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for n in &self.nodes {
+        let mut has_main = false;
+        for n in &nodes {
+            if n.asc.is_some() {
+                continue;
+            }
+            has_main = true;
             minx = minx.min(n.x);
             miny = miny.min(n.y);
             maxx = maxx.max(n.x);
             maxy = maxy.max(n.y);
+        }
+        if !has_main {
+            for n in &nodes {
+                minx = minx.min(n.x);
+                miny = miny.min(n.y);
+                maxx = maxx.max(n.x);
+                maxy = maxy.max(n.y);
+            }
         }
         if !minx.is_finite() {
             minx = 0.0;
@@ -199,22 +602,208 @@ impl PassiveTree {
             maxx = 1.0;
             maxy = 1.0;
         }
-        let w = (maxx - minx).max(1.0);
-        let h = (maxy - miny).max(1.0);
-        let scale = (1600.0 / w).min(1600.0 / h) * self.zoom.max(0.05);
-        let pad = 24.0_f32;
-        let inner_w = w * scale + pad * 2.0;
-        let inner_h = h * scale + pad * 2.0;
 
-        let _ = (inner_w, inner_h);
-        // Pan (arrasto) aplicado depois da escala, em píxeis.
+        let mut graph = core::passive_path::TreeGraph::new();
+        for n in &nodes {
+            graph.add_node(
+                n.pob_id,
+                core::passive_path::NodeMeta {
+                    node_type: n.raw_type.clone(),
+                    asc: n.asc.clone(),
+                    class_start_idx: n.class_start_idx,
+                },
+            );
+        }
+        for c in &connections {
+            graph.add_edge(nodes[c.from].pob_id, nodes[c.to].pob_id);
+        }
+
+        Ok(PassiveTree {
+            nodes,
+            connections,
+            pan: Point::new(0.0, 0.0),
+            zoom: 1.0,
+            game: game.to_string(),
+            class_index: class_index.map(|i| i as i64),
+            graph: Arc::new(graph),
+            bounds_min: (minx, miny),
+            bounds_size: ((maxx - minx).max(1.0), (maxy - miny).max(1.0)),
+            backgrounds,
+            png_bytes: Arc::new(png_bytes),
+            sprite_sizes: Arc::new(sprite_sizes),
+            sprite_cache: Arc::new(Mutex::new(HashMap::new())),
+            layout: Arc::new(Mutex::new(TreeLayout::default())),
+        })
+    }
+
+    pub fn allocated_set(&self) -> HashSet<i64> {
+        self.nodes
+            .iter()
+            .filter(|n| n.allocated)
+            .map(|n| n.pob_id)
+            .collect()
+    }
+
+    /// `(pob_ids do caminho, índices locais, is_add)`.
+    pub fn hover_path(&self, local_idx: usize) -> Option<(Vec<i64>, Vec<usize>, bool)> {
+        let n = self.nodes.get(local_idx)?;
+        let alloc = self.allocated_set();
+        let start =
+            core::passive_path::find_start(&self.graph, &alloc, self.class_index);
+        let is_add = !n.allocated;
+        let pob_ids = if is_add {
+            core::passive_path::add_path(&self.graph, &alloc, n.pob_id)
+        } else {
+            core::passive_path::remove_dependents(&self.graph, &alloc, start, n.pob_id)
+        };
+        let by_pob: HashMap<i64, usize> =
+            self.nodes.iter().map(|x| (x.pob_id, x.id)).collect();
+        let local: Vec<usize> = pob_ids
+            .iter()
+            .filter_map(|id| by_pob.get(id).copied())
+            .collect();
+        Some((pob_ids, local, is_add))
+    }
+
+    /// Meia-largura/altura em unidades da árvore (= px * 1.33, como o PoB).
+    fn half_units(&self, key: &str) -> (f32, f32) {
+        self.sprite_sizes
+            .get(key)
+            .map(|&(w, h)| (w as f32 * 1.33, h as f32 * 1.33))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    fn fallback_dot_size(n: &TreeNode) -> f32 {
+        match n.node_type {
+            NodeType::Keystone => 16.0,
+            NodeType::Notable | NodeType::Jewel | NodeType::Mastery => 11.0,
+            NodeType::Small => 5.0,
+        }
+    }
+
+    /// Raio de hit sem decodificar imagens (só consulta `sprite_sizes`).
+    fn hit_radius_px(&self, n: &TreeNode, scale: f32) -> f32 {
+        let mut r = Self::fallback_dot_size(n) * 0.5;
+        let icon = if n.allocated {
+            n.icon_key_on.as_deref()
+        } else {
+            n.icon_key_off.as_deref()
+        };
+        if let Some(k) = icon {
+            let (hw, _) = self.half_units(k);
+            if hw > 0.0 {
+                r = r.max(hw * scale);
+            }
+        }
+        let frame = if n.allocated {
+            n.frame_key_on.as_deref()
+        } else {
+            n.frame_key_off.as_deref()
+        };
+        if let Some(k) = frame {
+            let (hw, hh) = self.half_units(k);
+            if hw > 0.0 {
+                r = r.max(hw.max(hh) * scale);
+            }
+        }
+        r
+    }
+
+    fn fit_params(&self) -> (f32, f32, f32, f32) {
+        let (minx, miny) = self.bounds_min;
+        let (w, h) = self.bounds_size;
+        let scale = (1600.0 / w).min(1600.0 / h) * self.zoom.max(0.05);
+        (minx, miny, scale, 24.0)
+    }
+
+    /// Origem do canvas em coords de janela (p/ tooltip local).
+    pub fn canvas_origin(&self) -> (f32, f32) {
+        self.layout
+            .lock()
+            .map(|l| (l.origin_x, l.origin_y))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// Zoom centrado no rato (mantém o ponto da árvore sob o cursor).
+    pub fn zoom_at_screen(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
+        let (ox, oy) = self.canvas_origin();
+        let lx = screen_x - ox;
+        let ly = screen_y - oy;
+        let (_, _, old_scale, pad) = self.fit_params();
+        if old_scale <= 1e-6 {
+            self.zoom = (self.zoom * factor).clamp(0.1, 10.0);
+            return;
+        }
+        // Ponto da árvore sob o cursor (antes do zoom).
+        let ux = (lx - pad - self.pan.x) / old_scale;
+        let uy = (ly - pad - self.pan.y) / old_scale;
+        self.zoom = (self.zoom * factor).clamp(0.1, 10.0);
+        let (_, _, new_scale, pad) = self.fit_params();
+        // Reposiciona o pan para o mesmo ponto ficar em (lx, ly).
+        self.pan.x = lx - pad - ux * new_scale;
+        self.pan.y = ly - pad - uy * new_scale;
+    }
+
+    pub fn hit_test_screen(&self, screen_x: f32, screen_y: f32) -> Option<usize> {
+        let lay = self.layout.lock().ok()?.clone();
+        let (minx, miny, scale, pad) = self.fit_params();
+        if scale <= 0.0 {
+            return None;
+        }
+        let lx = screen_x - lay.origin_x;
+        let ly = screen_y - lay.origin_y;
+        let mut best: Option<(usize, f32)> = None;
+        for n in &self.nodes {
+            let cx = (n.x - minx) * scale + pad + self.pan.x;
+            let cy = (n.y - miny) * scale + pad + self.pan.y;
+            let r = self.hit_radius_px(n, scale);
+            let dx = lx - cx;
+            let dy = ly - cy;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r * r && best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
+                best = Some((n.id, d2));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    pub fn set_allocated(&mut self, idx: usize, on: bool) {
+        if let Some(n) = self.nodes.get_mut(idx) {
+            n.allocated = on;
+        }
+    }
+
+    pub fn toggle_allocated(&mut self, idx: usize) {
+        if let Some(n) = self.nodes.get_mut(idx) {
+            n.allocated = !n.allocated;
+        }
+    }
+
+    /// `preview`: índices locais a realçar + `true`=alocar (verde) / `false`=remover (vermelho).
+    pub fn render(
+        &self,
+        th: &Theme,
+        preview: Option<&(Vec<usize>, bool)>,
+    ) -> impl IntoElement {
+        let (minx, miny, scale, pad) = self.fit_params();
         let panx = self.pan.x;
         let pany = self.pan.y;
+        // LOD: zoomed-out → só dots/edges (como `detailed` no JS).
+        let draw_sprites = scale > 0.045;
+        let draw_bgs = scale > 0.035;
 
-        // Precomputa edges e nós em coords locais (escala+pad+pan). TUDO é pintado
-        // num ÚNICO canvas → pan/zoom só muda estes números, sem reconstruir
-        // milhares de divs (era isso que tornava o pan/zoom lento).
-        let mut edge_lines: Vec<(f32, f32, f32, f32, bool)> =
+        let preview_set: HashSet<usize> = preview
+            .map(|(ids, _)| ids.iter().copied().collect())
+            .unwrap_or_default();
+        let preview_add = preview.map(|(_, a)| *a).unwrap_or(true);
+        // Verde ganho / vermelho perda (Tauri).
+        let preview_col = if preview_add {
+            hsla(0.36, 0.72, 0.55, 0.95) // #5ae66e
+        } else {
+            hsla(0.02, 0.85, 0.55, 0.95) // #f05046
+        };
+
+        let mut edge_lines: Vec<(f32, f32, f32, f32, bool, bool)> =
             Vec::with_capacity(self.connections.len());
         for c in &self.connections {
             if c.from >= self.nodes.len() || c.to >= self.nodes.len() {
@@ -222,53 +811,179 @@ impl PassiveTree {
             }
             let a = &self.nodes[c.from];
             let b = &self.nodes[c.to];
+            let in_a = preview_set.contains(&c.from);
+            let in_b = preview_set.contains(&c.to);
+            let alloc_a = a.allocated;
+            let alloc_b = b.allocated;
+            // Como o JS: alocar = ligações do caminho (+ âncora alocada);
+            // remover = arestas que ficam desligadas.
+            let in_preview = if preview_add {
+                (in_a || in_b)
+                    && (in_a || alloc_a)
+                    && (in_b || alloc_b)
+            } else {
+                (in_a && (in_b || alloc_b)) || (in_b && (in_a || alloc_a))
+            };
             edge_lines.push((
                 (a.x - minx) * scale + pad + panx,
                 (a.y - miny) * scale + pad + pany,
                 (b.x - minx) * scale + pad + panx,
                 (b.y - miny) * scale + pad + pany,
                 a.allocated && b.allocated,
+                in_preview && !preview_set.is_empty(),
             ));
         }
-        // (cx, cy, tamanho, cor) por nó.
-        let mut node_dots: Vec<(f32, f32, f32, Hsla)> = Vec::with_capacity(self.nodes.len());
+
+        // Fundos já filtrados no load (main + ascendancy da personagem).
+        let mut bgs: Vec<(f32, f32, f32, f32, Arc<str>, bool)> = Vec::new();
+        if draw_bgs {
+            for b in &self.backgrounds {
+                if b.pw <= 0.0 || b.ph <= 0.0 {
+                    continue;
+                }
+                let sx = (b.x - minx) * scale + pad + panx;
+                let sy = (b.y - miny) * scale + pad + pany;
+                bgs.push((sx, sy, b.pw, b.ph, b.key.clone(), b.half));
+            }
+        }
+
+        // (cx, cy, sz, color, icon_key, frame_key, ring) — Arc clone, sem format!
+        let mut node_dots: Vec<(
+            f32,
+            f32,
+            f32,
+            Hsla,
+            Option<Arc<str>>,
+            Option<Arc<str>>,
+            bool,
+        )> = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
-            let (sz, base) = match n.node_type {
-                NodeType::Keystone => (16.0_f32, th.c_rare),
-                NodeType::Notable => (11.0, th.c_magic),
-                NodeType::Jewel => (11.0, th.c_currency),
-                NodeType::Small => (5.0, th.ramp_3),
+            let sz = Self::fallback_dot_size(n);
+            let base = match n.node_type {
+                NodeType::Keystone => th.c_rare,
+                NodeType::Notable => th.c_magic,
+                NodeType::Jewel => th.c_currency,
+                NodeType::Mastery => th.c_unique,
+                NodeType::Small => th.ramp_3,
             };
             let color = if n.allocated { th.ok } else { base };
-            node_dots.push((
-                (n.x - minx) * scale + pad + panx,
-                (n.y - miny) * scale + pad + pany,
-                sz,
-                color,
-            ));
+            let cx = (n.x - minx) * scale + pad + panx;
+            let cy = (n.y - miny) * scale + pad + pany;
+            let (ik, fk) = if draw_sprites {
+                if n.allocated {
+                    (n.icon_key_on.clone(), n.frame_key_on.clone())
+                } else {
+                    (n.icon_key_off.clone(), n.frame_key_off.clone())
+                }
+            } else {
+                (None, None)
+            };
+            let ring = preview_set.contains(&n.id);
+            node_dots.push((cx, cy, sz, color, ik, fk, ring));
         }
+
         let line_col = th.line_1;
         let alloc_col = th.ok;
+        let layout = self.layout.clone();
+        let sprite_sizes = self.sprite_sizes.clone();
+        let png_bytes = self.png_bytes.clone();
+        let sprite_cache = self.sprite_cache.clone();
 
         let scene = canvas(
             move |_b, _w, _a| {},
             move |bounds, _s, window, _a| {
                 let o = bounds.origin;
-                // Culling: só desenhar o que está DENTRO da viewport (coords locais
-                // já incluem pan). Quando com zoom, corta a maioria → rápido mesmo
-                // em debug (a tesselação de milhares de linhas é que travava).
+                if let Ok(mut lay) = layout.lock() {
+                    *lay = TreeLayout {
+                        minx,
+                        miny,
+                        scale,
+                        pad,
+                        pan_x: panx,
+                        pan_y: pany,
+                        origin_x: f32::from(o.x),
+                        origin_y: f32::from(o.y),
+                    };
+                }
                 let vw = f32::from(bounds.size.width);
                 let vh = f32::from(bounds.size.height);
-                let m = 24.0_f32;
+                let m = 64.0_f32;
                 let vis = |x: f32, y: f32| x >= -m && x <= vw + m && y >= -m && y <= vh + m;
-                // Edges: TODOS os segmentos visíveis em 2 paths (normais + alocados).
+
+                let get_spr = |key: &str| -> Option<Arc<RenderImage>> {
+                    if let Ok(cache) = sprite_cache.lock() {
+                        if let Some(img) = cache.get(key) {
+                            return Some(img.clone());
+                        }
+                    }
+                    let png = png_bytes.get(key)?;
+                    let img = decode_png_to_render_image(png)?;
+                    if let Ok(mut cache) = sprite_cache.lock() {
+                        cache.insert(key.to_string(), img.clone());
+                    }
+                    Some(img)
+                };
+                let get_half = |key: &str| -> Option<Arc<RenderImage>> {
+                    let cache_key = format!("{key}#vmirror");
+                    if let Ok(cache) = sprite_cache.lock() {
+                        if let Some(img) = cache.get(&cache_key) {
+                            return Some(img.clone());
+                        }
+                    }
+                    let png = png_bytes.get(key)?;
+                    let img = decode_half_mirrored(png)?;
+                    if let Ok(mut cache) = sprite_cache.lock() {
+                        cache.insert(cache_key, img.clone());
+                    }
+                    Some(img)
+                };
+                let half_u = |key: &str| -> (f32, f32) {
+                    sprite_sizes
+                        .get(key)
+                        .map(|&(w, h)| (w as f32 * 1.33, h as f32 * 1.33))
+                        .unwrap_or((0.0, 0.0))
+                };
+
+                // 1) Fundos de cluster
+                for (cx, cy, pw, ph, key, half) in &bgs {
+                    if !vis(*cx, *cy) {
+                        continue;
+                    }
+                    let w = *pw * scale;
+                    let h = *ph * scale;
+                    let (img, bw, bh) = if *half {
+                        match get_half(key) {
+                            Some(img) => (img, w * 2.0, h * 4.0),
+                            None => continue,
+                        }
+                    } else {
+                        match get_spr(key) {
+                            Some(img) => (img, w * 2.0, h * 2.0),
+                            None => continue,
+                        }
+                    };
+                    let b = Bounds::new(
+                        point(o.x + px(*cx - bw * 0.5), o.y + px(*cy - bh * 0.5)),
+                        size(px(bw), px(bh)),
+                    );
+                    let _ = window.paint_image(b, b, Corners::all(px(0.0)), img, 0, false);
+                }
+
+                // 2) Edges (+ preview do caminho)
                 let mut pb_norm = PathBuilder::stroke(px(1.0));
                 let mut pb_alloc = PathBuilder::stroke(px(2.0));
-                for (ax, ay, bx, by, both) in &edge_lines {
+                let mut pb_prev = PathBuilder::stroke(px(3.0));
+                for (ax, ay, bx, by, both, prev) in &edge_lines {
                     if !(vis(*ax, *ay) || vis(*bx, *by)) {
                         continue;
                     }
-                    let pb = if *both { &mut pb_alloc } else { &mut pb_norm };
+                    let pb = if *prev {
+                        &mut pb_prev
+                    } else if *both {
+                        &mut pb_alloc
+                    } else {
+                        &mut pb_norm
+                    };
                     pb.move_to(point(o.x + px(*ax), o.y + px(*ay)));
                     pb.line_to(point(o.x + px(*bx), o.y + px(*by)));
                 }
@@ -278,19 +993,92 @@ impl PassiveTree {
                 if let Ok(p) = pb_alloc.build() {
                     window.paint_path(p, alloc_col);
                 }
-                // Nós visíveis por cima (quads redondos = círculos).
-                for (cx, cy, sz, color) in &node_dots {
+                if let Ok(p) = pb_prev.build() {
+                    window.paint_path(p, preview_col);
+                }
+
+                // 3) Ícones + molduras (ou dots se LOD) + anel de preview
+                for (cx, cy, sz, color, icon_key, frame_key, ring) in &node_dots {
                     if !vis(*cx, *cy) {
                         continue;
                     }
-                    let r = sz * 0.5;
-                    let b = Bounds::new(
-                        point(o.x + px(*cx - r), o.y + px(*cy - r)),
-                        size(px(*sz), px(*sz)),
-                    );
-                    let mut q = fill(b, *color);
-                    q.corner_radii = gpui::Corners::all(px(r));
-                    window.paint_quad(q);
+                    let mut drew = false;
+                    if let Some(k) = icon_key {
+                        if let Some(img) = get_spr(k) {
+                            let (hw, _) = half_u(k);
+                            let diam = if hw > 0.0 {
+                                (hw * 2.0 * scale).max(4.0)
+                            } else {
+                                *sz
+                            };
+                            let r = diam * 0.5;
+                            let b = Bounds::new(
+                                point(o.x + px(*cx - r), o.y + px(*cy - r)),
+                                size(px(diam), px(diam)),
+                            );
+                            let _ = window.paint_image(
+                                b,
+                                b,
+                                Corners::all(px(r)),
+                                img,
+                                0,
+                                false,
+                            );
+                            drew = true;
+                        }
+                    }
+                    if let Some(k) = frame_key {
+                        if let Some(img) = get_spr(k) {
+                            let (hw, hh) = half_u(k);
+                            let (fw, fh) = if hw > 0.0 {
+                                ((hw * 2.0 * scale).max(4.0), (hh * 2.0 * scale).max(4.0))
+                            } else {
+                                let s = *sz * 1.4;
+                                (s, s)
+                            };
+                            let b = Bounds::new(
+                                point(o.x + px(*cx - fw * 0.5), o.y + px(*cy - fh * 0.5)),
+                                size(px(fw), px(fh)),
+                            );
+                            let _ = window.paint_image(
+                                b,
+                                b,
+                                Corners::all(px(0.0)),
+                                img,
+                                0,
+                                false,
+                            );
+                            drew = true;
+                        }
+                    }
+                    if !drew {
+                        let r = sz * 0.5;
+                        let b = Bounds::new(
+                            point(o.x + px(*cx - r), o.y + px(*cy - r)),
+                            size(px(*sz), px(*sz)),
+                        );
+                        let mut q = fill(b, *color);
+                        q.corner_radii = Corners::all(px(r));
+                        window.paint_quad(q);
+                    }
+                    if *ring {
+                        let rr = (sz * 0.75).max(6.0);
+                        let mut pb = PathBuilder::stroke(px(2.5));
+                        const SEG: i32 = 20;
+                        for i in 0..=SEG {
+                            let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                            let x = o.x + px(*cx + rr * a.cos());
+                            let y = o.y + px(*cy + rr * a.sin());
+                            if i == 0 {
+                                pb.move_to(point(x, y));
+                            } else {
+                                pb.line_to(point(x, y));
+                            }
+                        }
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, preview_col);
+                        }
+                    }
                 }
             },
         )

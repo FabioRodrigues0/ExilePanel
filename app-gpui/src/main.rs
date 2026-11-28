@@ -10,8 +10,11 @@ mod icons;
 mod items_screen;
 mod overview_screen;
 mod passive_tree;
+mod stash_screen;
+mod upgrades_panel;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,8 +23,8 @@ use core::account::character::{
     list_builds, list_characters, list_saved, most_recent_build, touch_last_opened, BuildEntry,
     CharacterSummary,
 };
-use core::account::stash::{list_tabs, StashTab};
-use core::calc::{calculate, CalcResult};
+use core::calc::{calculate, CalcResult, StatDelta};
+use core::gamedata;
 use core::settings::AppSettings;
 
 use gpui::{
@@ -33,11 +36,13 @@ use gpui_platform::application;
 
 use core::price_check::parser::{is_gem, parse_item_text, ParsedItem};
 use core::price_check::trade::{
-    search_by_type_fuzzy, search_gem_price, search_item_price_with_ranges, GemFilterInput,
-    PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
+    list_leagues, search_by_type_fuzzy, search_gem_price, search_item_price_with_ranges,
+    GemFilterInput, LeagueInfo, PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
 };
 use ui::{
-    components::*, theme::Theme, NumberInput, NumberInputEvent, TextEdit, TextEditEvent, FONT,
+    components::*, contrib_block, path_summary_line, theme::Theme, ContribEntry, ContribState,
+    NumberInput, NumberInputEvent, Select, SelectEvent, SelectOption, TextEdit, TextEditEvent,
+    FONT,
 };
 
 const FONTIN: &[u8] = include_bytes!("../../src/fonts/fontin-smallcaps.ttf");
@@ -91,7 +96,7 @@ struct ExileApp {
     // Price Check: tab ativa (false = card do item, true = resultados do trade).
     pc_show_trades: bool,
     price: Entity<PriceCheck>,
-    stash_load: StashLoad,
+    stashes: stash_screen::StashScreen,
     char_load: CharLoad,
     calc_load: CalcLoad,
     /// Ecrã Gems: grupo de socket selecionado (mostra o detalhe de dano ao lado).
@@ -109,6 +114,20 @@ struct ExileApp {
     tree_for_char: Option<String>,
     /// Última posição do rato durante o arrasto da árvore (pan). None = não arrasta.
     tree_pan_last: Option<gpui::Point<gpui::Pixels>>,
+    /// Origem do press (p/ distinguir click de pan — editar caminho no futuro).
+    tree_press_origin: Option<gpui::Point<gpui::Pixels>>,
+    /// Nó sob o rato (índice em `passive_tree.nodes`); hit-test partilhado c/ click.
+    hovered_node: Option<usize>,
+    /// Posição do tooltip em coords locais do viewport da árvore.
+    tree_hover_pos: Option<(f32, f32)>,
+    /// Preview do caminho (índices locais, true=alocar / false=remover).
+    tree_preview: Option<(Vec<usize>, bool)>,
+    /// Cache `node_power_compute`, chave `"add:1,2"` / `"rem:4,5"`.
+    tree_power_cache: HashMap<String, ContribLoad>,
+    /// Base partilhada entre pedidos de power no hover.
+    tree_power_base: Arc<core::gamedata::BaseCache>,
+    /// Geração do debounce 150 ms (descarta settles antigos).
+    tree_hover_settle_gen: u64,
     settings: AppSettings,
     theme_name: String,
     /// Ecrã Builds: builds guardadas, ordenadas por última abertura.
@@ -131,6 +150,41 @@ struct ExileApp {
     /// A lista de personagens da conta (import) está expandida? Separa a
     /// visibilidade no ecrã Builds do `char_load` (partilhado com Personagens).
     api_list_open: bool,
+    /// Settings: campo editável da liga activa (criado à 1ª vez que se abre Settings).
+    /// Fallback quando o fetch das ligas falha ou vem vazio.
+    league_input: Option<Entity<TextEdit>>,
+    /// Settings: dropdown de ligas oficiais (API trade).
+    league_select: Option<Entity<Select>>,
+    /// Cache em memória das ligas por jogo (poe1 / poe2).
+    leagues_cache_poe1: Option<Vec<LeagueInfo>>,
+    leagues_cache_poe2: Option<Vec<LeagueInfo>>,
+    /// Estado do fetch das ligas p/ o jogo actual.
+    leagues_load: LeaguesLoad,
+    /// Items → aba Equipar: um `Select` por slot de equipamento.
+    pub(crate) slot_selects: std::collections::HashMap<String, Entity<Select>>,
+    /// Fingerprint dos items/equipados — evita re-sync (e fechar o menu) a cada frame.
+    pub(crate) slot_selects_fp: String,
+    /// Cache de contribuição no hover, chaveada por `owner_type:owner_id`.
+    /// Invalida por completo sempre que a build é recalculada (start_calc).
+    pub(crate) contrib_cache: HashMap<String, ContribLoad>,
+    /// Personagem para a qual o último scan de upgrades correu (auto/manual).
+    upgrades_scanned_for: Option<String>,
+}
+
+/// Estado de um pedido de contribuição no hover (estilo `CalcLoad`).
+#[derive(Clone, Debug)]
+enum ContribLoad {
+    Calculating,
+    Ready(Vec<ContribEntry>),
+    Empty,
+}
+
+/// Carregamento da lista de ligas (Settings dropdown).
+enum LeaguesLoad {
+    Idle,
+    Loading,
+    Ready,
+    Err(String),
 }
 
 enum TradeLoad {
@@ -890,12 +944,111 @@ pub(crate) enum CalcLoad {
 
 type CalcSlot = Arc<Mutex<Option<Result<CalcResult, String>>>>;
 
-/// Estado de carregamento dos stashes live (API GGG via core::account).
-enum StashLoad {
-    Idle,
-    Loading,
-    Done(Vec<StashTab>),
-    Err(String),
+/// Slot de um pedido de contribuição em voo (resulta em Vec<StatDelta> ou erro).
+type ContribSlot = Arc<Mutex<Option<Result<Vec<StatDelta>, String>>>>;
+
+/// Delta de equipar um item do pool (`equip:<item_id>`): reconstrói um
+/// `ParsedItem` a partir das tabelas normalizadas e chama
+/// `item_delta_from_parsed` (vs o item actualmente no mesmo slot).
+fn equip_item_deltas(
+    conn: &core::rusqlite::Connection,
+    game_db: &core::rusqlite::Connection,
+    game: &str,
+    character: &str,
+    item_id: &str,
+    ws: i64,
+) -> Result<Vec<StatDelta>, String> {
+    use core::price_check::parser::{ModLine, ParsedItem};
+
+    let (slot, rarity, name, base_type, ilvl, quality): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    ) = conn
+        .query_row(
+            "SELECT slot, rarity, name, base_type, ilvl, quality \
+             FROM character_items \
+             WHERE game = ?1 AND character = ?2 AND item_id = ?3",
+            core::rusqlite::params![game, character, item_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut mods = Vec::new();
+    {
+        let mut st = conn
+            .prepare(
+                "SELECT kind, text FROM character_mod_lines \
+                 WHERE game = ?1 AND character = ?2 AND owner_type = 'item' AND owner_id = ?3 \
+                   AND COALESCE(active, 1) = 1 \
+                 ORDER BY line_index",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(
+                core::rusqlite::params![game, character, item_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (kind, text) = row.map_err(|e| e.to_string())?;
+            mods.push(ModLine {
+                text,
+                stat_id: None,
+                value: None,
+                group: None,
+                is_implicit: kind.eq_ignore_ascii_case("implicit"),
+            });
+        }
+    }
+
+    let replace_id: Option<String> = slot.as_ref().and_then(|s| {
+        conn.query_row(
+            "SELECT item_id FROM character_items \
+             WHERE game = ?1 AND character = ?2 AND container = 'equipment' AND slot = ?3 \
+             LIMIT 1",
+            core::rusqlite::params![game, character, s],
+            |r| r.get(0),
+        )
+        .ok()
+    });
+
+    let parsed = ParsedItem {
+        item_class: String::new(),
+        rarity: rarity.unwrap_or_else(|| "Normal".into()),
+        name: name.unwrap_or_default(),
+        base_type,
+        item_level: ilvl.map(|v| v as u32),
+        mods,
+        quality: quality.map(|v| v as f64),
+        ..Default::default()
+    };
+
+    let delta = gamedata::item_delta_from_parsed(
+        conn,
+        game_db,
+        game,
+        &parsed,
+        character,
+        ws,
+        replace_id.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    Ok(delta.deltas)
 }
 
 enum CharLoad {
@@ -905,7 +1058,6 @@ enum CharLoad {
     Err(String),
 }
 
-type StashSlot = Arc<Mutex<Option<Result<Vec<StashTab>, String>>>>;
 type CharSlot = Arc<Mutex<Option<Result<Vec<CharacterSummary>, String>>>>;
 
 impl ExileApp {
@@ -917,7 +1069,7 @@ impl ExileApp {
             active_tab: initial_tab,
             pc_show_trades: false,
             price,
-            stash_load: StashLoad::Idle,
+            stashes: stash_screen::StashScreen::new(),
             char_load: CharLoad::Idle,
             calc_load: CalcLoad::Idle,
             selected_skill: None,
@@ -931,6 +1083,13 @@ impl ExileApp {
                 }),
             tree_for_char: Some("\0__unloaded__".to_string()),
             tree_pan_last: None,
+            tree_press_origin: None,
+            hovered_node: None,
+            tree_hover_pos: None,
+            tree_preview: None,
+            tree_power_cache: HashMap::new(),
+            tree_power_base: Arc::new(core::gamedata::BaseCache::default()),
+            tree_hover_settle_gen: 0,
             settings: auth::settings(),
             builds: vec![],
             account: auth::account_name(),
@@ -942,6 +1101,15 @@ impl ExileApp {
             api_filter_input: None,
             api_filter: String::new(),
             api_list_open: false,
+            league_input: None,
+            league_select: None,
+            leagues_cache_poe1: None,
+            leagues_cache_poe2: None,
+            leagues_load: LeaguesLoad::Idle,
+            slot_selects: std::collections::HashMap::new(),
+            slot_selects_fp: String::new(),
+            contrib_cache: HashMap::new(),
+            upgrades_scanned_for: None,
         };
         app.reload_builds();
         app
@@ -1194,55 +1362,6 @@ impl ExileApp {
                     }
                     cx.notify();
                 });
-                break;
-            }
-        })
-        .detach();
-    }
-
-    /// Dispara o fetch dos stashes live numa thread com runtime tokio próprio
-    /// (reqwest é async e não corre no executor do gpui). O resultado chega por
-    /// um slot partilhado que um poll no executor do gpui lê e passa ao estado.
-    fn start_stash_fetch(&mut self, cx: &mut Context<Self>) {
-        self.stash_load = StashLoad::Loading;
-        let slot: StashSlot = Arc::new(Mutex::new(None));
-        let worker_slot = slot.clone();
-        std::thread::spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
-                    return;
-                }
-            };
-            let res = rt.block_on(async {
-                let client = reqwest::Client::new();
-                let token = auth::access_token(&client).await?;
-                let league = auth::league();
-                list_tabs(&client, &token, &league).await
-            });
-            if let Ok(mut g) = worker_slot.lock() {
-                *g = Some(res);
-            }
-        });
-
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let taken = slot.lock().ok().and_then(|mut g| g.take());
-            if let Some(res) = taken {
-                let done = this.update(cx, |app, cx| {
-                    app.stash_load = match res {
-                        Ok(tabs) => StashLoad::Done(tabs),
-                        Err(e) => StashLoad::Err(e),
-                    };
-                    cx.notify();
-                });
-                let _ = done;
                 break;
             }
         })
@@ -1766,61 +1885,6 @@ impl ExileApp {
             .child(list)
     }
 
-    fn render_stashes(&self) -> impl IntoElement {
-        let th = &self.theme;
-        match &self.stash_load {
-            StashLoad::Idle | StashLoad::Loading => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .child(spinner(th, Some("A carregar stashes da conta…")))
-                .into_any_element(),
-            StashLoad::Err(e) => div()
-                .p_3()
-                .text_color(th.bad)
-                .font_family(FONT)
-                .child(e.clone())
-                .into_any_element(),
-            StashLoad::Done(tabs) => {
-                let mut col = div().flex().flex_col().gap_1().p_3().child(
-                    div()
-                        .text_color(th.c_rare)
-                        .font_family(FONT)
-                        .text_size(px(15.0))
-                        .pb_1()
-                        .child(format!("Stashes ({})", tabs.len())),
-                );
-                for t in tabs {
-                    col = col.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_2()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(th.line_0)
-                            .child(
-                                div()
-                                    .text_color(th.fg_0)
-                                    .font_family(FONT)
-                                    .child(t.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(th.ramp_3)
-                                    .font_family(FONT)
-                                    .text_size(px(11.0))
-                                    .child(t.type_line.clone()),
-                            ),
-                    );
-                }
-                col.into_any_element()
-            }
-        }
-    }
-
     fn render_price_check(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let th = &self.theme;
         let show_trades = self.pc_show_trades;
@@ -1958,6 +2022,10 @@ impl ExileApp {
     }
 
     pub(crate) fn start_calc(&mut self, name: String, cx: &mut Context<Self>) {
+        // A build mudou → invalida a cache de contribuição (os deltas já não
+        // batem com a build atual).
+        self.contrib_cache.clear();
+        self.tree_power_cache.clear();
         // A personagem calculada passa a ser a ATIVA p/ o delta do price-check.
         let active = name.clone();
         self.price.update(cx, |pc, _| pc.active_char = Some(active));
@@ -1994,6 +2062,490 @@ impl ExileApp {
             }
         })
         .detach();
+    }
+
+    /// Dispara o cálculo de contribuição de uma fonte (`owner_type:owner_id`)
+    /// numa thread de fundo, guardando o resultado em `contrib_cache`.
+    /// Idempotente por chave: não re-dispara se já há pedido para essa fonte.
+    /// Padrão de `start_calc` (std::thread + cx.spawn a poll do slot).
+    ///
+    /// `weapon_set` usa o mesmo valor do cálculo atual da app
+    /// (`start_calc` chama `calculate(..., 0)`).
+    pub(crate) fn start_contrib(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.contrib_cache.contains_key(&key) {
+            return;
+        }
+        let Some(name) = self.active_char_name(cx) else {
+            return;
+        };
+        let (owner_type, owner_id) = match key.split_once(':') {
+            Some((t, i)) => (t.to_string(), i.to_string()),
+            None => return,
+        };
+        let game = auth::game();
+        let ws = 0; // mesmo weapon_set do cálculo atual da app
+
+        self.contrib_cache.insert(key.clone(), ContribLoad::Calculating);
+        cx.notify();
+
+        let slot: ContribSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                if owner_type == "equip" {
+                    // Delta de EQUIPAR um item do pool (vs o actualmente no slot).
+                    equip_item_deltas(&conn, &game_db, &game, &name, &owner_id, ws)
+                } else {
+                    let cache = gamedata::BaseCache::default();
+                    gamedata::source_contribution(
+                        &cache,
+                        &conn,
+                        &game_db,
+                        &game,
+                        &name,
+                        &owner_type,
+                        &owner_id,
+                        None,
+                        None,
+                        None,
+                        ws,
+                    )
+                }
+            })();
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(
+            async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let taken = slot.lock().ok().and_then(|mut g| g.take());
+                if let Some(res) = taken {
+                    let _ = this.update(cx, |app, cx| {
+                        app.contrib_cache.insert(
+                            key.clone(),
+                            match res {
+                                Ok(deltas) => {
+                                    let entries: Vec<ContribEntry> = deltas
+                                        .into_iter()
+                                        .map(|d| ContribEntry {
+                                            stat: d.stat,
+                                            base: d.base,
+                                            delta: d.delta,
+                                            pct: d.pct,
+                                        })
+                                        .collect();
+                                    if entries.is_empty() {
+                                        ContribLoad::Empty
+                                    } else {
+                                        ContribLoad::Ready(entries)
+                                    }
+                                }
+                                Err(_) => ContribLoad::Empty,
+                            },
+                        );
+                        cx.notify();
+                    });
+                    break;
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// Estado de contribuição para o bloco `ui::contrib`.
+    /// `ContribLoad::Empty` mapeia para `Ready([])` («sem efeito mensurável»).
+    pub(crate) fn contrib_state(&self, key: &str) -> Option<ContribState> {
+        self.contrib_cache.get(key).map(|load| match load {
+            ContribLoad::Calculating => ContribState::Pending,
+            ContribLoad::Ready(e) => ContribState::Ready(e.clone()),
+            ContribLoad::Empty => ContribState::Ready(Vec::new()),
+        })
+    }
+
+    fn tree_power_key(add: bool, ids: &[i64]) -> String {
+        let mut v = ids.to_vec();
+        v.sort_unstable();
+        let list = v
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if add {
+            format!("add:{list}")
+        } else {
+            format!("rem:{list}")
+        }
+    }
+
+    pub(crate) fn tree_power_state(&self, key: &str) -> ContribState {
+        match self.tree_power_cache.get(key) {
+            None => ContribState::None,
+            Some(ContribLoad::Calculating) => ContribState::Pending,
+            Some(ContribLoad::Ready(e)) => ContribState::Ready(e.clone()),
+            Some(ContribLoad::Empty) => ContribState::Ready(Vec::new()),
+        }
+    }
+
+    /// `node_power_compute` em background (padrão `start_contrib`).
+    pub(crate) fn start_node_power(
+        &mut self,
+        key: String,
+        add: Vec<i64>,
+        remove: Vec<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tree_power_cache.contains_key(&key) {
+            return;
+        }
+        let Some(name) = self.active_char_name(cx) else {
+            return;
+        };
+        let game = auth::game();
+        let ws = 0i64;
+        let skill: gamedata::SkillRef = (None, None, None);
+        let base = self.tree_power_base.clone();
+
+        self.tree_power_cache
+            .insert(key.clone(), ContribLoad::Calculating);
+        cx.notify();
+
+        let slot: ContribSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                gamedata::node_power_compute(
+                    &base, &conn, &game_db, &game, &name, &add, &remove, &skill, ws,
+                )
+            })();
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.tree_power_cache.insert(
+                        key.clone(),
+                        match res {
+                            Ok(deltas) => {
+                                let entries: Vec<ContribEntry> = deltas
+                                    .into_iter()
+                                    .map(|d| ContribEntry {
+                                        stat: d.stat,
+                                        base: d.base,
+                                        delta: d.delta,
+                                        pct: d.pct,
+                                    })
+                                    .collect();
+                                if entries.is_empty() {
+                                    ContribLoad::Empty
+                                } else {
+                                    ContribLoad::Ready(entries)
+                                }
+                            }
+                            Err(_) => ContribLoad::Empty,
+                        },
+                    );
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Debounce 150 ms + pedido single/path (como o Tauri).
+    fn schedule_tree_power_for(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some((_, local, is_add)) = self.passive_tree.hover_path(idx) {
+            self.tree_preview = Some((local, is_add));
+        } else {
+            self.tree_preview = None;
+        }
+        self.tree_hover_settle_gen = self.tree_hover_settle_gen.wrapping_add(1);
+        let gen = self.tree_hover_settle_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.tree_hover_settle_gen != gen || app.hovered_node != Some(idx) {
+                    return;
+                }
+                let Some((pob_ids, _, is_add)) = app.passive_tree.hover_path(idx) else {
+                    return;
+                };
+                // Single: só o nó sob o rato.
+                let single_id = app
+                    .passive_tree
+                    .nodes
+                    .get(idx)
+                    .map(|n| n.pob_id)
+                    .unwrap_or(0);
+                let (s_add, s_rem) = if is_add {
+                    (vec![single_id], vec![])
+                } else {
+                    (vec![], vec![single_id])
+                };
+                let sk = if is_add {
+                    Self::tree_power_key(true, &s_add)
+                } else {
+                    Self::tree_power_key(false, &s_rem)
+                };
+                app.start_node_power(sk, s_add, s_rem, cx);
+                if pob_ids.len() > 1 {
+                    let (p_add, p_rem) = if is_add {
+                        (pob_ids.clone(), vec![])
+                    } else {
+                        (vec![], pob_ids.clone())
+                    };
+                    let pk = if is_add {
+                        Self::tree_power_key(true, &p_add)
+                    } else {
+                        Self::tree_power_key(false, &p_rem)
+                    };
+                    app.start_node_power(pk, p_add, p_rem, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetch de várias tabs de gear + `stash_upgrades` em background.
+    /// Não varre CurrencyStash/maps/… (ver `upgrade_scan_tab_ids`).
+    pub(crate) fn start_stash_upgrades(&mut self, tab_ids: Vec<String>, cx: &mut Context<Self>) {
+        use stash_screen::UpgradesLoad;
+
+        if auth::game() != "poe1" {
+            self.stashes.upgrades = UpgradesLoad::Err(
+                "stash só funciona em PoE1 por agora (API GGG PoE1-only) — troca o jogo em Settings"
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(name) = self.active_char_name(cx) else {
+            self.stashes.upgrades =
+                UpgradesLoad::Err("abre uma build antes de procurar upgrades".into());
+            cx.notify();
+            return;
+        };
+        if tab_ids.is_empty() {
+            self.stashes.upgrades =
+                UpgradesLoad::Err("sem tabs de equipamento para varrer (só currency/maps?)".into());
+            cx.notify();
+            return;
+        }
+        if matches!(self.stashes.upgrades, UpgradesLoad::Loading) {
+            return;
+        }
+
+        let skill_group = self.overview_main_group.or_else(|| {
+            if let CalcLoad::Done(r) = &self.calc_load {
+                r.skills
+                    .iter()
+                    .max_by(|a, b| {
+                        let head = |s: &core::calc::skills::SkillOut| {
+                            for k in ["CombinedDPS", "EffectiveDPS", "DPS"] {
+                                if let Some(v) = s.stats.get(k) {
+                                    return v.value;
+                                }
+                            }
+                            0.0
+                        };
+                        head(a).total_cmp(&head(b))
+                    })
+                    .map(|s| s.group)
+            } else {
+                None
+            }
+        });
+        let skill_name = skill_group.and_then(|g| {
+            if let CalcLoad::Done(r) = &self.calc_load {
+                r.skills.iter().find(|s| s.group == g).map(|s| s.name.clone())
+            } else {
+                None
+            }
+        });
+
+        self.stashes.upgrades_tab_id = tab_ids.first().cloned();
+        self.upgrades_scanned_for = Some(name.clone());
+        self.stashes.upgrades = UpgradesLoad::Loading;
+        cx.notify();
+
+        type UpSlot = Arc<Mutex<Option<Result<Vec<core::account::upgrades::UpgradeItem>, String>>>>;
+        let slot: UpSlot = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::new();
+                let token = auth::access_token(&client).await?;
+                let league = auth::league();
+                let game = auth::game();
+                let mut all_items = Vec::new();
+                let mut tab_errors = Vec::new();
+                for (i, tab_id) in tab_ids.iter().enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    match core::account::stash::get_tab(&client, &token, &league, tab_id).await {
+                        Ok(tab) => all_items.extend(tab.items.unwrap_or_default()),
+                        Err(e) => {
+                            if e.contains("limite de pedidos") {
+                                return Err(e);
+                            }
+                            tab_errors.push(e);
+                        }
+                    }
+                }
+                if all_items.is_empty() && !tab_errors.is_empty() {
+                    return Err(tab_errors.join("; "));
+                }
+                let conn = core::db::open_file(auth::user_db_path())?;
+                let game_db = core::db::open_file(auth::game_db_path())?;
+                Ok(core::account::upgrades::stash_upgrades(
+                    &conn,
+                    &game_db,
+                    &game,
+                    &name,
+                    &all_items,
+                    Some(0),
+                    skill_group,
+                    skill_name.as_deref(),
+                ))
+            });
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.stashes.upgrades = match res {
+                        Ok(items) => {
+                            let urls: Vec<String> = items
+                                .iter()
+                                .filter_map(|u| u.icon.as_deref())
+                                .filter_map(crate::icons::resolve)
+                                .filter(|u| crate::icons::cached(u).is_none())
+                                .collect();
+                            if !urls.is_empty() {
+                                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                let d2 = done.clone();
+                                std::thread::spawn(move || {
+                                    crate::icons::download_all(&urls);
+                                    d2.store(true, std::sync::atomic::Ordering::SeqCst);
+                                });
+                                cx.spawn(async move |this, cx| loop {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(400))
+                                        .await;
+                                    if done.load(std::sync::atomic::Ordering::SeqCst) {
+                                        let _ = this.update(cx, |_, cx| cx.notify());
+                                        break;
+                                    }
+                                })
+                                .detach();
+                            }
+                            UpgradesLoad::Done(items)
+                        }
+                        Err(e) => UpgradesLoad::Err(e),
+                    };
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Auto-scan (ou refresh forçado) quando há personagem + tabs de stash.
+    /// Não dispara em ciclo: só com `Idle`, mudança de personagem, ou `force`.
+    pub(crate) fn ensure_upgrades_scan(&mut self, force: bool, cx: &mut Context<Self>) {
+        use stash_screen::{TabsLoad, UpgradesLoad};
+
+        if auth::game() != "poe1" {
+            if force {
+                self.stashes.upgrades = UpgradesLoad::Err(
+                    "stash só funciona em PoE1 por agora (API GGG PoE1-only) — troca o jogo em Settings"
+                        .into(),
+                );
+                cx.notify();
+            }
+            return;
+        }
+        let Some(name) = self.active_char_name(cx) else {
+            if force {
+                self.stashes.upgrades =
+                    UpgradesLoad::Err("abre uma build antes de procurar upgrades".into());
+                cx.notify();
+            }
+            return;
+        };
+
+        match &self.stashes.tabs {
+            TabsLoad::BlockedPoE2 => {
+                if force || matches!(self.stashes.upgrades, UpgradesLoad::Idle) {
+                    self.stashes.upgrades = UpgradesLoad::Err(
+                        "API de stash PoE2 ainda fechada — upgrades precisam de tabs (PoE1).".into(),
+                    );
+                    cx.notify();
+                }
+            }
+            TabsLoad::Idle | TabsLoad::Err(_) => {
+                self.stashes.start_tabs_fetch(cx);
+            }
+            TabsLoad::Loading => {}
+            TabsLoad::Done(tabs) => {
+                if matches!(self.stashes.upgrades, UpgradesLoad::Loading) {
+                    return;
+                }
+                let char_changed =
+                    self.upgrades_scanned_for.as_deref() != Some(name.as_str());
+                let need = force
+                    || matches!(self.stashes.upgrades, UpgradesLoad::Idle)
+                    || (char_changed
+                        && !matches!(self.stashes.upgrades, UpgradesLoad::Loading));
+                if !need {
+                    return;
+                }
+                let ids = crate::upgrades_panel::upgrade_scan_tab_ids(tabs);
+                if ids.is_empty() {
+                    self.upgrades_scanned_for = Some(name);
+                    self.stashes.upgrades = UpgradesLoad::Done(vec![]);
+                    cx.notify();
+                    return;
+                }
+                self.start_stash_upgrades(ids, cx);
+            }
+        }
     }
 
     // ── Edição de build — API usada pelos ecrãs Items/Gems/Árvore. ──
@@ -2303,7 +2855,8 @@ impl ExileApp {
         match &self.calc_load {
             CalcLoad::Done(r) => {
                 let items = items_screen::load_items(&active);
-                let gear = items_screen::doll(th, &items, &None, cx);
+                let gear =
+                    items_screen::doll(th, &items, &None, &self.stashes.upgrades, cx);
                 let main_group = overview_screen::resolve_main_group(r, main_sel);
                 let skills_card = overview_skills_card(th, r, main_group, cx);
                 overview_screen::render(th, r, main_group, gear, skills_card)
@@ -2346,6 +2899,174 @@ impl ExileApp {
 
     fn save_settings(&self) {
         let _ = core::settings::save_to_path(auth::settings_path(), &self.settings);
+    }
+
+    /// Liga activa → `league` + campo por-jogo + disco.
+    fn apply_league(&mut self, league: String) {
+        self.settings.league = league;
+        if self.settings.game == "poe1" {
+            self.settings.league_poe1 = self.settings.league.clone();
+        } else {
+            self.settings.league_poe2 = self.settings.league.clone();
+        }
+        self.save_settings();
+    }
+
+    fn leagues_cache_for(&self, game: &str) -> Option<&Vec<LeagueInfo>> {
+        if game == "poe1" {
+            self.leagues_cache_poe1.as_ref()
+        } else {
+            self.leagues_cache_poe2.as_ref()
+        }
+    }
+
+    /// Opções do Select p/ o jogo actual; inclui a liga gravada se não estiver na API.
+    fn league_select_options(&self) -> Vec<SelectOption> {
+        let current = self.settings.league.clone();
+        let mut opts: Vec<SelectOption> = self
+            .leagues_cache_for(&self.settings.game)
+            .into_iter()
+            .flatten()
+            .map(|l| {
+                SelectOption::new(
+                    l.id.clone(),
+                    if l.text != l.id {
+                        format!("{} ({})", l.text, l.id)
+                    } else {
+                        l.text.clone()
+                    },
+                )
+            })
+            .collect();
+        if !current.is_empty() && !opts.iter().any(|o| o.id == current) {
+            opts.insert(
+                0,
+                SelectOption::new(current.clone(), format!("{current} (não está na lista)")),
+            );
+        }
+        opts
+    }
+
+    /// Cria / actualiza o Select com opções + selecção actuais.
+    fn sync_league_select(&mut self, cx: &mut Context<Self>) {
+        let opts = self.league_select_options();
+        let league = self.settings.league.clone();
+        let theme = self.theme.clone();
+        if let Some(sel) = self.league_select.clone() {
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme);
+                s.set_options(opts, cx);
+                s.set_selected(league, cx);
+            });
+        } else {
+            let sel = Select::new(cx);
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme);
+                s.set_placeholder("Escolher liga…");
+                s.set_options(opts, cx);
+                s.set_selected(league, cx);
+            });
+            cx.subscribe(&sel, |app, _sel, ev, cx| {
+                if let SelectEvent::Changed(id) = ev {
+                    let league = id.trim().to_string();
+                    if let Some(inp) = app.league_input.clone() {
+                        let t = league.clone();
+                        inp.update(cx, |f, cx| f.set_text(t, cx));
+                    }
+                    app.apply_league(league);
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.league_select = Some(sel);
+        }
+    }
+
+    /// Fetch em background das ligas do jogo actual (com cache).
+    fn ensure_leagues_loaded(&mut self, cx: &mut Context<Self>) {
+        let game = self.settings.game.clone();
+        if let Some(cached) = self.leagues_cache_for(&game) {
+            // Já Ready → não re-sincronizar (senão fecha o menu a cada frame).
+            if matches!(self.leagues_load, LeaguesLoad::Ready) {
+                return;
+            }
+            if cached.is_empty() {
+                self.leagues_load = LeaguesLoad::Err("Lista de ligas vazia".into());
+            } else {
+                self.leagues_load = LeaguesLoad::Ready;
+                self.sync_league_select(cx);
+            }
+            return;
+        }
+        if matches!(
+            self.leagues_load,
+            LeaguesLoad::Loading | LeaguesLoad::Err(_)
+        ) {
+            return;
+        }
+        self.leagues_load = LeaguesLoad::Loading;
+        let slot: Arc<Mutex<Option<Result<Vec<LeagueInfo>, String>>>> =
+            Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        let game_worker = game.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *worker_slot.lock().unwrap() = Some(Err(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::new();
+                list_leagues(&client, &game_worker).await
+            });
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    // Só actualiza UI se ainda estamos no jogo deste fetch.
+                    let still_here = app.settings.game == game;
+                    match res {
+                        Ok(list) if !list.is_empty() => {
+                            if game == "poe1" {
+                                app.leagues_cache_poe1 = Some(list);
+                            } else {
+                                app.leagues_cache_poe2 = Some(list);
+                            }
+                            if still_here {
+                                app.leagues_load = LeaguesLoad::Ready;
+                                app.sync_league_select(cx);
+                            }
+                        }
+                        Ok(_) => {
+                            if still_here {
+                                app.leagues_load =
+                                    LeaguesLoad::Err("Lista de ligas vazia".into());
+                            }
+                        }
+                        Err(e) => {
+                            if still_here {
+                                app.leagues_load = LeaguesLoad::Err(e);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2455,18 +3176,50 @@ impl ExileApp {
                 row = row.child(chips);
                 row
             })
-            .child(toggle_row(
-                "set-game",
-                "Jogo",
-                self.settings.game.clone(),
-                cx,
-                |app| {
-                    // Troca o jogo lembrando a liga de cada jogo (uma liga PoE1
-                    // não fica ativa em PoE2 e vice-versa).
-                    let next = if app.settings.game == "poe1" { "poe2" } else { "poe1" };
-                    app.settings.switch_game(next);
-                },
-            ))
+            .child({
+                // Toggle Jogo: switch_game + sync TextEdit/Select + lista desse jogo.
+                let game_label = self.settings.game.clone();
+                div()
+                    .id(SharedString::from("set-game"))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px_2()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(th.line_0)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(th.bg_hover))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let next = if app.settings.game == "poe1" {
+                            "poe2"
+                        } else {
+                            "poe1"
+                        };
+                        app.settings.switch_game(next);
+                        let league = app.settings.league.clone();
+                        if let Some(inp) = app.league_input.clone() {
+                            inp.update(cx, |f, cx| f.set_text(league, cx));
+                        }
+                        // Reset load p/ o novo jogo (usa cache se já houver).
+                        app.leagues_load = LeaguesLoad::Idle;
+                        app.ensure_leagues_loaded(cx);
+                        app.save_settings();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_color(th.ramp_2)
+                            .font_family(FONT)
+                            .child("Jogo"),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.focus)
+                            .font_family(FONT)
+                            .child(format!("{game_label}  ⟳")),
+                    )
+            })
             .child(toggle_row(
                 "set-pc",
                 "Price-check",
@@ -2484,7 +3237,63 @@ impl ExileApp {
                         if app.settings.language == "en" { "pt".into() } else { "en".into() };
                 },
             ))
-            .child(ro_row("Liga", self.settings.league.clone()))
+            .child({
+                let league_control: AnyElement = match &self.leagues_load {
+                    LeaguesLoad::Loading | LeaguesLoad::Idle => {
+                        spinner(th, Some("A carregar ligas…")).into_any_element()
+                    }
+                    LeaguesLoad::Ready => match &self.league_select {
+                        Some(sel) => sel.clone().into_any_element(),
+                        None => div()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .child(self.settings.league.clone())
+                            .into_any_element(),
+                    },
+                    LeaguesLoad::Err(_) => match &self.league_input {
+                        Some(inp) => inp.clone().into_any_element(),
+                        None => div()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .child(self.settings.league.clone())
+                            .into_any_element(),
+                    },
+                };
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .border_b_1()
+                    .border_color(th.line_0)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .px_2()
+                            .py_1p5()
+                            .child(
+                                div()
+                                    .text_color(th.ramp_2)
+                                    .font_family(FONT)
+                                    .child("Liga"),
+                            )
+                            .child(div().w(px(240.0)).child(league_control)),
+                    );
+                if let LeaguesLoad::Err(msg) = &self.leagues_load {
+                    col = col.child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_color(th.warn)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(format!(
+                                "Dropdown indisponível ({msg}). Escreve a liga à mão."
+                            )),
+                    );
+                }
+                col
+            })
             .child(ro_row("Hotkey", self.settings.hotkey.clone()))
             .child(
                 div()
@@ -2492,8 +3301,135 @@ impl ExileApp {
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child("Clica Jogo/Price-check/Idioma p/ alternar (grava já). Liga/Hotkey: edição de texto por ligar."),
+                    .child("Clica Jogo/Price-check/Idioma p/ alternar (grava já). Liga: dropdown das ligas oficiais (fallback texto se o fetch falhar). Hotkey: só leitura."),
             )
+    }
+
+    /// Painel junto ao rato: nome/stats + ganho/perda (Tauri).
+    fn render_tree_hover(&self) -> Option<impl IntoElement> {
+        let idx = self.hovered_node?;
+        let (lx, ly) = self.tree_hover_pos?;
+        let n = self.passive_tree.nodes.get(idx)?;
+        let th = &self.theme;
+        let allocated = n.allocated;
+        let title = if allocated {
+            format!("{}  ·  alocado", n.name)
+        } else {
+            n.name.clone()
+        };
+        let (pob_ids, _, is_add) = self.passive_tree.hover_path(idx)?;
+        let count = pob_ids.len();
+        let single_key = if is_add {
+            Self::tree_power_key(true, &[n.pob_id])
+        } else {
+            Self::tree_power_key(false, &[n.pob_id])
+        };
+        let path_key = if count > 1 {
+            Some(if is_add {
+                Self::tree_power_key(true, &pob_ids)
+            } else {
+                Self::tree_power_key(false, &pob_ids)
+            })
+        } else {
+            None
+        };
+        let single_state = self.tree_power_state(&single_key);
+        let path_state = path_key
+            .as_ref()
+            .map(|k| self.tree_power_state(k))
+            .unwrap_or(ContribState::None);
+        let single_header = if allocated {
+            "Tirar só este nó:"
+        } else {
+            "Alocar só este nó:"
+        };
+        let path_header = if allocated {
+            format!("Ao clicar: remove {count} nós (este + os que dependem dele):")
+        } else {
+            format!("Ao clicar: aloca o caminho ({count} pontos):")
+        };
+        let head_delta = match &path_state {
+            ContribState::Ready(e) if !e.is_empty() => {
+                let prefer = ["CombinedDPS", "EffectiveDPS", "DPS", "AverageDamage"];
+                let e = prefer
+                    .iter()
+                    .find_map(|s| e.iter().find(|x| x.stat == *s))
+                    .unwrap_or(&e[0]);
+                Some((e.stat.clone(), e.delta))
+            }
+            _ => None,
+        };
+
+        let mut panel = div()
+            .absolute()
+            .left(px(lx))
+            .top(px(ly))
+            .w(px(300.0))
+            .max_h(px(420.0))
+            .overflow_hidden()
+            .p_3()
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_md()
+            .child(
+                div()
+                    .text_color(th.c_rare)
+                    .font_family(FONT)
+                    .text_size(px(14.0))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(10.0))
+                    .child(format!("{} · id {}", n.raw_type, n.pob_id)),
+            );
+        for s in n.stats.iter().take(10) {
+            panel = panel.child(
+                div()
+                    .mt_1()
+                    .text_color(th.fg_0)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(s.clone()),
+            );
+        }
+        panel = panel.child(
+            div()
+                .mt_2()
+                .child(contrib_block(th, single_header, &single_state)),
+        );
+        if count > 1 {
+            panel = panel.child(
+                div()
+                    .mt_2()
+                    .child(contrib_block(th, &path_header, &path_state)),
+            );
+            panel = panel.child(path_summary_line(
+                th,
+                allocated,
+                count,
+                head_delta,
+            ));
+        } else {
+            let note = if allocated {
+                "Ao clicar: remove só este nó (1 ponto)."
+            } else {
+                "Ao clicar: aloca só este nó (1 ponto)."
+            };
+            panel = panel.child(
+                div()
+                    .mt_1()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(10.0))
+                    .child(note),
+            );
+        }
+        Some(panel)
     }
 
     fn render_placeholder(&self, label: &str) -> impl IntoElement {
@@ -2593,8 +3529,8 @@ impl Render for ExileApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Lazy-load por ecrã (por NOME, independente da ordem da sidebar).
         let cur = NAV_ITEMS.get(self.active_tab).map(|x| x.1).unwrap_or("");
-        if cur == "Stashes" && matches!(self.stash_load, StashLoad::Idle) {
-            self.start_stash_fetch(cx);
+        if cur == "Stashes" {
+            self.stashes.on_enter(cx);
         }
         if cur == "Calculator" && matches!(self.calc_load, CalcLoad::Idle) {
             self.load_calc_picklist();
@@ -2626,6 +3562,33 @@ impl Render for ExileApp {
             .detach();
             self.builds_filter_input = Some(input);
         }
+        // Settings: TextEdit fallback da liga + fetch do dropdown.
+        if cur == "Settings" {
+            if self.league_input.is_none() {
+                let theme = self.theme.clone();
+                let league = self.settings.league.clone();
+                let input = TextEdit::new(cx);
+                input.update(cx, |f, cx| {
+                    f.set_theme(theme);
+                    f.set_placeholder("Nome da liga (ex. Forbidden Rites)");
+                    f.set_text(league, cx);
+                });
+                cx.subscribe(&input, |app, _inp, ev, cx| {
+                    let s = match ev {
+                        TextEditEvent::Changed(s) | TextEditEvent::Committed(s) => s,
+                    };
+                    app.apply_league(s.trim().to_string());
+                    if let Some(sel) = app.league_select.clone() {
+                        let league = app.settings.league.clone();
+                        sel.update(cx, |s, cx| s.set_selected(league, cx));
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.league_input = Some(input);
+            }
+            self.ensure_leagues_loaded(cx);
+        }
         // Caixa de pesquisa da lista de personagens da conta (quando carregada).
         if cur == "Builds"
             && self.api_list_open
@@ -2653,11 +3616,31 @@ impl Render for ExileApp {
             "Builds" => self.render_builds(cx).into_any_element(),
             "Overview" => self.render_overview(cx).into_any_element(),
 "Items" => {
+                    // Auto-scan upgrades (tabs Idle→fetch; Done→multi-tab). Sem loop por frame.
+                    self.ensure_upgrades_scan(false, cx);
                     let active = self.active_char_name(cx);
+                    let items_for_sync = items_screen::load_items(&active);
+                    items_screen::sync_slot_selects(self, &items_for_sync, cx);
                     let selected = self.selected_item.clone();
                     let subtab = self.items_subtab;
-                    items_screen::render(&self.theme, &self.settings.game, active, selected, subtab, cx)
-                        .into_any_element()
+                    // Snapshot da contribuição do item seleccionado: os ecrãs
+                    // não podem ler o ExileApp durante o seu próprio render.
+                    let sel_contrib = selected
+                        .as_ref()
+                        .and_then(|id| self.contrib_state(&format!("item:{id}")));
+                    items_screen::render(
+                        &self.theme,
+                        &self.settings.game,
+                        active,
+                        selected,
+                        subtab,
+                        &self.slot_selects,
+                        sel_contrib,
+                        &self.stashes.upgrades,
+                        &self.stashes.tabs,
+                        cx,
+                    )
+                    .into_any_element()
                 }
             "Gems" => {
                 let active = self.active_char_name(cx);
@@ -2673,7 +3656,7 @@ impl Render for ExileApp {
                 .into_any_element()
             }
             "Price Check" => self.render_price_check(cx).into_any_element(),
-            "Stashes" => self.render_stashes().into_any_element(),
+            "Stashes" => stash_screen::render(&self.theme, &self.stashes, cx).into_any_element(),
             "Calculator" => self.render_calculator(cx).into_any_element(),
             "Árvore" => {
                 // Carrega a árvore REAL (do game DB) com os alocados da personagem
@@ -2683,11 +3666,20 @@ impl Render for ExileApp {
                     let game = auth::game();
                     if let Ok(t) = passive_tree::PassiveTree::load_from_core(&game, ch.as_deref()) {
                         self.passive_tree = t;
+                        self.hovered_node = None;
+                        self.tree_hover_pos = None;
+                        self.tree_preview = None;
+                        self.tree_power_cache.clear();
                     }
                     self.tree_for_char = ch;
                 }
-                let tree = self.passive_tree.render(&self.theme).into_any_element();
-                // Viewport: arrastar (botão esq.) = pan; roda do rato = zoom.
+                let tree = self
+                    .passive_tree
+                    .render(&self.theme, self.tree_preview.as_ref())
+                    .into_any_element();
+                let hover_panel = self.render_tree_hover();
+                // Viewport: arrastar = pan; click sem arrasto = toggle caminho;
+                // roda = zoom; move = hit-test hover (tooltip + power).
                 div()
                     .id("tree-viewport")
                     .relative()
@@ -2696,22 +3688,85 @@ impl Render for ExileApp {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
+                            this.tree_press_origin = Some(ev.position);
                             this.tree_pan_last = Some(ev.position);
                             cx.notify();
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _w, cx| {
+                        let mut dirty = false;
+                        let panning = this.tree_pan_last.is_some();
                         if let Some(last) = this.tree_pan_last {
-                            this.passive_tree.pan.x += f32::from(ev.position.x - last.x);
-                            this.passive_tree.pan.y += f32::from(ev.position.y - last.y);
+                            let dx = f32::from(ev.position.x - last.x);
+                            let dy = f32::from(ev.position.y - last.y);
+                            this.passive_tree.pan.x += dx;
+                            this.passive_tree.pan.y += dy;
                             this.tree_pan_last = Some(ev.position);
+                            // Movimento > limiar → é pan, não click de editar caminho.
+                            if let Some(origin) = this.tree_press_origin {
+                                let odx = f32::from(ev.position.x - origin.x).abs();
+                                let ody = f32::from(ev.position.y - origin.y).abs();
+                                if odx > 4.0 || ody > 4.0 {
+                                    this.tree_press_origin = None;
+                                }
+                            }
+                            dirty = true;
+                        }
+                        // Durante pan: não hit-test / tooltip (evita rebuild extra).
+                        if !panning {
+                            let sx = f32::from(ev.position.x);
+                            let sy = f32::from(ev.position.y);
+                            let (ox, oy) = this.passive_tree.canvas_origin();
+                            let local = (sx - ox + 14.0, sy - oy + 14.0);
+                            let hit = this.passive_tree.hit_test_screen(sx, sy);
+                            if hit != this.hovered_node {
+                                this.hovered_node = hit;
+                                if let Some(i) = hit {
+                                    this.schedule_tree_power_for(i, cx);
+                                } else {
+                                    this.tree_preview = None;
+                                    this.tree_hover_settle_gen =
+                                        this.tree_hover_settle_gen.wrapping_add(1);
+                                }
+                                dirty = true;
+                            }
+                            if hit.is_some() {
+                                // Throttle posição do tooltip (~8px) p/ menos notifies.
+                                let move_tip = match this.tree_hover_pos {
+                                    Some((px, py)) => {
+                                        (local.0 - px).abs() > 8.0 || (local.1 - py).abs() > 8.0
+                                    }
+                                    None => true,
+                                };
+                                if move_tip {
+                                    this.tree_hover_pos = Some(local);
+                                    dirty = true;
+                                }
+                            } else if this.tree_hover_pos.take().is_some() {
+                                dirty = true;
+                            }
+                        }
+                        if dirty {
                             cx.notify();
                         }
                     }))
                     .on_mouse_up(
                         gpui::MouseButton::Left,
-                        cx.listener(|this, _ev: &gpui::MouseUpEvent, _w, cx| {
+                        cx.listener(|this, ev: &gpui::MouseUpEvent, _w, cx| {
                             this.tree_pan_last = None;
+                            // Click sem arrasto → toggle alocado (edição local do caminho).
+                            if this.tree_press_origin.take().is_some() {
+                                let sx = f32::from(ev.position.x);
+                                let sy = f32::from(ev.position.y);
+                                if let Some(idx) = this.passive_tree.hit_test_screen(sx, sy) {
+                                    this.passive_tree.toggle_allocated(idx);
+                                    this.tree_power_cache.clear();
+                                    this.hovered_node = Some(idx);
+                                    let (ox, oy) = this.passive_tree.canvas_origin();
+                                    this.tree_hover_pos = Some((sx - ox + 14.0, sy - oy + 14.0));
+                                    this.schedule_tree_power_for(idx, cx);
+                                }
+                            }
                             cx.notify();
                         }),
                     )
@@ -2722,12 +3777,14 @@ impl Render for ExileApp {
                         };
                         if dy != 0.0 {
                             let factor = if dy > 0.0 { 1.1 } else { 0.9 };
-                            this.passive_tree.zoom =
-                                (this.passive_tree.zoom * factor).clamp(0.1, 10.0);
+                            let sx = f32::from(ev.position.x);
+                            let sy = f32::from(ev.position.y);
+                            this.passive_tree.zoom_at_screen(sx, sy, factor);
                             cx.notify();
                         }
                     }))
                     .child(tree)
+                    .children(hover_panel)
                     .into_any_element()
             }
             "Settings" => self.render_settings(cx).into_any_element(),
@@ -4884,6 +5941,12 @@ fn main() {
         } else {
             nav_index("Builds")
         };
+        // Dev: abrir directamente num ecrã (ex. EXILEPANEL_START_TAB=Gems) p/
+        // reproduzir crashes de render sem clicar.
+        let initial_tab = std::env::var("EXILEPANEL_START_TAB")
+            .ok()
+            .map(|t| nav_index(&t))
+            .unwrap_or(initial_tab);
 
         // Janela PRINCIPAL: barra de título do SO (movível, não some no alt-tab),
         // fundo transparente, app toda (sidebar + 7 ecrãs).
