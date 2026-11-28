@@ -128,6 +128,8 @@ struct ExileApp {
     tree_power_base: Arc<core::gamedata::BaseCache>,
     /// Geração do debounce 150 ms (descarta settles antigos).
     tree_hover_settle_gen: u64,
+    /// Painel «Resumo de stats da árvore» expandido?
+    tree_stats_open: bool,
     settings: AppSettings,
     theme_name: String,
     /// Ecrã Builds: builds guardadas, ordenadas por última abertura.
@@ -1090,6 +1092,7 @@ impl ExileApp {
             tree_power_cache: HashMap::new(),
             tree_power_base: Arc::new(core::gamedata::BaseCache::default()),
             tree_hover_settle_gen: 0,
+            tree_stats_open: false,
             settings: auth::settings(),
             builds: vec![],
             account: auth::account_name(),
@@ -3498,6 +3501,157 @@ impl ExileApp {
         let (lx, ly) = self.tree_hover_pos?;
         let n = self.passive_tree.nodes.get(idx)?;
         let th = &self.theme;
+        // --- jewels --- hover de socket com jewel encaixada (estilo ItemTip)
+        if n.node_type == passive_tree::NodeType::Jewel {
+            if let Some(sj) = &n.socket_jewel {
+                if !sj.empty {
+                    let rarity_col = ui::jewel_tip::jewel_rarity_color(th, &sj.rarity);
+                    let mut panel = div()
+                        .absolute()
+                        .left(px(lx))
+                        .top(px(ly))
+                        .w(px(280.0))
+                        .max_h(px(420.0))
+                        .overflow_hidden()
+                        .p_3()
+                        .bg(th.bg_1)
+                        .border_1()
+                        .border_color(th.line_1)
+                        .rounded_md()
+                        .child(
+                            div()
+                                .text_color(rarity_col)
+                                .font_family(FONT)
+                                .text_size(px(14.0))
+                                .child(sj.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_3)
+                                .font_family(FONT)
+                                .text_size(px(11.0))
+                                .child(sj.base_type.clone()),
+                        );
+                    if let Some(r) = sj.radius {
+                        panel = panel.child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_2)
+                                .font_family(FONT)
+                                .text_size(px(10.0))
+                                .child(format!("Raio: {r:.0}")),
+                        );
+                    }
+                    for m in sj.mods.iter().take(14) {
+                        panel = panel.child(
+                            div()
+                                .mt_1()
+                                .text_color(th.fg_0)
+                                .font_family(FONT)
+                                .text_size(px(11.0))
+                                .child(m.clone()),
+                        );
+                    }
+                    return Some(panel);
+                }
+                // Socket vazio
+                return Some(
+                    div()
+                        .absolute()
+                        .left(px(lx))
+                        .top(px(ly))
+                        .w(px(220.0))
+                        .p_3()
+                        .bg(th.bg_1)
+                        .border_1()
+                        .border_color(th.line_1)
+                        .rounded_md()
+                        .child(
+                            div()
+                                .text_color(th.c_currency)
+                                .font_family(FONT)
+                                .text_size(px(13.0))
+                                .child("Jewel Socket (vazio)"),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_color(th.ramp_3)
+                                .font_family(FONT)
+                                .text_size(px(10.0))
+                                .child(format!("id {}", n.pob_id)),
+                        ),
+                );
+            }
+        }
+
+        // --- jewels --- nó conquistado (Timeless)
+        if let Some(c) = &n.conquered {
+            let mut panel = div()
+                .absolute()
+                .left(px(lx))
+                .top(px(ly))
+                .w(px(320.0))
+                .max_h(px(460.0))
+                .overflow_hidden()
+                .p_3()
+                .bg(th.bg_1)
+                .border_1()
+                .border_color(th.line_1)
+                .rounded_md()
+                .child(
+                    div()
+                        .text_color(th.c_unique)
+                        .font_family(FONT)
+                        .text_size(px(14.0))
+                        .child(n.name.clone()),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_color(th.ramp_2)
+                        .font_family(FONT)
+                        .text_size(px(10.0))
+                        .child(format!(
+                            "Conquistado por {} ({}, seed {})",
+                            c.by_jewel, c.conqueror, c.seed
+                        )),
+                );
+            if c.pending_notable {
+                panel = panel.child(
+                    div()
+                        .mt_1()
+                        .text_color(th.c_magic)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .child("Notable depende do seed (ver no jogo). Pool possível:"),
+                );
+                for name in c.pool_names.iter().take(12) {
+                    panel = panel.child(
+                        div()
+                            .mt_0p5()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(format!("• {name}")),
+                    );
+                }
+            } else {
+                for s in n.stats.iter().take(12) {
+                    panel = panel.child(
+                        div()
+                            .mt_1()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(s.clone()),
+                    );
+                }
+            }
+            return Some(panel);
+        }
+
         let allocated = n.allocated;
         let title = if allocated {
             format!("{}  ·  alocado", n.name)
@@ -3618,6 +3772,93 @@ impl ExileApp {
         }
         Some(panel)
     }
+
+    /// Painel colapsável: soma das stats dos nós alocados + mods das jewels.
+    fn render_tree_stats_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = &self.theme;
+        let open = self.tree_stats_open;
+        let summary = self.passive_tree.stats_summary.clone();
+        let n = summary.len();
+        let header = if open {
+            format!("▾ Resumo de stats ({n})")
+        } else {
+            format!("▸ Resumo de stats ({n})")
+        };
+        let mut panel = div()
+            .absolute()
+            .bottom(px(8.0))
+            .right(px(8.0))
+            .w(px(300.0))
+            .max_h(px(360.0))
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_md()
+            .child(
+                div()
+                    .id("tree-stats-toggle")
+                    .px_2()
+                    .py_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(th.bg_hover))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.tree_stats_open = !this.tree_stats_open;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.c_rare)
+                            .font_family(FONT)
+                            .text_size(px(12.0))
+                            .child(header),
+                    ),
+            );
+        if open {
+            let mut body = div()
+                .px_2()
+                .pb_2()
+                .max_h(px(320.0))
+                .overflow_hidden();
+            if summary.is_empty() {
+                body = body.child(
+                    div()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .child("Sem stats (abre uma personagem com árvore)."),
+                );
+            } else {
+                for line in summary.iter().take(40) {
+                    body = body.child(
+                        div()
+                            .mt_0p5()
+                            .text_color(th.fg_0)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(line.clone()),
+                    );
+                }
+                if n > 40 {
+                    body = body.child(
+                        div()
+                            .mt_1()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(format!("… e mais {}", n - 40)),
+                    );
+                }
+            }
+            panel = panel.child(body);
+        }
+        panel
+    }
+
 
     fn render_placeholder(&self, label: &str) -> impl IntoElement {
         let th = &self.theme;
@@ -3972,6 +4213,7 @@ impl Render for ExileApp {
                     }))
                     .child(tree)
                     .children(hover_panel)
+                    .child(self.render_tree_stats_panel(cx))
                     .into_any_element()
             }
             "Settings" => self.render_settings(cx).into_any_element(),
