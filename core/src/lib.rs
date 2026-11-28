@@ -20,3 +20,4 @@ pub mod pob;
 pub mod price_check;
 pub mod settings;
 pub mod timeless;
+pub mod tree_jewels;

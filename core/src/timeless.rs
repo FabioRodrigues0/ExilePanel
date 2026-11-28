@@ -19,7 +19,7 @@
 // das Abyss (o mesmo que o PoB2 faz).
 use flate2::read::ZlibDecoder;
 use rusqlite::{Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -103,6 +103,16 @@ const POE1_TYPES: [JewelType; 11] = [
         seed_max: 8000,
     },
 ];
+
+/// Parse público da linha de conquista (testes / `tree_jewels`).
+pub fn parse_conquest_pub(game: &str, line: &str) -> Option<(i64, String)> {
+    parse_conquest(game, line)
+}
+
+/// conquerorList público (testes / `tree_jewels`).
+pub fn conqueror_pub(game: &str, name: &str) -> Option<(&'static str, &'static str)> {
+    conqueror(game, name)
+}
 
 // conquerorList do ModParser: nome -> (tipo, id).
 fn conqueror(game: &str, name: &str) -> Option<(&'static str, &'static str)> {
@@ -231,7 +241,7 @@ fn mod_lines(item: &JsonValue) -> Vec<String> {
 
 // ---------- Saída ----------
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NodeOverride {
     pub name: String,
     // Linhas finais do node (substituição ou originais + adicionadas).
@@ -244,7 +254,7 @@ pub struct NodeOverride {
     pub kind: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct TimelessJewel {
     pub socket: i64,
     pub radius: Option<f64>,
@@ -256,7 +266,7 @@ pub struct TimelessJewel {
     pub warning: Option<String>,
 }
 
-#[derive(Serialize, Default, Debug)]
+#[derive(Serialize, Clone, Default, Debug)]
 pub struct TimelessResult {
     pub jewels: Vec<TimelessJewel>,
     pub overrides: HashMap<i64, NodeOverride>,
@@ -1356,6 +1366,80 @@ mod tests {
             r.jewels
         );
         assert!(!r.overrides.is_empty());
+    }
+
+    /// Keystone + small Undying Hate (PoE2) contra `timeless_legion` na BD.
+    /// Corre se `GAMEDATA_DB` apontar a um gamedata com legion poe2.
+    #[test]
+    fn poe2_undying_hate_keystone_and_small() {
+        let path = std::env::var("GAMEDATA_DB").unwrap_or_else(|_| {
+            // Caminhos típicos no monorepo / pack.
+            for p in [
+                "../src-tauri/resources/gamedata.db",
+                "src-tauri/resources/gamedata.db",
+            ] {
+                if std::path::Path::new(p).exists() {
+                    return p.to_string();
+                }
+            }
+            String::new()
+        });
+        if path.is_empty() || !std::path::Path::new(&path).exists() {
+            eprintln!("skip: sem gamedata.db");
+            return;
+        }
+        let conn = Connection::open(&path).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM timeless_legion WHERE game='poe2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if n == 0 {
+            eprintln!("skip: sem timeless_legion poe2");
+            return;
+        }
+        let data = Data::load(&conn, "poe2").unwrap();
+        // Amanamu keystone
+        let ks = data
+            .by_id
+            .get("abyss_keystone_1")
+            .map(|&i| &data.nodes[i])
+            .expect("abyss_keystone_1");
+        assert_eq!(ks.name, "Sacrifice of Flesh");
+        // small tribute @ idx 201 → nodes[200]
+        let small = data.nodes.get(200).expect("abyss_small_tribute idx");
+        assert!(
+            small.name == "Tribute" || small.sd.iter().any(|s| s.contains("Tribute")),
+            "{:?} {:?}",
+            small.name,
+            small.sd
+        );
+        // convert_classic path: attribute → +3 Tribute
+        let attr = TreeNode {
+            name: "Strength".into(),
+            kind: "normal".into(),
+            asc: None,
+            x: 0.0,
+            y: 0.0,
+            stats: vec!["+10 to Strength".into()],
+        };
+        let o = convert_classic(&data, None, "poe2", &attr, 1, "abyss", "1", 100, 2)
+            .expect("attr tribute");
+        assert!(o.added.iter().any(|s| s.contains("+3 to Tribute")), "{:?}", o);
+        let plain = TreeNode {
+            name: "Some Small".into(),
+            kind: "normal".into(),
+            asc: None,
+            x: 0.0,
+            y: 0.0,
+            stats: vec!["1% increased Damage".into()],
+        };
+        let o2 = convert_classic(&data, None, "poe2", &plain, 2, "abyss", "1", 100, 2)
+            .expect("small tribute replace");
+        assert!(o2.replaced);
+        assert_eq!(o2.name, small.name);
     }
 
     #[test]
