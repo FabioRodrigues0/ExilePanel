@@ -2,11 +2,12 @@
 //!
 //! ESTRUTURA (de cima p/ baixo), inspirada no painel do PoB Redux:
 //!   1. Header       — nome/nível/classe + DPS grande da skill principal + badge.
-//!   2. Stat row     — Effective HP · Life · Energy Shield · Mana (4 tiles).
-//!   3. Resistências — Fire/Cold/Lightning/Chaos.
-//!   4. GEAR         — boneco de equipamento (reutilizado do ecrã Items).
-//!   5. SKILLS       — lista de skills; só a principal mostra o dano (clicável).
-//!   6. DEFESAS      — armour/evasion/block/supress/etc (mitigação).
+//!   2. OFENSIVA     — hit + dano por tipo da skill principal (se disponível).
+//!   3. Stat row     — Effective HP · Life · Energy Shield · Mana (4 tiles).
+//!   4. Resistências — Fire/Cold/Lightning/Chaos (vermelho se abaixo do cap).
+//!   5. GEAR         — boneco de equipamento (reutilizado do ecrã Items).
+//!   6. SKILLS       — lista de skills; só a principal mostra o dano (clicável).
+//!   7. DEFESAS      — armour/evasion/block/supress/etc (mitigação).
 //!
 //! `render` é PURO: recebe `gear` e `skills_card` já construídos (interativos,
 //! vêm do main.rs onde há `cx`). As funções de card deste ficheiro NÃO usam `cx`
@@ -102,6 +103,9 @@ pub fn render(
         .text_color(th.fg_0);
 
     root = root.child(header_card(th, r, main_group));
+    if let Some(off) = offensive_card(th, r, main_group) {
+        root = root.child(off);
+    }
     root = root.child(top_stat_row(th, r));
     if let Some(res) = resist_row(th, r) {
         root = root.child(res);
@@ -234,6 +238,98 @@ fn header_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> AnyElemen
         .into_any_element()
 }
 
+/// OLLAMA: card ofensivo — hit + dano por tipo da skill principal.
+/// `None` se não houver skill de dano nem dados de dano por tipo.
+fn offensive_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> Option<AnyElement> {
+    let Some((sk, _label, _val)) = main_skill(r, main_group) else {
+        return None;
+    };
+
+    let mut col = div().flex().flex_col().gap_1();
+
+    // Sub-linha: ritmo · crit · hit (só o que existir).
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(st) = sk.stats.get("Speed").or_else(|| sk.stats.get("AttackRate")) {
+        parts.push(format!("{:.2}/s", st.value));
+    }
+    if let Some(st) = sk.stats.get("CritMultiplier") {
+        parts.push(format!("{:.0}% crit multi", st.value));
+    } else if let Some(st) = sk.stats.get("CritChance") {
+        parts.push(format!("{:.2}% crit", st.value));
+    }
+    if let Some(st) = sk.stats.get("HitChance") {
+        parts.push(format!("{:.0}% hit", st.value));
+    }
+    if !parts.is_empty() {
+        col = col.child(
+            div()
+                .text_color(th.ramp_3)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(parts.join(" · ")),
+        );
+    }
+
+    // Dano por tipo (Physical/Fire/Cold/Lightning/Chaos).
+    if !sk.damage.is_empty() {
+        col = col.child(
+            div()
+                .text_color(th.ramp_2)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child("Dano por tipo"),
+        );
+        let mut dmg_row = div().flex().flex_wrap().gap_2();
+        for dmg in &sk.damage {
+            let color = dmg_type_color(th, &dmg.damage_type);
+            dmg_row = dmg_row.child(
+                div().flex().flex_col().gap_0p5()
+                    .px_2()
+                    .py_1p5()
+                    .bg(th.bg_2)
+                    .border_1()
+                    .border_color(th.line_1)
+                    .rounded_sm()
+                    .child(
+                        div()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .text_size(px(10.0))
+                            .child(dmg.damage_type.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(color)
+                            .font_family(FONT)
+                            .text_size(px(14.0))
+                            .child(format!("{}–{}", fmt_num(dmg.min), fmt_num(dmg.max))),
+                    ),
+            );
+        }
+        col = col.child(dmg_row);
+    }
+
+    // Se não há nada para mostrar, retorna None.
+    if parts.is_empty() && sk.damage.is_empty() {
+        return None;
+    }
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_sm()
+            .child(col)
+            .into_any_element(),
+    )
+}
+
 /// OLLAMA: fila de topo = Effective HP · Life · Energy Shield · Mana (4 tiles
 /// lado a lado, como no PoB Redux). Mostra só os que existem.
 fn top_stat_row(th: &Theme, r: &CalcResult) -> AnyElement {
@@ -358,7 +454,8 @@ pub fn stat_tile(th: &Theme, label: &str, value: String, color: Hsla) -> AnyElem
 }
 
 fn resist_tile(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color: Hsla) -> AnyElement {
-    let val_color = if value < 0.0 { th.bad } else { base_color };
+    // Vermelho se abaixo do cap (max), senão cor do elemento.
+    let val_color = max.map_or(false, |m| value < m).then_some(th.bad).unwrap_or(base_color);
     let mut val_row = div().flex().items_baseline().gap_1().child(
         div()
             .text_color(val_color)
@@ -396,6 +493,18 @@ fn resist_tile(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color
         )
         .child(val_row)
         .into_any_element()
+}
+
+/// Cor para um tipo de dano (Physical/Fire/Cold/Lightning/Chaos).
+fn dmg_type_color(th: &Theme, dtype: &str) -> Hsla {
+    match dtype {
+        "Physical" => th.ramp_1,
+        "Fire" => th.c_fire,
+        "Cold" => th.c_cold,
+        "Lightning" => th.c_lightning,
+        "Chaos" => th.c_chaos,
+        _ => th.fg_0,
+    }
 }
 
 fn skill_dps_stat(sk: &SkillOut) -> Option<(&'static str, f64)> {
