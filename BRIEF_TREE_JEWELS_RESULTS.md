@@ -21,6 +21,10 @@ cargo test --lib timeless      # parse + rolls + poe2_undying_hate_keystone_and_
 - «also grant» em smalls; transforms listados como unhandled
 - PoE1 Militant Faith / Glorious Vanity LUT: `#[ignore]` — `timeless_luts` vazio no gamedata do pacote
 
+## Commit
+- `05846c7` — core (`tree_jewels`, `timeless`, `jewel_tip`, RESULTS)
+- UI jewels em `passive_tree`/`main` está no PHASE2 `2f4effd` (árvore partilhada).
+
 ## Build
 `app-gpui` `cargo build` verde (distrobox `exilepanel-dev`, toolchain 1.95.0). App **não** lançada.
 
