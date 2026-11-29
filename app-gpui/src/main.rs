@@ -101,6 +101,13 @@ struct ExileApp {
     calc_load: CalcLoad,
     /// Ecrã Gems: grupo de socket selecionado (mostra o detalhe de dano ao lado).
     selected_skill: Option<i64>,
+    /// Snapshot JSON de `character_skills` na 1ª abertura do ecrã Gems desta
+    /// personagem (só memória — espelha `imported_allocated` da árvore).
+    imported_skills: Option<(String, String)>,
+    /// Scan de candidatos a support (add/swap), com progresso.
+    support_cand: SupportCandState,
+    /// Geração do scan de candidatos (cancela scans antigos).
+    support_cand_gen: u64,
     /// Ecrã Overview: grupo da skill principal escolhida (None = auto, a de maior
     /// DPS). O header mostra o DPS dela e a lista de skills marca-a com o badge.
     overview_main_group: Option<i64>,
@@ -133,6 +140,8 @@ struct ExileApp {
     tree_scan_done: usize,
     tree_scan_total: usize,
     tree_scan_finished: bool,
+    /// Erro / estado do scan («sem cálculo», falha node_power, …).
+    tree_scan_status: Option<String>,
     /// Toggle «Mostrar power» (heatmap).
     tree_show_power: bool,
     /// Nível da personagem da árvore (p/ pontos disponíveis).
@@ -188,6 +197,54 @@ enum ContribLoad {
     Calculating,
     Ready(Vec<ContribEntry>),
     Empty,
+}
+
+/// Modo do painel de candidatos a support (Gems).
+#[derive(Clone, Debug)]
+pub(crate) enum SupportCandMode {
+    Add { group: i64 },
+    Swap { group: i64, position: i64 },
+}
+
+impl SupportCandMode {
+    pub(crate) fn group(&self) -> i64 {
+        match self {
+            Self::Add { group } | Self::Swap { group, .. } => *group,
+        }
+    }
+}
+
+/// Uma linha da lista de candidatos (já pontuada).
+#[derive(Clone, Debug)]
+pub(crate) struct SupportCandView {
+    pub name: String,
+    pub granted_effect_id: String,
+    pub natural_max_level: i64,
+    pub delta: f64,
+    pub pct: f64,
+    pub compatible: bool,
+}
+
+/// Estado do scan de candidatos a support.
+#[derive(Clone, Debug)]
+pub(crate) enum SupportCandState {
+    Idle,
+    Scanning {
+        mode: SupportCandMode,
+        done: usize,
+        total: usize,
+        list: Vec<SupportCandView>,
+    },
+    Ready {
+        mode: SupportCandMode,
+        list: Vec<SupportCandView>,
+    },
+}
+
+impl Default for SupportCandState {
+    fn default() -> Self {
+        Self::Idle
+    }
 }
 
 /// Carregamento da lista de ligas (Settings dropdown).
@@ -1084,6 +1141,9 @@ impl ExileApp {
             char_load: CharLoad::Idle,
             calc_load: CalcLoad::Idle,
             selected_skill: None,
+            imported_skills: None,
+            support_cand: SupportCandState::Idle,
+            support_cand_gen: 0,
             overview_main_group: None,
             selected_item: None,
             items_subtab: 0,
@@ -1105,6 +1165,7 @@ impl ExileApp {
             tree_scan_done: 0,
             tree_scan_total: 0,
             tree_scan_finished: true,
+            tree_scan_status: None,
             tree_show_power: false,
             tree_char_level: None,
             tree_stats_open: false,
@@ -2044,6 +2105,8 @@ impl ExileApp {
         // batem com a build atual).
         self.contrib_cache.clear();
         self.tree_power_cache.clear();
+        // Candidatos a support ficam desactualizados com a nova build.
+        self.cancel_support_cand();
         // A personagem calculada passa a ser a ATIVA p/ o delta do price-check.
         let active = name.clone();
         self.price.update(cx, |pc, _| pc.active_char = Some(active));
@@ -2076,6 +2139,206 @@ impl ExileApp {
                     };
                     cx.notify();
                 });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Guarda snapshot de `character_skills` na 1ª abertura Gems desta char.
+    pub(crate) fn ensure_skills_snapshot(&mut self, ch: Option<&str>) {
+        let Some(ch) = ch else {
+            return;
+        };
+        if self
+            .imported_skills
+            .as_ref()
+            .is_some_and(|(c, _)| c == ch)
+        {
+            return;
+        }
+        let Some(conn) = self.user_conn() else {
+            return;
+        };
+        if let Ok(snap) = core::build_edit::snapshot_skills(&conn, &auth::game(), ch) {
+            self.imported_skills = Some((ch.to_string(), snap));
+        }
+    }
+
+    /// Repor gems ao snapshot importado (transaccional) + recalcular.
+    pub(crate) fn reset_skills_to_imported(&mut self, cx: &mut Context<Self>) {
+        let Some((ch, snap)) = self.imported_skills.clone() else {
+            return;
+        };
+        let game = auth::game();
+        self.apply_edit(cx, move |conn, name| {
+            if name != ch {
+                return Ok(());
+            }
+            core::build_edit::restore_skills(conn, &game, name, &snap)
+        });
+        self.cancel_support_cand();
+    }
+
+    pub(crate) fn cancel_support_cand(&mut self) {
+        self.support_cand_gen = self.support_cand_gen.wrapping_add(1);
+        self.support_cand = SupportCandState::Idle;
+    }
+
+    /// Arranca scan de candidatos (add ou swap) em background, com progresso.
+    pub(crate) fn start_support_cand(
+        &mut self,
+        mode: SupportCandMode,
+        active_geid: Option<String>,
+        level: i64,
+        exclude_geids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.active_char_name(cx) else {
+            return;
+        };
+        if !matches!(self.calc_load, CalcLoad::Done(_)) {
+            return;
+        }
+        let gen = self.support_cand_gen.wrapping_add(1);
+        self.support_cand_gen = gen;
+        self.support_cand = SupportCandState::Scanning {
+            mode: mode.clone(),
+            done: 0,
+            total: 0,
+            list: Vec::new(),
+        };
+        cx.notify();
+
+        let game = auth::game();
+        type CandChunk = (u64, usize, usize, bool, Vec<SupportCandView>);
+        let slot: Arc<Mutex<Option<CandChunk>>> = Arc::new(Mutex::new(None));
+        let worker_slot = slot.clone();
+        let mode_bg = mode.clone();
+
+        std::thread::spawn(move || {
+            let Ok(conn) = core::db::open_file(auth::user_db_path()) else {
+                return;
+            };
+            let Ok(game_db) = core::db::open_file(auth::game_db_path()) else {
+                return;
+            };
+            let Ok(all) = core::gem_edit::list_support_gems(&game_db, &game) else {
+                return;
+            };
+            let (compat, rest) = core::gem_edit::partition_compatible(
+                &game_db,
+                &game,
+                active_geid.as_deref(),
+                &all,
+            );
+            let mut ordered: Vec<(core::gem_edit::SupportGemInfo, bool)> =
+                compat.into_iter().map(|g| (g, true)).collect();
+            for g in rest.into_iter().take(40) {
+                ordered.push((g, false));
+            }
+            ordered.retain(|(g, _)| !exclude_geids.iter().any(|e| e == &g.granted_effect_id));
+            let total = ordered.len();
+            if let Ok(mut g) = worker_slot.lock() {
+                *g = Some((gen, 0, total, total == 0, Vec::new()));
+            }
+            if total == 0 {
+                return;
+            }
+            let Ok(base) = calculate(&conn, &game_db, &game, &name, 0) else {
+                return;
+            };
+            let mut scored: Vec<SupportCandView> = Vec::new();
+            let batch = 4usize;
+            let mut done = 0usize;
+            for chunk in ordered.chunks(batch) {
+                for (gem, compatible) in chunk {
+                    let score = match &mode_bg {
+                        SupportCandMode::Add { group } => core::gem_edit::score_add(
+                            &conn, &game_db, &game, &name, *group, &base, gem, level,
+                        ),
+                        SupportCandMode::Swap { group, position } => core::gem_edit::score_swap(
+                            &conn,
+                            &game_db,
+                            &game,
+                            &name,
+                            *group,
+                            *position,
+                            &base,
+                            gem,
+                            level,
+                        ),
+                    };
+                    done += 1;
+                    if let Ok((delta, pct)) = score {
+                        scored.push(SupportCandView {
+                            name: gem.name.clone(),
+                            granted_effect_id: gem.granted_effect_id.clone(),
+                            natural_max_level: gem.natural_max_level,
+                            delta,
+                            pct,
+                            compatible: *compatible,
+                        });
+                    }
+                    scored.sort_by(|a, b| {
+                        b.delta
+                            .total_cmp(&a.delta)
+                            .then_with(|| a.name.cmp(&b.name))
+                    });
+                }
+                let finished = done >= total;
+                if let Ok(mut g) = worker_slot.lock() {
+                    *g = Some((gen, done, total, finished, scored.clone()));
+                }
+                if finished {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            let Some((sid, done, total, finished, list)) = taken else {
+                let still = this
+                    .update(cx, |app, _| {
+                        app.support_cand_gen == gen
+                            && matches!(app.support_cand, SupportCandState::Scanning { .. })
+                    })
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                continue;
+            };
+            let cont = this
+                .update(cx, |app, cx| {
+                    if app.support_cand_gen != sid {
+                        return false;
+                    }
+                    let mode = match &app.support_cand {
+                        SupportCandState::Scanning { mode, .. }
+                        | SupportCandState::Ready { mode, .. } => mode.clone(),
+                        SupportCandState::Idle => return false,
+                    };
+                    app.support_cand = if finished {
+                        SupportCandState::Ready { mode, list }
+                    } else {
+                        SupportCandState::Scanning {
+                            mode,
+                            done,
+                            total,
+                            list,
+                        }
+                    };
+                    cx.notify();
+                    !finished
+                })
+                .unwrap_or(false);
+            if !cont {
                 break;
             }
         })
@@ -2354,12 +2617,18 @@ impl ExileApp {
     /// Lotes ~16 → `tree_power_cache` + progresso.
     fn start_tree_power_scan(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.calc_load, CalcLoad::Done(_)) {
+            self.tree_scan_status =
+                Some("sem cálculo — abre o Overview primeiro".into());
+            cx.notify();
             return;
         }
         let Some(name) = self.active_char_name(cx) else {
+            self.tree_scan_status = Some("sem personagem activa".into());
+            cx.notify();
             return;
         };
         self.cancel_tree_scan();
+        self.tree_scan_status = None;
         let scan = gamedata::SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         self.tree_scan_id = scan;
         self.tree_scan_finished = false;
@@ -2407,11 +2676,37 @@ impl ExileApp {
         let worker_slot = slot.clone();
 
         std::thread::spawn(move || {
-            let Ok(conn) = core::db::open_file(auth::user_db_path()) else {
-                return;
+            let conn = match core::db::open_file(auth::user_db_path()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("[tree_scan] user db: {e}");
+                    if let Ok(mut g) = worker_slot.lock() {
+                        *g = Some((
+                            scan,
+                            0,
+                            total,
+                            true,
+                            vec![("__err__".into(), vec![], Err(format!("user db: {e}")))],
+                        ));
+                    }
+                    return;
+                }
             };
-            let Ok(game_db) = core::db::open_file(auth::game_db_path()) else {
-                return;
+            let game_db = match core::db::open_file(auth::game_db_path()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("[tree_scan] game db: {e}");
+                    if let Ok(mut g) = worker_slot.lock() {
+                        *g = Some((
+                            scan,
+                            0,
+                            total,
+                            true,
+                            vec![("__err__".into(), vec![], Err(format!("game db: {e}")))],
+                        ));
+                    }
+                    return;
+                }
             };
             let skill: gamedata::SkillRef = (None, None, None);
             let ws = 0i64;
@@ -2439,6 +2734,9 @@ impl ExileApp {
                     let res = gamedata::node_power_compute(
                         &base, &conn, &game_db, &game, &name, &a, &r, &skill, ws,
                     );
+                    if let Err(ref e) = res {
+                        eprintln!("[tree_scan] node_power {key}: {e}");
+                    }
                     results.push((key, vec![id], res));
                     done += 1;
                 }
@@ -2475,6 +2773,13 @@ impl ExileApp {
                         return false;
                     }
                     for (key, _ids, res) in results {
+                        if key == "__err__" {
+                            if let Err(e) = res {
+                                app.tree_scan_status =
+                                    Some(format!("node power: erro {e}"));
+                            }
+                            continue;
+                        }
                         if app.tree_power_cache.contains_key(&key) {
                             continue;
                         }
@@ -2497,13 +2802,24 @@ impl ExileApp {
                                         ContribLoad::Ready(entries)
                                     }
                                 }
-                                Err(_) => ContribLoad::Empty,
+                                Err(e) => {
+                                    app.tree_scan_status =
+                                        Some(format!("node power: erro {e}"));
+                                    ContribLoad::Empty
+                                }
                             },
                         );
                     }
                     app.tree_scan_done = done;
                     app.tree_scan_total = total;
                     app.tree_scan_finished = finished;
+                    if finished && app.tree_scan_status.is_none() {
+                        let any_heat = !app.tree_power_heat_rows().is_empty();
+                        if !any_heat && total > 0 {
+                            app.tree_scan_status =
+                                Some("node power: sem variação mensurável".into());
+                        }
+                    }
                     cx.notify();
                     !finished
                 })
@@ -2515,15 +2831,8 @@ impl ExileApp {
         .detach();
     }
 
-    /// Valores do heatmap a partir da cache (stat headline).
+    /// Valores do heatmap a partir da cache (DPS → EHP/Life → qualquer ≠ 0).
     fn tree_power_heat_rows(&self) -> Vec<(usize, f32)> {
-        const HEAD: &[&str] = &[
-            "CombinedDPS",
-            "EffectiveDPS",
-            "DPS",
-            "AverageDamage",
-            "TotalDot",
-        ];
         let mut rows = Vec::new();
         for n in &self.passive_tree.nodes {
             let key = if n.allocated {
@@ -2534,11 +2843,11 @@ impl ExileApp {
             let Some(ContribLoad::Ready(entries)) = self.tree_power_cache.get(&key) else {
                 continue;
             };
-            let delta = HEAD
-                .iter()
-                .find_map(|h| entries.iter().find(|e| e.stat == *h).map(|e| e.delta))
-                .or_else(|| entries.first().map(|e| e.delta))
-                .unwrap_or(0.0);
+            let Some(delta) = core::tree_scan::pick_heat_delta(
+                entries.iter().map(|e| (e.stat.as_str(), e.delta)),
+            ) else {
+                continue;
+            };
             // Alocado: positivo = quanto perdes ao tirar (−delta do rem).
             let v = if n.allocated { -delta } else { delta };
             if v != 0.0 {
@@ -2546,6 +2855,30 @@ impl ExileApp {
             }
         }
         rows
+    }
+
+    /// Prefetch ícones de jewels da árvore + `cx.notify` quando a cache disco enche.
+    fn prefetch_tree_jewel_icons(&mut self, cx: &mut Context<Self>) {
+        let urls = self.passive_tree.pending_jewel_icon_urls();
+        if urls.is_empty() {
+            return;
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        std::thread::spawn(move || {
+            crate::icons::download_all(&urls);
+            d2.store(true, Ordering::SeqCst);
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            if done.load(Ordering::SeqCst) {
+                let _ = this.update(cx, |_, cx| cx.notify());
+                break;
+            }
+        })
+        .detach();
     }
 
     /// Persiste diffs de alocação via `character_passives` e recalcula.
@@ -3975,6 +4308,25 @@ impl ExileApp {
                     .text_size(px(10.0))
                     .child(format!("{} · id {}", n.raw_type, n.pob_id)),
             );
+        if self.passive_tree.leap_nodes.contains(&n.pob_id) {
+            let leap_lbl = self
+                .passive_tree
+                .leap_rings
+                .iter()
+                .find(|r| r.from_nothing)
+                .map(|_| "From Nothing")
+                .unwrap_or("jewel leap");
+            panel = panel.child(
+                div()
+                    .mt_1()
+                    .text_color(th.c_unique)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(format!(
+                        "Pode ser alocado sem ligação ({leap_lbl})"
+                    )),
+            );
+        }
         for s in n.stats.iter().take(10) {
             panel = panel.child(
                 div()
@@ -4318,13 +4670,21 @@ impl Render for ExileApp {
                 }
             "Gems" => {
                 let active = self.active_char_name(cx);
+                self.ensure_skills_snapshot(active.as_deref());
                 let selected = self.selected_skill;
+                let has_snap = self
+                    .imported_skills
+                    .as_ref()
+                    .is_some_and(|(c, _)| Some(c.as_str()) == active.as_deref());
+                let cand = self.support_cand.clone();
                 gems_screen::render(
                     &self.theme,
                     &self.settings.game,
                     active,
                     selected,
                     &self.calc_load,
+                    &cand,
+                    has_snap,
                     cx,
                 )
                 .into_any_element()
@@ -4356,6 +4716,7 @@ impl Render for ExileApp {
                             })
                         });
                         self.start_tree_power_scan(cx);
+                        self.prefetch_tree_jewel_icons(cx);
                     }
                     self.tree_for_char = ch;
                 }
@@ -4392,13 +4753,20 @@ impl Render for ExileApp {
                     "Asc: {asc_used}/{}",
                     core::passive_path::ASCENDANCY_POINT_CAP
                 );
-                let scan_label = if self.tree_scan_finished {
-                    None
-                } else {
+                let scan_label = if let Some(ref st) = self.tree_scan_status {
+                    Some(st.clone())
+                } else if !self.tree_scan_finished {
                     Some(format!(
                         "node power: {}/{}",
                         self.tree_scan_done, self.tree_scan_total
                     ))
+                } else if self.tree_show_power
+                    && self.tree_scan_total > 0
+                    && heat_rows.is_empty()
+                {
+                    Some("node power: sem variação mensurável".into())
+                } else {
+                    None
                 };
                 let show_power = self.tree_show_power;
                 // Viewport: arrastar = pan; click sem arrasto = aloca caminho;
@@ -4565,7 +4933,8 @@ impl Render for ExileApp {
                                         }),
                                     ),
                             )
-                            .child(
+                            .child({
+                                let th_tip = self.theme.clone();
                                 div()
                                     .id("tree-show-power")
                                     .px_2()
@@ -4589,22 +4958,29 @@ impl Render for ExileApp {
                                     } else {
                                         "Mostrar power"
                                     })
+                                    .tooltip(move |_w, app| {
+                                        let th = th_tip.clone();
+                                        app.new(|_| TreePowerTip { th }).into()
+                                    })
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
                                             this.tree_press_origin = None;
                                             this.tree_pan_last = None;
                                             this.tree_show_power = !this.tree_show_power;
-                                            if this.tree_show_power
-                                                && this.tree_scan_finished
-                                                && this.tree_scan_total == 0
-                                            {
-                                                this.start_tree_power_scan(cx);
+                                            if this.tree_show_power {
+                                                this.tree_scan_status = None;
+                                                if this.tree_scan_finished
+                                                    && (this.tree_scan_total == 0
+                                                        || this.tree_power_cache.is_empty())
+                                                {
+                                                    this.start_tree_power_scan(cx);
+                                                }
                                             }
                                             cx.notify();
                                         }),
-                                    ),
-                            ),
+                                    )
+                            }),
                     )
                     .children(scan_label.map(|txt| {
                         div()
@@ -6144,6 +6520,31 @@ fn seller_card(th: &Theme, l: &core::price_check::trade::PriceListing, gem: bool
         );
     }
     card.into_any_element()
+}
+
+
+/// Tooltip do botão «Mostrar power».
+struct TreePowerTip {
+    th: Theme,
+}
+
+impl Render for TreePowerTip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(self.th.bg_0)
+            .border_1()
+            .border_color(self.th.line_2)
+            .rounded_xs()
+            .px_2()
+            .py_1()
+            .max_w(px(280.0))
+            .text_size(px(11.0))
+            .text_color(self.th.fg_0)
+            .font_family(FONT)
+            .child(
+                "Realça os nós pela variação de DPS se alocados/removidos",
+            )
+    }
 }
 
 /// View do tooltip de seller (o `.tooltip()` do gpui precisa de uma AnyView).

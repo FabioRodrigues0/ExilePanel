@@ -3,7 +3,7 @@
 //! o detalhe de dano da skill selecionada. Lê do read-model
 //! (`core::build_view::gems`) + do cálculo ativo (`CalcLoad`). Editar
 //! nível/qualidade (steppers) muta o rascunho e recalcula — o detalhe acompanha.
-use crate::{CalcLoad, ExileApp};
+use crate::{CalcLoad, ExileApp, SupportCandMode, SupportCandState, SupportCandView};
 use core::build_view::GemGroup;
 use core::calc::{skills::SkillOut, CalcResult};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, SharedString};
@@ -778,12 +778,307 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64) -> AnyElement {
         .into_any_element()
 }
 
+/// Botão pequeno de acção (Repor / Trocar / Remover / Adicionar).
+fn action_btn(
+    cx: &mut Context<ExileApp>,
+    th: &Theme,
+    id: String,
+    label: &str,
+    on: impl Fn(&mut ExileApp, &mut Context<ExileApp>) + 'static + Clone,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .px_2()
+        .py_0p5()
+        .bg(th.bg_2)
+        .border_1()
+        .border_color(th.line_1)
+        .rounded_xs()
+        .cursor_pointer()
+        .hover(|s| s.bg(th.bg_hover))
+        .text_color(th.fg_0)
+        .font_family(FONT)
+        .text_size(px(11.0))
+        .child(SharedString::from(label.to_string()))
+        .on_click(cx.listener(move |app, _, _, cx| {
+            on(app, cx);
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+fn fmt_delta(d: f64, pct: f64) -> String {
+    let sign = if d > 0.0 { "+" } else { "" };
+    if pct.abs() >= 0.05 {
+        format!("{sign}{d:.0} ({sign}{pct:.1}%)")
+    } else {
+        format!("{sign}{d:.0}")
+    }
+}
+
+/// Painel de edição de supports do grupo seleccionado + lista de candidatos.
+fn edit_panel(
+    th: &Theme,
+    game: &str,
+    group: i64,
+    groups: &[GemGroup],
+    cand: &SupportCandState,
+    has_snap: bool,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    let g = groups.iter().find(|x| x.group == group);
+    let main = g.and_then(|x| x.main());
+    let main_lvl = main.map(|m| m.level).unwrap_or(20);
+    let main_geid = main.and_then(|m| m.granted_effect_id.clone());
+    let supports: Vec<_> = g
+        .map(|x| {
+            x.gems
+                .iter()
+                .filter(|gem| gem.support || gem.position != main.map(|m| m.position).unwrap_or(-1))
+                .filter(|gem| gem.support)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let equipped_geids: Vec<String> = supports
+        .iter()
+        .filter_map(|s| s.granted_effect_id.clone())
+        .collect();
+
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .mb_2()
+        .bg(th.bg_1)
+        .border_1()
+        .border_color(th.line_1)
+        .rounded_sm();
+
+    // Cabeçalho: Supports + Repor
+    let mut header = div().flex().items_center().justify_between().gap_2().child(
+        div()
+            .text_color(th.c_gem)
+            .font_family(FONT)
+            .text_size(px(13.0))
+            .child("Supports"),
+    );
+    if has_snap {
+        header = header.child(action_btn(
+            cx,
+            th,
+            "gems-reset".into(),
+            "Repor",
+            |app, cx| app.reset_skills_to_imported(cx),
+        ));
+    }
+    panel = panel.child(header);
+
+    // Lista dos supports equipados
+    for (j, s) in supports.iter().enumerate() {
+        let pos = s.position;
+        let geid = s.granted_effect_id.clone();
+        let nm = s.name.clone();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(th.fg_0)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child(SharedString::from(nm)),
+            )
+            .child(action_btn(
+                cx,
+                th,
+                format!("gem-swap-{group}-{j}"),
+                "Trocar",
+                {
+                    let geid = geid.clone();
+                    let equipped = equipped_geids.clone();
+                    let main_geid = main_geid.clone();
+                    move |app, cx| {
+                        let mut excl = equipped.clone();
+                        if let Some(g) = &geid {
+                            excl.retain(|e| e != g);
+                        }
+                        app.start_support_cand(
+                            SupportCandMode::Swap {
+                                group,
+                                position: pos,
+                            },
+                            main_geid.clone(),
+                            main_lvl,
+                            excl,
+                            cx,
+                        );
+                    }
+                },
+            ))
+            .child(action_btn(
+                cx,
+                th,
+                format!("gem-rm-{group}-{j}"),
+                "Remover",
+                move |app, cx| {
+                    let game = crate::auth::game();
+                    app.apply_edit(cx, move |c, ch| {
+                        core::build_edit::remove_gem(c, &game, ch, group, pos)
+                    });
+                },
+            ));
+        panel = panel.child(row);
+    }
+
+    panel = panel.child(action_btn(
+        cx,
+        th,
+        format!("gem-add-{group}"),
+        "＋ adicionar support",
+        {
+            let equipped = equipped_geids.clone();
+            let main_geid = main_geid.clone();
+            move |app, cx| {
+                app.start_support_cand(
+                    SupportCandMode::Add { group },
+                    main_geid.clone(),
+                    main_lvl,
+                    equipped.clone(),
+                    cx,
+                );
+            }
+        },
+    ));
+
+    // Lista de candidatos (scan / ready)
+    let (scanning, list, mode_opt, done, total) = match cand {
+        SupportCandState::Idle => (false, Vec::new(), None, 0, 0),
+        SupportCandState::Scanning {
+            mode,
+            done,
+            total,
+            list,
+        } => (true, list.clone(), Some(mode.clone()), *done, *total),
+        SupportCandState::Ready { mode, list } => {
+            (false, list.clone(), Some(mode.clone()), list.len(), list.len())
+        }
+    };
+    let mode_matches = mode_opt.as_ref().is_some_and(|m| m.group() == group);
+    if mode_matches {
+        let progress = if scanning {
+            format!("A pontuar supports… {done}/{total}")
+        } else {
+            format!("{} candidatos (por delta de dano)", list.len())
+        };
+        panel = panel.child(
+            div()
+                .mt_1()
+                .pt_1()
+                .border_t_1()
+                .border_color(th.line_0)
+                .text_color(th.ramp_3)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(SharedString::from(progress)),
+        );
+        panel = panel.child(action_btn(cx, th, "gem-cand-cancel".into(), "Fechar lista", |app, _| {
+            app.cancel_support_cand();
+        }));
+
+        let mut list_box = div()
+            .id("gem-cand-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(280.0))
+            .overflow_y_scroll();
+        for (i, c) in list.iter().enumerate() {
+            list_box = list_box.child(cand_row(th, cx, game, group, mode_opt.as_ref().unwrap(), c, i, main_lvl));
+        }
+        panel = panel.child(list_box);
+    }
+
+    panel.into_any_element()
+}
+
+fn cand_row(
+    th: &Theme,
+    cx: &mut Context<ExileApp>,
+    _game: &str,
+    group: i64,
+    mode: &SupportCandMode,
+    c: &SupportCandView,
+    i: usize,
+    main_lvl: i64,
+) -> AnyElement {
+    let delta_col = if c.delta > 0.5 {
+        th.c_gem
+    } else if c.delta < -0.5 {
+        th.bad
+    } else {
+        th.ramp_3
+    };
+    let name = c.name.clone();
+    let geid = c.granted_effect_id.clone();
+    let level = main_lvl.min(c.natural_max_level.max(1));
+    let mode = mode.clone();
+    div()
+        .id(SharedString::from(format!("gem-cand-{group}-{i}")))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_1()
+        .py_0p5()
+        .rounded_xs()
+        .cursor_pointer()
+        .hover(|s| s.bg(th.bg_hover))
+        .child(
+            div()
+                .flex_1()
+                .text_color(if c.compatible { th.fg_0 } else { th.ramp_3 })
+                .font_family(FONT)
+                .text_size(px(12.0))
+                .child(SharedString::from(name.clone())),
+        )
+        .child(
+            div()
+                .text_color(delta_col)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(SharedString::from(fmt_delta(c.delta, c.pct))),
+        )
+        .on_click(cx.listener(move |app, _, _, cx| {
+            let game = crate::auth::game();
+            let name = name.clone();
+            let geid = geid.clone();
+            let mode = mode.clone();
+            app.apply_edit(cx, move |conn, ch| match mode {
+                SupportCandMode::Add { group } => {
+                    core::build_edit::add_support(conn, &game, ch, group, &name, &geid, level, 0)
+                        .map(|_| ())
+                }
+                SupportCandMode::Swap { group, position } => core::build_edit::swap_support(
+                    conn, &game, ch, group, position, &name, &geid, level, 0,
+                )
+                .map(|_| ()),
+            });
+            app.cancel_support_cand();
+        }))
+        .into_any_element()
+}
+
 pub fn render(
     th: &Theme,
     game: &str,
     active: Option<String>,
     selected: Option<i64>,
     calc: &CalcLoad,
+    cand: &SupportCandState,
+    has_snap: bool,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let groups = load_groups(&active);
@@ -836,7 +1131,7 @@ pub fn render(
             .map(|x| (x.name.clone(), x.support, x.level, x.quality, x.corrupted))
             .collect();
 
-        // Linha 1: ícone da gem (só hover) + nome — SÓ o nome abre os detalhes.
+        // Linha 1: ícone + nome (hover no nome mantém-se; select vai no card).
         let line1 = div()
             .flex()
             .items_center()
@@ -855,28 +1150,15 @@ pub fn render(
                 div()
                     .id(SharedString::from(format!("gem-name-{i}")))
                     .flex_1()
-                    .cursor_pointer()
                     .hover(|s| s.text_color(th.c_rare))
                     .text_color(if is_sel { th.c_rare } else { th.fg_0 })
                     .font_family(FONT)
                     .text_size(px(15.0))
                     .when(main.corrupted, |d| d.text_color(th.bad))
-                    .child(SharedString::from(main.name.clone()))
-                    .on_click(cx.listener({
-                        let name = active.clone();
-                        move |app, _, _, cx| {
-                            app.selected_skill = Some(group);
-                            if !matches!(app.calc_load, CalcLoad::Done(_)) {
-                                if let Some(n) = name.clone() {
-                                    app.start_calc(n, cx);
-                                }
-                            }
-                            cx.notify();
-                        }
-                    })),
+                    .child(SharedString::from(main.name.clone())),
             );
 
-        // Linha 2: nível + qualidade (editáveis).
+        // Linha 2: nível + qualidade (editáveis) — cliques próprios, sem select.
         let line2 = div()
             .flex()
             .items_center()
@@ -953,6 +1235,7 @@ pub fn render(
                 "+",
             ));
 
+        // Card inteiro clicável → abre detalhes (steppers/tooltips têm o seu clique).
         let mut card = div()
             .id(SharedString::from(format!("gem-card-{i}")))
             .flex()
@@ -963,6 +1246,20 @@ pub fn render(
             .border_1()
             .border_color(if is_sel { th.focus } else { th.line_1 })
             .rounded_sm()
+            .cursor_pointer()
+            .hover(|s| s.border_color(th.focus))
+            .on_click(cx.listener({
+                let name = active.clone();
+                move |app, _, _, cx| {
+                    app.selected_skill = Some(group);
+                    if !matches!(app.calc_load, CalcLoad::Done(_)) {
+                        if let Some(n) = name.clone() {
+                            app.start_calc(n, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }))
             .child(line1)
             .child(line2);
 
@@ -971,7 +1268,6 @@ pub fn render(
             let mut strip = div().flex().flex_wrap().gap_1();
             for (j, (nm, is_support, slvl, squal, scorrupt)) in supports.into_iter().enumerate() {
                 let url = gem_ico_map.get(&nm).map(String::as_str);
-                // Borda vermelha no ícone do support se estiver corrompido.
                 let bcol = if scorrupt {
                     th.bad
                 } else if is_support {
@@ -980,18 +1276,36 @@ pub fn render(
                     th.c_gem
                 };
                 let ico = gem_ico(th, &nm, url, 24.0, bcol);
-                strip = strip.child(with_gem_tip(format!("gt-{i}-{j}"), ico, game.to_string(), nm, slvl, squal, is_support, scorrupt));
+                strip = strip.child(with_gem_tip(
+                    format!("gt-{i}-{j}"),
+                    ico,
+                    game.to_string(),
+                    nm,
+                    slvl,
+                    squal,
+                    is_support,
+                    scorrupt,
+                ));
             }
             card = card.child(strip);
         }
         left = left.child(card);
     }
 
-    // ── Coluna direita: detalhe da skill selecionada ───────────────────────
+    // ── Coluna direita: edição + detalhe de dano ───────────────────────────
     let right_body: AnyElement = if active.is_none() {
         div().into_any_element()
     } else if let Some(group) = selected {
-        match calc {
+        let mut col = div()
+            .id("gems-right")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .h_full()
+            .overflow_y_scroll();
+        col = col.child(edit_panel(th, game, group, &groups, cand, has_snap, cx));
+        let detail = match calc {
             CalcLoad::Done(r) => skill_detail(th, r, group),
             CalcLoad::Calculating(n) => div()
                 .p_3()
@@ -1014,7 +1328,8 @@ pub fn render(
                 .text_size(px(12.0))
                 .child("A preparar cálculo…")
                 .into_any_element(),
-        }
+        };
+        col.child(detail).into_any_element()
     } else {
         div()
             .p_3()
@@ -1025,7 +1340,7 @@ pub fn render(
             .into_any_element()
     };
 
-    let right = div().flex_1().h_full().p_1().child(right_body);
+    let right = div().flex_1().h_full().child(right_body);
 
     div()
         .id("gems-screen")

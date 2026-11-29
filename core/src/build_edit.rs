@@ -744,6 +744,138 @@ pub fn set_mod_active(
     Ok(())
 }
 
+// ── Edição de supports (gems) ────────────────────────────────────────────────
+
+/// Snapshot JSON das linhas de `character_skills` (array de objectos). Guardado
+/// em memória no app (como `imported_allocated` da árvore) — não há tabela.
+pub fn snapshot_skills(conn: &Connection, game: &str, character: &str) -> Result<String, String> {
+    let rows = export_rows(conn, "character_skills", game, character, "")?;
+    Ok(rows.to_string())
+}
+
+/// Restaura `character_skills` a partir dum snapshot JSON (apaga as linhas
+/// actuais e reinsere). Transaccional.
+pub fn restore_skills(
+    conn: &Connection,
+    game: &str,
+    character: &str,
+    snapshot_json: &str,
+) -> Result<(), String> {
+    let arr: J = serde_json::from_str(snapshot_json).map_err(|e| e.to_string())?;
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+    let r = import_rows(conn, "character_skills", game, character, "", &arr);
+    match r {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+/// Próxima `position` livre no grupo (MAX+1, ou 0 se vazio).
+fn next_position(conn: &Connection, game: &str, character: &str, group_index: i64) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM character_skills \
+         WHERE game = ?1 AND character = ?2 AND group_index = ?3",
+        params![game, character, group_index],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// `item_id` sintético estável p/ contribuição (`owner_type=support`).
+fn synthetic_item_id() -> String {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("edit:{ts}")
+}
+
+/// Adiciona um support ao grupo na próxima posição livre. `level` tipicamente =
+/// nível da skill activa do grupo (ou `natural_max_level` da gem). Devolve o
+/// `item_id` sintético.
+pub fn add_support(
+    conn: &Connection,
+    game: &str,
+    character: &str,
+    group_index: i64,
+    name: &str,
+    granted_effect_id: &str,
+    level: i64,
+    quality: i64,
+) -> Result<String, String> {
+    let position = next_position(conn, game, character, group_index)?;
+    let item_id = synthetic_item_id();
+    conn.execute(
+        "INSERT INTO character_skills \
+           (game, character, group_index, position, item_id, host_item_id, source, \
+            name, granted_effect_id, support, level, quality) \
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'edit', ?6, ?7, 1, ?8, ?9)",
+        params![
+            game,
+            character,
+            group_index,
+            position,
+            item_id,
+            name,
+            granted_effect_id,
+            level.max(1),
+            quality.clamp(0, 100),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(item_id)
+}
+
+/// Troca o support em `(group_index, position)` por outro (mesmo sítio). Devolve
+/// o novo `item_id` sintético.
+pub fn swap_support(
+    conn: &Connection,
+    game: &str,
+    character: &str,
+    group_index: i64,
+    position: i64,
+    name: &str,
+    granted_effect_id: &str,
+    level: i64,
+    quality: i64,
+) -> Result<String, String> {
+    // Confirma que a linha existe e é support (ou pelo menos uma gem no sítio).
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM character_skills \
+             WHERE game = ?1 AND character = ?2 AND group_index = ?3 AND position = ?4",
+            params![game, character, group_index, position],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if exists == 0 {
+        return Err(format!("posição {position} inexistente no grupo {group_index}"));
+    }
+    let item_id = synthetic_item_id();
+    conn.execute(
+        "UPDATE character_skills SET \
+           item_id = ?5, name = ?6, granted_effect_id = ?7, support = 1, \
+           level = ?8, quality = ?9, source = 'edit' \
+         WHERE game = ?1 AND character = ?2 AND group_index = ?3 AND position = ?4",
+        params![
+            game,
+            character,
+            group_index,
+            position,
+            item_id,
+            name,
+            granted_effect_id,
+            level.max(1),
+            quality.clamp(0, 100),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(item_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,5 +1048,80 @@ mod tests {
         assert_eq!(item_quality(&conn, "w1"), 30);
 
         assert_eq!(list_sets(&conn, "poe1", "Hero").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn add_swap_remove_support_only_touches_group() {
+        let conn = Connection::open_in_memory().unwrap();
+        seed(&conn);
+        // Segundo grupo (activo) — não deve ser tocado.
+        conn.execute(
+            "INSERT INTO character_skills (game, character, group_index, position, name, support, level, quality, granted_effect_id) \
+             VALUES ('poe1','Hero',1,0,'Fireball',0,20,0,'fb')",
+            [],
+        )
+        .unwrap();
+
+        let id = add_support(&conn, "poe1", "Hero", 0, "Added Chaos Damage", "supp_chaos", 20, 0).unwrap();
+        assert!(id.starts_with("edit:"));
+        let (name, pos, geid, supp): (String, i64, String, i64) = conn
+            .query_row(
+                "SELECT name, position, granted_effect_id, support FROM character_skills \
+                 WHERE character='Hero' AND group_index=0 AND support=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Added Chaos Damage");
+        assert_eq!(pos, 1);
+        assert_eq!(geid, "supp_chaos");
+        assert_eq!(supp, 1);
+
+        swap_support(&conn, "poe1", "Hero", 0, 1, "Faster Attacks", "supp_fa", 18, 5).unwrap();
+        let (name2, lvl, qual): (String, i64, i64) = conn
+            .query_row(
+                "SELECT name, level, quality FROM character_skills \
+                 WHERE character='Hero' AND group_index=0 AND position=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(name2, "Faster Attacks");
+        assert_eq!((lvl, qual), (18, 5));
+
+        remove_gem(&conn, "poe1", "Hero", 0, 1).unwrap();
+        assert_eq!(count(&conn, "character_skills", "Hero"), 2); // LA + Fireball
+        let fb: String = conn
+            .query_row(
+                "SELECT name FROM character_skills WHERE character='Hero' AND group_index=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fb, "Fireball");
+    }
+
+    #[test]
+    fn restore_skills_reverts_add_swap_remove_and_level() {
+        let conn = Connection::open_in_memory().unwrap();
+        seed(&conn);
+        let snap = snapshot_skills(&conn, "poe1", "Hero").unwrap();
+
+        add_support(&conn, "poe1", "Hero", 0, "Added Fire", "af", 20, 0).unwrap();
+        swap_support(&conn, "poe1", "Hero", 0, 1, "Added Cold", "ac", 15, 0).unwrap();
+        set_gem_level(&conn, "poe1", "Hero", 0, 0, 5).unwrap();
+        remove_gem(&conn, "poe1", "Hero", 0, 1).unwrap();
+
+        restore_skills(&conn, "poe1", "Hero", &snap).unwrap();
+        assert_eq!(count(&conn, "character_skills", "Hero"), 1);
+        let (name, lvl, qual): (String, i64, i64) = conn
+            .query_row(
+                "SELECT name, level, quality FROM character_skills WHERE character='Hero'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Lightning Arrow");
+        assert_eq!((lvl, qual), (20, 20));
     }
 }

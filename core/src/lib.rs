@@ -13,6 +13,7 @@ pub mod build_edit;
 pub mod build_view;
 pub mod calc;
 pub mod db;
+pub mod gem_edit;
 pub mod gamedata;
 pub mod logs;
 pub mod passive_path;
