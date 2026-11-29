@@ -116,9 +116,9 @@ struct ExileApp {
     pub(crate) support_swap_selects: std::collections::HashMap<String, Entity<Select>>,
     /// Fingerprint dos selects de swap (evita re-sync a fechar o menu).
     pub(crate) support_swap_selects_fp: String,
-    /// Ecrã Overview: grupo da skill principal escolhida (None = auto, a de maior
-    /// DPS). O header mostra o DPS dela e a lista de skills marca-a com o badge.
-    overview_main_group: Option<i64>,
+    // Ecrã Overview: a skill principal escolhida vive em
+    // `settings.main_skills` (por personagem, persistida) — ver
+    // `main_skill_group` / `main_skill_ref`.
     /// Ecrã Items: item selecionado (mostra o detalhe/edição ao lado).
     selected_item: Option<String>,
     /// Ecrã Items: sub-tab ativa (0 = Equipar, 1 = Disponíveis).
@@ -365,6 +365,9 @@ struct PriceCheck {
     delta_load: DeltaLoad,
     /// Personagem contra quem se compara (definida no Calculator). None = sem delta.
     active_char: Option<String>,
+    /// Skill principal da personagem ativa (`SkillRef` do core) p/ o delta
+    /// global usar a mesma skill que o Overview. `(None, None, None)` = auto.
+    main_skill: core::gamedata::SkillRef,
     theme: Theme,
 }
 
@@ -442,6 +445,7 @@ impl PriceCheck {
             gem_imbued_on: false,
             delta_load: DeltaLoad::Idle,
             active_char: None,
+            main_skill: (None, None, None),
             theme,
         }
     }
@@ -723,6 +727,7 @@ impl PriceCheck {
         let slot: DeltaSlot = Arc::new(Mutex::new(None));
         let worker = slot.clone();
         let game = auth::game();
+        let main_skill = self.main_skill.clone();
         std::thread::spawn(move || {
             let res = (|| {
                 let conn = core::db::open_file(auth::user_db_path())?;
@@ -730,7 +735,16 @@ impl PriceCheck {
                 // Report híbrido por-linha: LOCAL (item-vs-item) + GLOBAL (recalc
                 // da build, com weapon set corrigido + DoT/skill principal).
                 let rep = core::gamedata::item_line_deltas(
-                    &conn, &game_db, &game, &item, &name, 0, None, None, None, None,
+                    &conn,
+                    &game_db,
+                    &game,
+                    &item,
+                    &name,
+                    0,
+                    None,
+                    main_skill.0,
+                    main_skill.1.as_deref(),
+                    main_skill.2.as_deref(),
                 )?;
                 // Lookup inline por linha: defesas locais ficam de fora (já no
                 // total property.*); locais → item-vs-item; globais → char_delta.
@@ -1188,7 +1202,6 @@ impl ExileApp {
             support_cand_gen: 0,
             support_swap_selects: std::collections::HashMap::new(),
             support_swap_selects_fp: String::new(),
-            overview_main_group: None,
             selected_item: None,
             items_subtab: 0,
             passive_tree: passive_tree::PassiveTree::new(),
@@ -2220,6 +2233,7 @@ impl ExileApp {
                         Err(e) => CalcLoad::Err(e),
                     };
                     app.invalidate_read_models();
+                    app.sync_price_main_skill(cx);
                     cx.notify();
                 });
                 break;
@@ -2456,6 +2470,13 @@ impl ExileApp {
         };
         let game = auth::game();
         let ws = 0; // mesmo weapon_set do cálculo atual da app
+        // Supports medem-se na sua própria skill (reference_skill); o resto na
+        // skill principal escolhida no Overview.
+        let skill: gamedata::SkillRef = if owner_type == "support" {
+            (None, None, None)
+        } else {
+            self.main_skill_ref()
+        };
 
         self.contrib_cache.insert(key.clone(), ContribLoad::Calculating);
         cx.notify();
@@ -2479,9 +2500,9 @@ impl ExileApp {
                         &name,
                         &owner_type,
                         &owner_id,
-                        None,
-                        None,
-                        None,
+                        skill.0,
+                        skill.1.as_deref(),
+                        skill.2.as_deref(),
                         ws,
                     )
                 }
@@ -2580,7 +2601,7 @@ impl ExileApp {
         };
         let game = auth::game();
         let ws = 0i64;
-        let skill: gamedata::SkillRef = (None, None, None);
+        let skill: gamedata::SkillRef = self.main_skill_ref();
         let base = self.tree_power_base.clone();
         let overrides = self.tree_power_overrides.clone();
 
@@ -2757,6 +2778,7 @@ impl ExileApp {
         let base = self.tree_power_base.clone();
         let overrides = self.tree_power_overrides.clone();
         let batch_size = 16usize;
+        let scan_skill: gamedata::SkillRef = self.main_skill_ref();
         // Canal: lotes → UI  (scan, done, total, finished, results)
         type ScanChunk = (
             u64,
@@ -2801,7 +2823,7 @@ impl ExileApp {
                     return;
                 }
             };
-            let skill: gamedata::SkillRef = (None, None, None);
+            let skill: gamedata::SkillRef = scan_skill;
             let ws = 0i64;
             let live = || gamedata::SCAN_GEN.load(Ordering::SeqCst) == scan;
             let mut done = 0usize;
@@ -3059,7 +3081,7 @@ impl ExileApp {
             return;
         }
 
-        let skill_group = self.overview_main_group.or_else(|| {
+        let skill_group = self.main_skill_ref().0.or_else(|| {
             if let CalcLoad::Done(r) = &self.calc_load {
                 r.skills
                     .iter()
@@ -4123,7 +4145,6 @@ impl ExileApp {
     /// a partir do mesmo cálculo (`calc_load`) que o Calculator usa.
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active_char_name(cx);
-        let main_sel = self.overview_main_group;
         let items = if matches!(self.calc_load, CalcLoad::Done(_)) {
             self.view_items(&active).to_vec()
         } else {
@@ -4134,9 +4155,9 @@ impl ExileApp {
             CalcLoad::Done(r) => {
                 let gear =
                     items_screen::doll(th, &items, &None, &self.stashes.upgrades, cx);
-                let main_group = overview_screen::resolve_main_group(r, main_sel);
+                let main_group = Self::main_group_for(&self.settings, r);
                 let skills_card = overview_skills_card(th, r, main_group, cx);
-                overview_screen::render(th, r, main_group, gear, skills_card)
+                overview_screen::render(th, r, main_group, gear, &items, skills_card)
             }
             CalcLoad::Calculating(name) => div()
                 .flex()
@@ -4172,6 +4193,52 @@ impl ExileApp {
                 )
                 .into_any_element(),
         }
+    }
+
+    /// Grupo da skill principal p/ o resultado `r`: a escolha gravada desta
+    /// personagem (settings.main_skills) se ainda existir, senão a de maior dano.
+    fn main_group_for(settings: &AppSettings, r: &CalcResult) -> Option<i64> {
+        let pref = settings
+            .main_skill_for(&r.game, &r.character)
+            .map(|p| (p.group, p.name.as_str()));
+        overview_screen::resolve_main_pref(r, pref)
+    }
+
+    /// `SkillRef` da skill principal (para delta/power/upgrades). Sem cálculo
+    /// ou sem skills → `(None, None, None)` (o core cai em `top_skill`).
+    pub(crate) fn main_skill_ref(&self) -> gamedata::SkillRef {
+        let CalcLoad::Done(r) = &self.calc_load else {
+            return (None, None, None);
+        };
+        let g = Self::main_group_for(&self.settings, r);
+        overview_screen::main_skill_ref(r, g)
+            .map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p))
+    }
+
+    /// Marca a skill principal (clique no Overview): grava por personagem em
+    /// settings.json e invalida as caches de delta que dependem dela.
+    fn set_main_skill(&mut self, group: i64, name: String, cx: &mut Context<Self>) {
+        let CalcLoad::Done(r) = &self.calc_load else {
+            return;
+        };
+        let (game, character) = (r.game.clone(), r.character.clone());
+        let pref = core::settings::MainSkillPref { group, name };
+        if self.settings.main_skill_for(&game, &character) == Some(&pref) {
+            return;
+        }
+        self.settings.set_main_skill(&game, &character, pref);
+        self.save_settings();
+        self.contrib_cache.clear();
+        self.tree_power_cache.clear();
+        self.invalidate_select_preview();
+        self.sync_price_main_skill(cx);
+        cx.notify();
+    }
+
+    /// Passa a skill principal ao PriceCheck (delta global do price-check).
+    fn sync_price_main_skill(&mut self, cx: &mut Context<Self>) {
+        let skill = self.main_skill_ref();
+        self.price.update(cx, |pc, _| pc.main_skill = skill);
     }
 
     fn save_settings(&self) {
@@ -5683,7 +5750,7 @@ impl Render for ExileApp {
 /// Card de skills do Overview: lista clicável por grupo de socket. A skill
 /// principal (`main_group`) leva o badge "MAIN SKILL" + o número de dano; as
 /// outras só o nome. Clicar numa linha torna-a a principal (set
-/// `overview_main_group`). Interativo (usa `cx.listener`), por isso vive aqui
+/// `set_main_skill`, persistida por personagem). Interativo (usa `cx.listener`), por isso vive aqui
 /// e não no `overview_screen` (que é puro).
 fn overview_skills_card(
     th: &Theme,
@@ -5732,10 +5799,12 @@ fn overview_skills_card(
             .bg(bg)
             .cursor_pointer()
             .hover(|st| st.bg(th.bg_2))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.overview_main_group = Some(group);
-                cx.notify();
-            }));
+            .on_click({
+                let name = s.name.clone();
+                cx.listener(move |this, _, _, cx| {
+                    this.set_main_skill(group, name.clone(), cx);
+                })
+            });
         if i + 1 < n {
             row = row.border_b_1().border_color(th.line_0);
         }

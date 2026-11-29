@@ -14,10 +14,11 @@
 //! e são seguras de afinar isoladamente (alvo do polish).
 use std::collections::HashMap;
 
-use core::calc::{skills::SkillOut, CalcResult};
-use gpui::{div, prelude::*, px, AnyElement, Hsla};
+use core::build_view::ItemView;
+use core::calc::{skills::SkillOut, CalcResult, Stat};
+use gpui::{div, prelude::*, px, AnyElement, Hsla, SharedString};
 use ui::theme::Theme;
-use ui::FONT;
+use ui::{stat_breakdown, stat_breakdown_tooltip, BreakdownRow, FONT};
 
 /// Uma linha de skill agregada por grupo de socket (p/ a lista clicável e p/
 /// resolver qual é a principal). `dps` é a melhor métrica de dano disponível.
@@ -73,6 +74,37 @@ pub fn resolve_main_group(r: &CalcResult, selected: Option<i64>) -> Option<i64> 
     skills.first().map(|s| s.group)
 }
 
+/// Como `resolve_main_group`, mas a partir da preferência GRAVADA
+/// `(grupo, nome)`: o grupo pode mudar entre imports (gems reordenadas), por
+/// isso procura primeiro o mesmo nome no mesmo grupo, depois o nome em
+/// qualquer grupo, e só depois o grupo sozinho. Sem match → maior dano.
+pub fn resolve_main_pref(r: &CalcResult, pref: Option<(i64, &str)>) -> Option<i64> {
+    let skills = unique_skills(r);
+    if let Some((g, name)) = pref {
+        if let Some(s) = skills.iter().find(|s| s.group == g && s.name == name) {
+            return Some(s.group);
+        }
+        if !name.is_empty() {
+            if let Some(s) = skills.iter().find(|s| s.name == name) {
+                return Some(s.group);
+            }
+        }
+        if name.is_empty() {
+            return resolve_main_group(r, Some(g));
+        }
+    }
+    skills.first().map(|s| s.group)
+}
+
+/// `(grupo, nome, part)` da skill principal p/ os cálculos de delta/power
+/// (o mesmo `SkillRef` que o core espera). `None` se não houver skills.
+pub fn main_skill_ref(
+    r: &CalcResult,
+    main_group: Option<i64>,
+) -> Option<(i64, String, Option<String>)> {
+    main_skill(r, main_group).map(|(sk, _, _)| (sk.group, sk.name.clone(), sk.part.clone()))
+}
+
 /// A skill principal resolvida (p/ o header). `None` se não houver dano.
 fn main_skill<'a>(r: &'a CalcResult, main_group: Option<i64>) -> Option<(&'a SkillOut, &'static str, f64)> {
     let group = main_group?;
@@ -89,10 +121,12 @@ pub fn render(
     r: &CalcResult,
     main_group: Option<i64>,
     gear: AnyElement,
+    items: &[ItemView],
     skills_card: AnyElement,
 ) -> AnyElement {
     let mut root = div()
         .id("overview-screen")
+        .relative()
         .flex()
         .flex_col()
         .gap_3()
@@ -111,10 +145,20 @@ pub fn render(
         root = root.child(res);
     }
 
-    // GEAR (interativo, vem de fora).
+    // GEAR (interativo, vem de fora): boneco com o tamanho da grelha (não
+    // estica na horizontal) + lista dos items equipados ao lado, como o
+    // `equip-layout` do Tauri.
     root = root
         .child(section_heading(th, "EQUIPAMENTO"))
-        .child(card_wrap(th, gear));
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_3()
+                .child(inventory_card(th, gear))
+                .child(equip_list(th, items)),
+        );
 
     // SKILLS (interativo, vem de fora).
     root = root
@@ -125,7 +169,60 @@ pub fn render(
         root = root.child(section_heading(th, "DEFESAS")).child(def);
     }
 
+    // Debug (screenshots sem input): `EXILEPANEL_DEBUG_STAT_TIP=<stat>` mostra
+    // o tooltip de breakdown desse stat fixo no canto superior direito.
+    if let Ok(key) = std::env::var("EXILEPANEL_DEBUG_STAT_TIP") {
+        let key = key.trim().to_string();
+        if let Some(st) = r.stats.get(&key) {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(12.0))
+                    .right(px(12.0))
+                    .child(stat_breakdown(th, &key, &fmt_num(st.value), th.c_rare, &breakdown_rows(st))),
+            );
+        }
+    }
+
     root.into_any_element()
+}
+
+/// Contribuições do cálculo → linhas do tooltip de breakdown (ui).
+pub fn breakdown_rows(st: &Stat) -> Vec<BreakdownRow> {
+    st.breakdown
+        .iter()
+        .filter(|c| c.value != 0.0)
+        .map(|c| BreakdownRow {
+            kind: c.mod_type.clone().into(),
+            source: c.source.clone().into(),
+            value: c.value,
+        })
+        .collect()
+}
+
+/// Liga o tooltip de breakdown a um tile (precisa de id único).
+fn with_breakdown(
+    th: &Theme,
+    el: gpui::Div,
+    key: &str,
+    title: &str,
+    value: String,
+    accent: Hsla,
+    st: Option<&Stat>,
+) -> AnyElement {
+    let Some(st) = st else {
+        return el.into_any_element();
+    };
+    let title = if title == key {
+        title.to_string()
+    } else {
+        format!("{title} ({key})")
+    };
+    el.id(SharedString::from(format!("ov-stat-{key}")))
+        .cursor_default()
+        .hover(|s| s.border_color(th.line_2))
+        .tooltip(stat_breakdown_tooltip(th.clone(), title, value, accent, breakdown_rows(st)))
+        .into_any_element()
 }
 
 // ─── Cards puros (afináveis isoladamente) ────────────────────────────────────
@@ -170,13 +267,27 @@ fn header_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> AnyElemen
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
+            .child({
+                let num = div()
                     .text_color(th.c_rare)
                     .font_family(FONT)
                     .text_size(px(34.0))
-                    .child(fmt_num(val)),
-            )
+                    .child(fmt_num(val));
+                match sk.stats.get(label) {
+                    Some(st) => num
+                        .id("ov-main-dps")
+                        .cursor_default()
+                        .tooltip(stat_breakdown_tooltip(
+                            th.clone(),
+                            format!("{} · {label}", sk.name),
+                            fmt_num(val),
+                            th.c_rare,
+                            breakdown_rows(st),
+                        ))
+                        .into_any_element(),
+                    None => num.into_any_element(),
+                }
+            })
             .child(
                 div()
                     .text_color(th.ramp_2)
@@ -342,7 +453,7 @@ fn top_stat_row(th: &Theme, r: &CalcResult) -> AnyElement {
     let mut row = div().flex().flex_wrap().gap_2();
     for (key, label, color) in specs {
         if let Some(st) = r.stats.get(*key) {
-            row = row.child(stat_tile(th, label, fmt_num(st.value), *color));
+            row = row.child(stat_tile_bd(th, key, label, fmt_num(st.value), *color, Some(st)));
         }
     }
     row.into_any_element()
@@ -362,7 +473,16 @@ fn resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
         if let Some(st) = r.stats.get(*key) {
             has = true;
             let max_val = r.stats.get(*max_key).map(|m| m.value);
-            row = row.child(resist_tile(th, label, st.value, max_val, *color));
+            let tile = resist_tile_div(th, label, st.value, max_val, *color);
+            row = row.child(with_breakdown(
+                th,
+                tile,
+                key,
+                label,
+                format!("{:.0}%", st.value),
+                *color,
+                Some(st),
+            ));
         }
     }
     has.then(|| row.into_any_element())
@@ -391,24 +511,163 @@ fn defences_card(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
             } else {
                 fmt_num(st.value)
             };
-            grid = grid.child(stat_tile(th, label, val, *color));
+            grid = grid.child(stat_tile_bd(th, key, label, val, *color, Some(st)));
         }
     }
     has.then(|| grid.into_any_element())
 }
 
-/// Envolve um elemento interativo (gear) num card com fundo/borda.
-fn card_wrap(th: &Theme, inner: AnyElement) -> AnyElement {
+/// Moldura do boneco de equipamento: largura = grelha (`flex_none`, não
+/// estica), fundo escuro e borda quente como o `.poe-inventory` do Tauri.
+fn inventory_card(th: &Theme, inner: AnyElement) -> AnyElement {
+    let _ = th;
     div()
+        .flex_none()
         .flex()
         .flex_col()
-        .p_2()
-        .bg(th.bg_1)
+        .items_center()
+        .px_4()
+        .py_3()
+        .bg(gpui::rgb(0x100e0b))
         .border_1()
-        .border_color(th.line_1)
+        .border_color(gpui::rgb(0x3d3122))
         .rounded_sm()
         .child(inner)
         .into_any_element()
+}
+
+/// Ordem/rótulo dos slots na lista de equipamento.
+const SLOT_ORDER: &[(&str, &str)] = &[
+    ("Weapon", "Arma"),
+    ("Offhand", "Secundária"),
+    ("Helm", "Elmo"),
+    ("BodyArmour", "Peito"),
+    ("Gloves", "Luvas"),
+    ("Boots", "Botas"),
+    ("Belt", "Cinto"),
+    ("Amulet", "Amuleto"),
+    ("Ring", "Anel E"),
+    ("Ring2", "Anel D"),
+    ("Ring3", "Anel 3"),
+    ("Weapon2", "Arma (II)"),
+    ("Offhand2", "Sec. (II)"),
+];
+
+fn slot_rank(slot: &str) -> usize {
+    SLOT_ORDER
+        .iter()
+        .position(|(s, _)| *s == slot)
+        .unwrap_or(SLOT_ORDER.len())
+}
+
+fn slot_label(it: &ItemView) -> String {
+    let slot = it.slot.as_deref().unwrap_or("?");
+    if let Some((_, l)) = SLOT_ORDER.iter().find(|(s, _)| *s == slot) {
+        return (*l).to_string();
+    }
+    let charm = it.base_type.as_deref().is_some_and(|b| b.trim().ends_with("Charm"));
+    match slot {
+        "Flask" if charm => format!("Charm {}", it.x.unwrap_or(0) + 1),
+        "Flask" => format!("Frasco {}", it.x.unwrap_or(0) + 1),
+        s if s.starts_with("Incursion") => "Viscera".to_string(),
+        s => s.to_string(),
+    }
+}
+
+/// Lista compacta dos items equipados (slot · nome por raridade · base), ao
+/// lado do boneco — mesma ideia do `equip-list` do Tauri. Pura (sem `cx`).
+fn equip_list(th: &Theme, items: &[ItemView]) -> AnyElement {
+    let mut eq: Vec<&ItemView> = items.iter().filter(|i| i.container == "equipment").collect();
+    eq.sort_by_key(|i| {
+        let s = i.slot.as_deref().unwrap_or("");
+        let flask = (s == "Flask") as usize;
+        (flask, slot_rank(s), i.x.unwrap_or(0))
+    });
+    let mut list = div()
+        .flex_1()
+        .min_w(px(280.0))
+        .max_w(px(560.0))
+        .flex()
+        .flex_col()
+        .py_1()
+        .bg(th.bg_1)
+        .border_1()
+        .border_color(th.line_1)
+        .rounded_sm();
+    if eq.is_empty() {
+        return list
+            .px_3()
+            .text_color(th.ramp_3)
+            .font_family(FONT)
+            .text_size(px(12.0))
+            .child("Sem equipamento.")
+            .into_any_element();
+    }
+    let mut last_flask = false;
+    for it in eq {
+        let is_flask = it.slot.as_deref() == Some("Flask");
+        if is_flask && !last_flask {
+            list = list.child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_0p5()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(10.0))
+                    .child("FRASCOS E CHARMS"),
+            );
+        }
+        last_flask = is_flask;
+        let rarity = it.rarity.as_deref().unwrap_or("normal");
+        let name = it
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .or_else(|| it.base_type.clone())
+            .unwrap_or_else(|| "?".into());
+        let base = it
+            .base_type
+            .clone()
+            .filter(|b| it.name.as_deref().is_some_and(|n| !n.is_empty() && n != b));
+        let mut row = div()
+            .flex()
+            .items_baseline()
+            .gap_3()
+            .px_3()
+            .py_0p5()
+            .child(
+                div()
+                    .w(px(78.0))
+                    .flex_shrink_0()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(slot_label(it)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(th.rarity(rarity))
+                    .font_family(FONT)
+                    .text_size(px(12.5))
+                    .child(name),
+            );
+        if let Some(b) = base {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(b),
+            );
+        }
+        list = list.child(row);
+    }
+    list.into_any_element()
 }
 
 // ─── Tiles / helpers de estilo ───────────────────────────────────────────────
@@ -424,6 +683,23 @@ fn section_heading(th: &Theme, title: &str) -> AnyElement {
 }
 
 pub fn stat_tile(th: &Theme, label: &str, value: String, color: Hsla) -> AnyElement {
+    stat_tile_div(th, label, value, color).into_any_element()
+}
+
+/// Tile de stat com tooltip de breakdown (de onde vem o valor).
+fn stat_tile_bd(
+    th: &Theme,
+    key: &str,
+    label: &str,
+    value: String,
+    color: Hsla,
+    st: Option<&Stat>,
+) -> AnyElement {
+    let tile = stat_tile_div(th, label, value.clone(), color);
+    with_breakdown(th, tile, key, label, value, color, st)
+}
+
+fn stat_tile_div(th: &Theme, label: &str, value: String, color: Hsla) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -450,10 +726,9 @@ pub fn stat_tile(th: &Theme, label: &str, value: String, color: Hsla) -> AnyElem
                 .text_size(px(18.0))
                 .child(value),
         )
-        .into_any_element()
 }
 
-fn resist_tile(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color: Hsla) -> AnyElement {
+fn resist_tile_div(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color: Hsla) -> gpui::Div {
     // Vermelho se abaixo do cap (max), senão cor do elemento.
     let val_color = max.map_or(false, |m| value < m).then_some(th.bad).unwrap_or(base_color);
     let mut val_row = div().flex().items_baseline().gap_1().child(
@@ -492,7 +767,6 @@ fn resist_tile(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color
                 .child(label.to_string()),
         )
         .child(val_row)
-        .into_any_element()
 }
 
 /// Cor para um tipo de dano (Physical/Fire/Cold/Lightning/Chaos).
