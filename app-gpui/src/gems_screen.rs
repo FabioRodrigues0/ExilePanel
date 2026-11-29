@@ -16,29 +16,33 @@ use ui::theme::Theme;
 use ui::{Select, SelectEvent, SelectOption, FONT};
 
 pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
-    let Some(name) = active else {
-        return Vec::new();
-    };
-    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-        return Vec::new();
-    };
-    core::build_view::gems(&conn, &crate::auth::game(), name).unwrap_or_default()
+    crate::perf::time("gems.load_groups", || {
+        let Some(name) = active else {
+            return Vec::new();
+        };
+        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+            return Vec::new();
+        };
+        core::build_view::gems(&conn, &crate::auth::game(), name).unwrap_or_default()
+    })
 }
 
 /// Mapa nome-da-gem → URL do ícone, do snapshot (character_skills não guarda
 /// ícone; vem do import, como no Tauri).
 fn load_gem_icons(active: &Option<String>) -> HashMap<String, String> {
-    let Some(name) = active else {
-        return HashMap::new();
-    };
-    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-        return HashMap::new();
-    };
-    core::account::character::load_character(&conn, &crate::auth::game(), name)
-        .ok()
-        .flatten()
-        .map(|s| crate::icons::gem_icons(&s.data))
-        .unwrap_or_default()
+    crate::perf::time("gems.load_gem_icons", || {
+        let Some(name) = active else {
+            return HashMap::new();
+        };
+        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+            return HashMap::new();
+        };
+        core::account::character::load_character(&conn, &crate::auth::game(), name)
+            .ok()
+            .flatten()
+            .map(|s| crate::icons::gem_icons(&s.data))
+            .unwrap_or_default()
+    })
 }
 
 #[allow(dead_code)]
@@ -83,7 +87,9 @@ impl GemTip {
             lines: Vec::new(),
         };
         if let Ok(db) = core::db::open_file(crate::auth::game_db_path()) {
-            let tip = core::calc::gem_tip_for(&db, &game, &g.name, g.level.max(1));
+            let tip = crate::perf::time("gems.gem_tip_for", || {
+                core::calc::gem_tip_for(&db, &game, &g.name, g.level.max(1))
+            });
             g.tags = tip.tags;
             g.req_level = tip.req_level;
             g.req = [tip.req_str, tip.req_dex, tip.req_int];

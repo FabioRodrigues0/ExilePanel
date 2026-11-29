@@ -470,26 +470,30 @@ fn slot_rank(id: &str) -> i32 {
 }
 
 pub(crate) fn load_items(active: &Option<String>) -> Vec<ItemView> {
-    let Some(name) = active else {
-        return Vec::new();
-    };
-    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-        return Vec::new();
-    };
-    let mut v = core::build_view::items(&conn, &crate::auth::game(), name).unwrap_or_default();
-    v.sort_by_key(|it| slot_rank(it.slot.as_deref().unwrap_or("")));
-    v
+    crate::perf::time("items.load_items", || {
+        let Some(name) = active else {
+            return Vec::new();
+        };
+        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+            return Vec::new();
+        };
+        let mut v = core::build_view::items(&conn, &crate::auth::game(), name).unwrap_or_default();
+        v.sort_by_key(|it| slot_rank(it.slot.as_deref().unwrap_or("")));
+        v
+    })
 }
 
 /// Item sets da personagem: (nome, ativo).
 pub(crate) fn load_sets(active: &Option<String>) -> Vec<(String, bool)> {
-    let Some(name) = active else {
-        return Vec::new();
-    };
-    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-        return Vec::new();
-    };
-    core::build_edit::list_sets(&conn, &crate::auth::game(), name).unwrap_or_default()
+    crate::perf::time("items.load_sets", || {
+        let Some(name) = active else {
+            return Vec::new();
+        };
+        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+            return Vec::new();
+        };
+        core::build_edit::list_sets(&conn, &crate::auth::game(), name).unwrap_or_default()
+    })
 }
 
 /// Barra de item sets: chips (clicar troca) + "Duplicar" (duplica o atual e

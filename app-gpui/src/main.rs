@@ -10,6 +10,7 @@ mod icons;
 mod items_screen;
 mod overview_screen;
 mod passive_tree;
+mod perf;
 mod stash_screen;
 mod upgrades_panel;
 
@@ -2128,15 +2129,26 @@ impl ExileApp {
         self.price.update(cx, |pc, _| pc.active_char = Some(active));
         self.prefetch_icons(name.clone(), cx);
         self.calc_load = CalcLoad::Calculating(name.clone());
+        crate::perf::log_event("calc_start", &format!("char={name}"));
         let slot: CalcSlot = Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         let game = auth::game();
+        let calc_t0 = std::time::Instant::now();
+        let calc_name = name.clone();
         std::thread::spawn(move || {
             let res = (|| {
                 let conn = core::db::open_file(auth::user_db_path())?;
                 let game_db = core::db::open_file(auth::game_db_path())?;
                 calculate(&conn, &game_db, &game, &name, 0)
             })();
+            crate::perf::log_event(
+                "calc_done",
+                &format!(
+                    "char={calc_name} dur_ms={:.1} ok={}",
+                    calc_t0.elapsed().as_secs_f64() * 1000.0,
+                    res.is_ok() as u8
+                ),
+            );
             if let Ok(mut g) = worker_slot.lock() {
                 *g = Some(res);
             }
@@ -2176,7 +2188,9 @@ impl ExileApp {
         let Some(conn) = self.user_conn() else {
             return;
         };
-        if let Ok(snap) = core::build_edit::snapshot_skills(&conn, &auth::game(), ch) {
+        if let Ok(snap) = crate::perf::time("gems.snapshot_skills", || {
+            core::build_edit::snapshot_skills(&conn, &auth::game(), ch)
+        }) {
             self.imported_skills = Some((ch.to_string(), snap));
         }
     }
@@ -3377,7 +3391,7 @@ impl ExileApp {
 
     /// Conexão à DB local (personagens). `None` se falhar abrir.
     pub(crate) fn user_conn(&self) -> Option<core::rusqlite::Connection> {
-        core::db::open_file(auth::user_db_path()).ok()
+        crate::perf::time("db.user_conn", || core::db::open_file(auth::user_db_path()).ok())
     }
 
     /// Descarrega para a cache local os ícones (arte) dos items da personagem,
@@ -3386,18 +3400,19 @@ impl ExileApp {
     pub(crate) fn prefetch_icons(&mut self, name: String, cx: &mut Context<Self>) {
         let game = auth::game();
         // Varre o snapshot inteiro da personagem (items, gems, supports, runas).
-        let urls: Vec<String> = self
-            .user_conn()
-            .and_then(|conn| {
-                core::account::character::load_character(&conn, &game, &name)
-                    .ok()
-                    .flatten()
-            })
-            .map(|saved| icons::collect_all(&saved.data))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|u| icons::cached(u).is_none())
-            .collect();
+        let urls: Vec<String> = crate::perf::time("icons.prefetch_collect", || {
+            self.user_conn()
+                .and_then(|conn| {
+                    core::account::character::load_character(&conn, &game, &name)
+                        .ok()
+                        .flatten()
+                })
+                .map(|saved| icons::collect_all(&saved.data))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|u| icons::cached(u).is_none())
+                .collect()
+        });
         if urls.is_empty() {
             return;
         }
@@ -4644,6 +4659,16 @@ impl Render for ExileApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Lazy-load por ecrã (por NOME, independente da ordem da sidebar).
         let cur = NAV_ITEMS.get(self.active_tab).map(|x| x.1).unwrap_or("");
+        let ready = match cur {
+            "Overview" | "Items" | "Gems" => matches!(self.calc_load, CalcLoad::Done(_)),
+            "Stashes" => matches!(self.stashes.tabs, stash_screen::TabsLoad::Done(_)),
+            "Árvore" => self
+                .tree_for_char
+                .as_ref()
+                .is_some_and(|c| c != "\0__unloaded__"),
+            _ => true,
+        };
+        let _frame = crate::perf::begin_frame(cur, ready);
         if cur == "Stashes" {
             self.stashes.on_enter(cx);
         }
@@ -4736,7 +4761,7 @@ impl Render for ExileApp {
                     let active = self.active_char_name(cx);
                     let items_for_sync = items_screen::load_items(&active);
                     items_screen::sync_slot_selects(self, &items_for_sync, cx);
-                    let jewel_rows = {
+                    let jewel_rows = crate::perf::time("items.list_jewel_sockets", || {
                         let game = auth::game();
                         match (
                             active.as_deref(),
@@ -4749,7 +4774,7 @@ impl Render for ExileApp {
                             }
                             _ => Vec::new(),
                         }
-                    };
+                    });
                     let mut jewel_cands: Vec<core::account::jewel_edit::JewelCand> = jewel_rows
                         .iter()
                         .filter_map(|r| r.jewel.clone())
@@ -4813,7 +4838,9 @@ impl Render for ExileApp {
                 let ch = self.active_char_name(cx);
                 if self.tree_for_char != ch {
                     let game = auth::game();
-                    if let Ok(t) = passive_tree::PassiveTree::load_from_core(&game, ch.as_deref()) {
+                    if let Ok(t) = crate::perf::time("tree.load_from_core", || {
+                        passive_tree::PassiveTree::load_from_core(&game, ch.as_deref())
+                    }) {
                         self.passive_tree = t;
                         self.hovered_node = None;
                         self.tree_hover_pos = None;
@@ -4843,7 +4870,7 @@ impl Render for ExileApp {
                     self.start_tree_power_scan(cx);
                 }
                 let heat_rows = if self.tree_show_power {
-                    self.tree_power_heat_rows()
+                    crate::perf::time("tree.heat_rows", || self.tree_power_heat_rows())
                 } else {
                     Vec::new()
                 };
@@ -4852,10 +4879,11 @@ impl Render for ExileApp {
                 } else {
                     None
                 };
-                let tree = self
-                    .passive_tree
-                    .render(&self.theme, self.tree_preview.as_ref(), heat_ref)
-                    .into_any_element();
+                let tree = crate::perf::time("tree.render", || {
+                    self.passive_tree
+                        .render(&self.theme, self.tree_preview.as_ref(), heat_ref)
+                        .into_any_element()
+                });
                 let hover_panel = self.render_tree_hover();
                 let stats_panel = self.render_tree_stats_panel(cx);
                 let (used, asc_used) = self.passive_tree.point_counts();
@@ -4924,7 +4952,7 @@ impl Render for ExileApp {
                             let sy = f32::from(ev.position.y);
                             let (ox, oy) = this.passive_tree.canvas_origin();
                             let local = (sx - ox + 14.0, sy - oy + 14.0);
-                            let hit = this.passive_tree.hit_test_screen(sx, sy);
+                            let hit = crate::perf::time("tree.hit_test", || this.passive_tree.hit_test_screen(sx, sy));
                             if hit != this.hovered_node {
                                 this.hovered_node = hit;
                                 if let Some(i) = hit {
@@ -4964,7 +4992,7 @@ impl Render for ExileApp {
                             if this.tree_press_origin.take().is_some() {
                                 let sx = f32::from(ev.position.x);
                                 let sy = f32::from(ev.position.y);
-                                if let Some(idx) = this.passive_tree.hit_test_screen(sx, sy) {
+                                if let Some(idx) = crate::perf::time("tree.hit_test", || this.passive_tree.hit_test_screen(sx, sy)) {
                                     if let Some((added, removed)) =
                                         this.passive_tree.click_allocate(idx)
                                     {
@@ -7263,7 +7291,9 @@ fn game_window_center() -> Option<(f32, f32)> {
 }
 
 fn main() {
+    crate::perf::init();
     application().run(|cx: &mut App| {
+        let _startup = crate::perf::span("app.init");
         if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(FONTIN)]) {
             eprintln!("falha a carregar Fontin: {e:#}");
         }
@@ -7275,9 +7305,11 @@ fn main() {
         // Personagem ativa no arranque = última build aberta (ecrã Builds). Se
         // houver, a app abre logo nessa personagem (tab Personagens); senão
         // arranca no Price Check. Substitui o antigo hardcode ChillieBlock.
-        let recent = core::db::open_file(auth::user_db_path())
-            .ok()
-            .and_then(|conn| most_recent_build(&conn, &auth::game()));
+        let recent = crate::perf::time("app.most_recent_build", || {
+            core::db::open_file(auth::user_db_path())
+                .ok()
+                .and_then(|conn| most_recent_build(&conn, &auth::game()))
+        });
         if let Some(name) = &recent {
             price.update(cx, |pc, _| pc.active_char = Some(name.clone()));
         }

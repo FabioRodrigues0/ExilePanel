@@ -170,14 +170,16 @@ impl StashScreen {
     }
 
     fn reload_cached(&mut self) {
-        let game = auth::game();
-        let league = auth::league();
-        if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
-            self.latest = wealth::get_latest_snapshot(&conn, &game, &league)
-                .ok()
-                .flatten();
-            self.history = wealth::get_value_history(&conn, &game, &league).unwrap_or_default();
-        }
+        crate::perf::time("stash.reload_cached", || {
+            let game = auth::game();
+            let league = auth::league();
+            if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
+                self.latest = wealth::get_latest_snapshot(&conn, &game, &league)
+                    .ok()
+                    .flatten();
+                self.history = wealth::get_value_history(&conn, &game, &league).unwrap_or_default();
+            }
+        });
     }
 
     pub fn start_tabs_fetch(&mut self, cx: &mut Context<ExileApp>) {

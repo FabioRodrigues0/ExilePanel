@@ -112,6 +112,16 @@ pub fn gem_icons(data: &serde_json::Value) -> std::collections::HashMap<String, 
 
 /// Caminho local do ícone se já estiver em cache (ficheiro não-vazio).
 pub fn cached(url: &str) -> Option<PathBuf> {
+    if !crate::perf::enabled() {
+        return cached_inner(url);
+    }
+    let t = std::time::Instant::now();
+    let r = cached_inner(url);
+    crate::perf::record_icon_stat(t.elapsed());
+    r
+}
+
+fn cached_inner(url: &str) -> Option<PathBuf> {
     if url.is_empty() {
         return None;
     }
