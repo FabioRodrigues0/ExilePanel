@@ -1,8 +1,8 @@
 # BRIEF_TREE_ROUND2 — Agente A (árvore) RESULTS
 
-Terminal: `t102`. Commit: `d30c31d`. Sem lançar a app; verificação = build distrobox + `cargo test --lib` no core.
+Terminal: `t102`. Commit principal: `d30c31d` (+ nota `a021a5a`). Sem lançar a app; verificação = build distrobox + `cargo test --lib` no core.
 
-Nota: hunks de `main.rs` (scan/heat/prefetch/tooltip/leap hover) já estavam em HEAD via commit gems (`9d666c2`); este commit traz core + `passive_tree` + RESULTS.
+Nota: hunks de `main.rs` (scan/heat/prefetch/tooltip/leap hover) já estavam em HEAD via commit gems (`9d666c2`); `d30c31d` traz core + `passive_tree` + RESULTS. O follow-up `a021a5a` actualiza o RESULTS (e apanhou no índice ficheiros do Agente B que já estavam staged — `jewel_edit` / `ROUND2_B_RESULTS`).
 
 ## A1 — «Mostrar power»
 - **Causa:** disco do heatmap pintado *antes* do sprite opaco → invisível; escala pelo max tornava tudo ténue; DPS=0 sem fallback; erros do scan silenciosos.
