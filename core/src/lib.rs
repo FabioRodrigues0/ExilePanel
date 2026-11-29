@@ -18,6 +18,7 @@ pub mod gamedata;
 pub mod logs;
 pub mod passive_path;
 pub mod pob;
+pub mod radius_transform;
 pub mod tree_scan;
 pub mod price_check;
 pub mod select_preview;

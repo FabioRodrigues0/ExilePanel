@@ -1657,7 +1657,8 @@ fn calculate_with(
             "radius" => {
                 let (jewel, set) = match owner_id.split_once("@set") {
                     Some((j, n)) => (j, n.parse::<i64>().ok()),
-                    None => (owner_id.as_str(), None),
+                    // "<jewel>@radius": linhas extra de `radius_transform`.
+                    None => (owner_id.split('@').next().unwrap_or(owner_id.as_str()), None),
                 };
                 if set.is_some_and(|n| n != weapon_set) {
                     continue;

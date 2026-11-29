@@ -2087,6 +2087,25 @@ pub fn link_character(
         .map_err(|e| e.to_string())?;
     }
 
+    // Mods de raio que dão linhas à personagem (`radius_transform`: Unnatural
+    // Instinct «Grants all bonuses of Unallocated Small…», «X per N Attr on
+    // (Un)Allocated Passives in Radius»). Dono "radius" + "<jewel>@radius"; as
+    // linhas originais do item ficam inativas (já estão expandidas).
+    if let Some(t) = timeless {
+        for ex in &t.radius_extra {
+            if ex.item_id.is_empty() {
+                continue;
+            }
+            let lines: Vec<Line> = ex.lines.iter().flat_map(|s| make_line(ix, "radius", s, json!({}))).collect();
+            w.lines("radius", &format!("{}@radius", ex.item_id), true, &lines)?;
+            conn.execute(
+                "UPDATE character_mod_lines SET active = 0 WHERE game = ?1 AND character = ?2 AND owner_type = 'item' AND owner_id = ?3 AND (text LIKE 'Grants all bonuses of Unallocated Small Passive Skills in Radius%' OR text LIKE '% per % on %Allocated Passives in Radius')",
+                params![game, character, ex.item_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
     for (node, e) in node_effect {
         conn.execute(
             "UPDATE character_mod_lines SET flags = json_set(COALESCE(flags, '{}'), '$.node_effect', ?4) WHERE game = ?1 AND character = ?2 AND owner_type = 'node' AND owner_id = ?3",

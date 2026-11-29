@@ -272,6 +272,11 @@ pub struct TimelessResult {
     pub overrides: HashMap<i64, NodeOverride>,
     // Tamanhos dos ícones `legion` disponíveis ({key: [w, h]}).
     pub legion_sprites: JsonValue,
+    // Mods de raio «Transformed…» (`radius_transform`): jewels com regras,
+    // nó → nome da jewel que o transformou, e linhas extra p/ a Calculator.
+    pub radius_jewels: Vec<crate::radius_transform::RadiusJewelInfo>,
+    pub radius_nodes: HashMap<i64, String>,
+    pub radius_extra: Vec<crate::radius_transform::RadiusExtraLines>,
 }
 
 // ---------- Dados ----------
@@ -1012,6 +1017,23 @@ fn convert_abyss(d: &Data, node: &TreeNode, comps: &[Component]) -> Option<NodeO
 // ---------- Entrada ----------
 
 pub fn compute(
+    conn: &Connection,
+    cache: &LutCache,
+    game: &str,
+    version: &str,
+    character: &JsonValue,
+) -> Result<TimelessResult, String> {
+    let mut result = compute_conquest(conn, cache, game, version, character)?;
+    // Pós-passo: mods de raio «Transformed…» por cima do Timeless (ou das
+    // stats originais). Falha aqui não deve partir o Timeless.
+    if let Err(e) = crate::radius_transform::apply(conn, game, version, character, &mut result) {
+        eprintln!("[radius_transform] {e}");
+    }
+    Ok(result)
+}
+
+/// Só Timeless (conquista por seed), sem os mods de raio.
+fn compute_conquest(
     conn: &Connection,
     cache: &LutCache,
     game: &str,

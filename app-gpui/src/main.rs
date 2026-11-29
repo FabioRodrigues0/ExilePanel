@@ -214,6 +214,11 @@ struct ExileApp {
     select_preview_gen: u64,
     /// Gancho `EXILEPANEL_DEBUG_SELECT_PREVIEW` já aplicado nesta sessão?
     select_preview_debug_done: bool,
+    /// `EXILEPANEL_DEBUG_TREE_HOVER` activo: o hover fica preso ao nó pedido
+    /// (o rato real/XWayland não o troca pelo vizinho) + tentativas de centrar
+    /// até o canvas ter tamanho.
+    debug_tree_hover_lock: Option<usize>,
+    debug_tree_hover_tries: u8,
     /// Personagem para a qual o último scan de upgrades correu (auto/manual).
     upgrades_scanned_for: Option<String>,
     /// Conexões sqlite persistentes (só no thread da UI).
@@ -1054,6 +1059,10 @@ pub(crate) enum CalcLoad {
 
 type CalcSlot = Arc<Mutex<Option<Result<CalcResult, String>>>>;
 
+/// Rodapé da árvore enquanto o node power espera pelo cálculo base (comparado
+/// por igualdade p/ relançar o scan no fim do `start_calc`).
+const TREE_SCAN_WAITING_CALC: &str = "a calcular a build — node power começa a seguir";
+
 /// Slot de um pedido de contribuição em voo (resulta em Vec<StatDelta> ou erro).
 type ContribSlot = Arc<Mutex<Option<Result<Vec<StatDelta>, String>>>>;
 
@@ -1237,6 +1246,8 @@ impl ExileApp {
             select_preview_version: 0,
             select_preview_gen: 0,
             select_preview_debug_done: false,
+            debug_tree_hover_lock: None,
+            debug_tree_hover_tries: 0,
             upgrades_scanned_for: None,
             user_db: RefCell::new(None),
             game_db: RefCell::new(None),
@@ -2220,6 +2231,19 @@ impl ExileApp {
                         Err(e) => CalcLoad::Err(e),
                     };
                     app.invalidate_read_models();
+                    // O scan da árvore estava à espera do cálculo → relança.
+                    if app.tree_scan_status.as_deref() == Some(TREE_SCAN_WAITING_CALC) {
+                        app.tree_scan_status = None;
+                        let err = match &app.calc_load {
+                            CalcLoad::Err(e) => Some(e.clone()),
+                            _ => None,
+                        };
+                        if matches!(app.calc_load, CalcLoad::Done(_)) {
+                            app.start_tree_power_scan(cx);
+                        } else if let Some(e) = err {
+                            app.tree_scan_status = Some(format!("sem cálculo — {e}"));
+                        }
+                    }
                     cx.notify();
                 });
                 break;
@@ -2709,8 +2733,16 @@ impl ExileApp {
     /// Lotes ~16 → `tree_power_cache` + progresso.
     fn start_tree_power_scan(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.calc_load, CalcLoad::Done(_)) {
-            self.tree_scan_status =
-                Some("sem cálculo — abre o Overview primeiro".into());
+            // Sem cálculo base ainda: arranca-o (se não estiver a correr) e o
+            // fim do `start_calc` relança este scan. Antes ficava «sem cálculo
+            // — abre o Overview primeiro» preso no rodapé mesmo com os deltas
+            // do hover a funcionar.
+            if !matches!(self.calc_load, CalcLoad::Calculating(_)) {
+                if let Some(name) = self.active_char_name(cx) {
+                    self.start_calc(name, cx);
+                }
+            }
+            self.tree_scan_status = Some(TREE_SCAN_WAITING_CALC.into());
             cx.notify();
             return;
         }
@@ -3671,18 +3703,32 @@ impl ExileApp {
             eprintln!("[debug] EXILEPANEL_DEBUG_TREE_HOVER inválido: {raw}");
             return;
         };
-        // Fit primeiro se viewport já conhecido; senão centre_on após paint.
+        // O canvas ainda não pintou (tamanho desconhecido): centrar agora
+        // usava o viewport por omissão e o fit da 1ª pintura deslocava a vista
+        // — o hover/tooltip caía num nó vizinho. Re-tenta após a pintura.
+        let painted = self.passive_tree.painted_viewport();
+        if painted.is_none() && self.debug_tree_hover_tries < 20 {
+            self.debug_tree_hover_tries += 1;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let _ = this.update(cx, |app, cx| app.apply_debug_tree_hover(cx));
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         self.passive_tree.apply_fit_if_pending();
         let Some(idx) = self.passive_tree.center_on_pob_id(pob_id) else {
             eprintln!("[debug] nó {pob_id} não encontrado na árvore");
             return;
         };
         self.hovered_node = Some(idx);
-        let (vw, vh) = self
-            .passive_tree
-            .painted_viewport()
-            .unwrap_or((800.0, 600.0));
-        self.tree_hover_pos = Some((vw.max(100.0) * 0.55, vh.max(100.0) * 0.35));
+        self.debug_tree_hover_lock = Some(idx);
+        let (vw, vh) = painted.unwrap_or((800.0, 600.0));
+        // Nó fica no centro do canvas; tooltip ao lado (como com o rato).
+        self.tree_hover_pos = Some((vw * 0.5 + 14.0, vh * 0.5 + 14.0));
         self.schedule_tree_power_for(idx, cx);
         cx.notify();
     }
@@ -4770,10 +4816,15 @@ impl ExileApp {
                         .text_color(th.ramp_2)
                         .font_family(FONT)
                         .text_size(px(10.0))
-                        .child(format!(
-                            "Conquistado por {} ({}, seed {})",
-                            c.by_jewel, c.conqueror, c.seed
-                        )),
+                        .child(if c.conqueror.is_empty() {
+                            // Só mods de raio «Transformed…» (sem Timeless).
+                            format!("Transformado por {}", c.by_jewel)
+                        } else {
+                            format!(
+                                "Conquistado por {} ({}, seed {})",
+                                c.by_jewel, c.conqueror, c.seed
+                            )
+                        }),
                 );
             if c.pending_notable {
                 panel = panel.child(
@@ -5467,7 +5518,8 @@ impl Render for ExileApp {
                             dirty = true;
                         }
                         // Durante pan: não hit-test / tooltip (evita rebuild extra).
-                        if !panning {
+                        // Debug hover preso: o rato não troca o nó.
+                        if !panning && this.debug_tree_hover_lock.is_none() {
                             let sx = f32::from(ev.position.x);
                             let sy = f32::from(ev.position.y);
                             let (ox, oy) = this.passive_tree.canvas_origin();
