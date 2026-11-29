@@ -30,10 +30,16 @@ pub struct GemView {
     pub item_id: Option<String>,
 }
 
-/// Um grupo de socket: gems ativas + supports, pela ordem do import.
+/// Um grupo de vista: uma skill activa + os seus supports.
+///
+/// `group` é o `group_index` real na BD (edits / calc / swap usam isto).
+/// Quando o grupo cru tem N activas (PoE1 linkados, ou import antigo PoE2),
+/// o read-model parte-o em N cards; a selecção na UI é `(group, active_position)`.
 #[derive(Serialize, Clone, Debug)]
 pub struct GemGroup {
     pub group: i64,
+    /// Posição da active deste card em `character_skills` (chave de UI com `group`).
+    pub active_position: i64,
     pub gems: Vec<GemView>,
 }
 
@@ -42,9 +48,50 @@ impl GemGroup {
     pub fn main(&self) -> Option<&GemView> {
         self.gems.iter().find(|g| !g.support)
     }
+
+    /// Supports reais (`support=true`) — nunca skills activas do mesmo socket-group.
+    pub fn supports(&self) -> impl Iterator<Item = &GemView> {
+        self.gems.iter().filter(|g| g.support)
+    }
+}
+
+/// Parte grupos crus com N activas em N grupos de vista. Supports do grupo cru
+/// ligam-se a **cada** active (PoE1: Enlighten aparece nas 3 skills).
+fn split_multi_active(raw: Vec<GemGroup>) -> Vec<GemGroup> {
+    let mut out = Vec::with_capacity(raw.len());
+    for g in raw {
+        let actives: Vec<GemView> = g.gems.iter().filter(|x| !x.support).cloned().collect();
+        let supports: Vec<GemView> = g.gems.iter().filter(|x| x.support).cloned().collect();
+        if actives.len() <= 1 {
+            let active_position = actives
+                .first()
+                .map(|a| a.position)
+                .or_else(|| g.gems.first().map(|x| x.position))
+                .unwrap_or(0);
+            out.push(GemGroup {
+                group: g.group,
+                active_position,
+                gems: g.gems,
+            });
+            continue;
+        }
+        for active in actives {
+            let active_position = active.position;
+            let mut gems = Vec::with_capacity(1 + supports.len());
+            gems.push(active);
+            gems.extend(supports.iter().cloned());
+            out.push(GemGroup {
+                group: g.group,
+                active_position,
+                gems,
+            });
+        }
+    }
+    out
 }
 
 /// Gems da personagem, agrupadas por `group_index` e ordenadas por posição.
+/// Multi-activas no mesmo grupo cru → um card por active (ver `split_multi_active`).
 pub fn gems(conn: &Connection, game: &str, character: &str) -> Result<Vec<GemGroup>, String> {
     let mut st = conn
         .prepare(
@@ -79,10 +126,14 @@ pub fn gems(conn: &Connection, game: &str, character: &str) -> Result<Vec<GemGro
     for g in rows {
         match groups.last_mut() {
             Some(last) if last.group == g.group => last.gems.push(g),
-            _ => groups.push(GemGroup { group: g.group, gems: vec![g] }),
+            _ => groups.push(GemGroup {
+                group: g.group,
+                active_position: g.position,
+                gems: vec![g],
+            }),
         }
     }
-    Ok(groups)
+    Ok(split_multi_active(groups))
 }
 
 /// Uma linha de mod de um item (explicit/implicit/…), com o texto já resolvido.
@@ -333,8 +384,85 @@ mod tests {
         let g = gems(&c, "poe1", "Hero").unwrap();
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].gems.len(), 3);
+        assert_eq!(g[0].active_position, 0);
         assert_eq!(g[0].main().unwrap().name, "Lightning Arrow");
         assert!(g[0].gems[1].support);
+        assert_eq!(g[0].supports().count(), 2);
+    }
+
+    /// Forma ChillieBlock (PoE1): 4 gems no mesmo socket-group — 3 activas +
+    /// Enlighten. O read-model parte em 3 cards; cada um tem exactamente 1
+    /// support; nenhuma active aparece como support.
+    #[test]
+    fn gems_split_poe1_multi_active_like_chillieblock() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&c).unwrap();
+        c.execute(
+            "INSERT INTO characters (game,name,class,level,data) VALUES ('poe1','CB','Witch',90,'{}')",
+            [],
+        )
+        .unwrap();
+        for (pos, name, sup) in [
+            (0, "Enlighten Support", 1),
+            (1, "Petrified Blood", 0),
+            (2, "Vaal Haste", 0),
+            (3, "Herald of Agony", 0),
+        ] {
+            c.execute(
+                "INSERT INTO character_skills (game,character,group_index,position,name,support,level,quality) \
+                 VALUES ('poe1','CB',4,?1,?2,?3,20,0)",
+                params![pos, name, sup],
+            )
+            .unwrap();
+        }
+        let g = gems(&c, "poe1", "CB").unwrap();
+        assert_eq!(g.len(), 3, "3 activas → 3 cards");
+        let names: Vec<_> = g.iter().map(|x| x.main().unwrap().name.as_str()).collect();
+        assert_eq!(names, ["Petrified Blood", "Vaal Haste", "Herald of Agony"]);
+        for card in &g {
+            assert_eq!(card.group, 4);
+            let supports: Vec<_> = card.supports().map(|s| s.name.as_str()).collect();
+            assert_eq!(supports, ["Enlighten Support"]);
+            assert!(
+                card.gems.iter().filter(|x| !x.support).count() == 1,
+                "só 1 active por card"
+            );
+        }
+    }
+
+    /// Forma GemBorn/Spellslinger (import antigo: tudo no mesmo group_index).
+    /// Activas aninhadas deixam de aparecer como supports do host.
+    #[test]
+    fn gems_split_poe2_meta_gem_actives_not_supports() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&c).unwrap();
+        c.execute(
+            "INSERT INTO characters (game,name,class,level,data) VALUES ('poe2','GB','Witch',90,'{}')",
+            [],
+        )
+        .unwrap();
+        for (pos, name, sup) in [
+            (0, "Spellslinger", 0),
+            (1, "Despair", 0),
+            (2, "Ritualistic Curse", 1),
+            (3, "Efficiency II", 1),
+            (4, "Flame Wall", 0),
+        ] {
+            c.execute(
+                "INSERT INTO character_skills (game,character,group_index,position,name,support,level,quality) \
+                 VALUES ('poe2','GB',2,?1,?2,?3,20,0)",
+                params![pos, name, sup],
+            )
+            .unwrap();
+        }
+        let g = gems(&c, "poe2", "GB").unwrap();
+        assert_eq!(g.len(), 3);
+        let names: Vec<_> = g.iter().map(|x| x.main().unwrap().name.as_str()).collect();
+        assert_eq!(names, ["Spellslinger", "Despair", "Flame Wall"]);
+        let ss = g.iter().find(|x| x.main().unwrap().name == "Spellslinger").unwrap();
+        let supports: Vec<_> = ss.supports().map(|s| s.name.as_str()).collect();
+        assert_eq!(supports, ["Ritualistic Curse", "Efficiency II"]);
+        assert!(!ss.supports().any(|s| s.name == "Despair" || s.name == "Flame Wall"));
     }
 
     #[test]

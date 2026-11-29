@@ -1700,28 +1700,38 @@ pub fn link_character(
         w.item(it, "jewels", None, true)?;
     }
 
-    // Skills. PoE2: `skills` (skill + supports nos socketedItems). PoE1:
-    // gems nos items, um grupo por (item, group do socket).
+    // Skills. PoE2: `skills` — host = 1 grupo; só `support=true` nos
+    // socketedItems são supports desse grupo. Activas aninhadas (meta-gems:
+    // Spellslinger / Blasphemy / Cast on Dodge) viram grupo próprio com os
+    // *seus* socketedItems. PoE1: gems nos items, um grupo por socket-group
+    // (o read-model parte multi-activas; o calc aplica supports a cada active).
     let mut group = 0;
     if let Some(skills) = data["skills"].as_array() {
         for s in skills {
             w.item(s, "skills", None, false)?;
-            w.skill(
-                group,
-                0,
-                s,
-                None,
-                s["inventoryId"].as_str().unwrap_or("skills"),
-            )?;
-            for (i, sup) in s["socketedItems"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                w.skill(group, i as i64 + 1, sup, s["id"].as_str(), "skills")?;
+            let src = s["inventoryId"].as_str().unwrap_or("skills");
+            w.skill(group, 0, s, None, src)?;
+            let mut pos = 1i64;
+            let mut nested_actives: Vec<&JsonValue> = Vec::new();
+            for nested in s["socketedItems"].as_array().into_iter().flatten() {
+                if nested["support"].as_bool().unwrap_or(false) {
+                    w.skill(group, pos, nested, s["id"].as_str(), "skills")?;
+                    pos += 1;
+                } else {
+                    // Active socketada (ex. Despair em Spellslinger) — não é support.
+                    nested_actives.push(nested);
+                }
             }
             group += 1;
+            for active in nested_actives {
+                w.skill(group, 0, active, s["id"].as_str(), "skills")?;
+                let mut npos = 1i64;
+                for nested2 in active["socketedItems"].as_array().into_iter().flatten() {
+                    w.skill(group, npos, nested2, active["id"].as_str(), "skills")?;
+                    npos += 1;
+                }
+                group += 1;
+            }
         }
     }
     for it in data["equipment"].as_array().into_iter().flatten() {
@@ -2467,5 +2477,133 @@ mod tests {
             let (g, k, t) = r.unwrap();
             println!("  sem mod: {g} {k}: {t}");
         }
+    }
+
+    fn empty_ix() -> GameIndex {
+        GameIndex::default()
+    }
+
+    fn link_skills_db(game: &str, data: JsonValue) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        let name = data["name"].as_str().unwrap();
+        conn.execute(
+            "INSERT INTO characters (game,name,class,level,data) VALUES (?1,?2,'X',90,'{}')",
+            params![game, name],
+        )
+        .unwrap();
+        link_character(&conn, &empty_ix(), game, &data, None, "test").unwrap();
+        conn
+    }
+
+    fn skill_rows(conn: &Connection, game: &str, character: &str) -> Vec<(i64, i64, String, bool)> {
+        let mut st = conn
+            .prepare(
+                "SELECT group_index, position, name, support FROM character_skills \
+                 WHERE game=?1 AND character=?2 ORDER BY group_index, position",
+            )
+            .unwrap();
+        st.query_map(params![game, character], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    /// PoE1 forma ChillieBlock: 4 sockets no mesmo group → 1 group_index na BD;
+    /// `build_view::gems` parte em 3 cards com Enlighten em cada.
+    #[test]
+    fn poe1_linked_gems_split_in_build_view() {
+        let data = json!({
+            "name": "ChillieBlock",
+            "equipment": [{
+                "id": "boots1",
+                "inventoryId": "Boots",
+                "baseType": "Wyrmscale Boots",
+                "rarity": "Rare",
+                "sockets": [
+                    {"group": 0}, {"group": 0}, {"group": 0}, {"group": 0}
+                ],
+                "socketedItems": [
+                    {"id":"e","typeLine":"Enlighten Support","support":true,"socket":0,"frameType":4},
+                    {"id":"p","typeLine":"Petrified Blood","support":false,"socket":1,"frameType":4},
+                    {"id":"v","typeLine":"Vaal Haste","support":false,"socket":2,"frameType":4},
+                    {"id":"h","typeLine":"Herald of Agony","support":false,"socket":3,"frameType":4}
+                ]
+            }],
+            "jewels": [],
+            "passives": { "hashes": [] }
+        });
+        let conn = link_skills_db("poe1", data);
+        let rows = skill_rows(&conn, "poe1", "ChillieBlock");
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|r| r.0 == 0), "mesmo group_index na BD");
+        let view = crate::build_view::gems(&conn, "poe1", "ChillieBlock").unwrap();
+        assert_eq!(view.len(), 3);
+        for card in &view {
+            let supports: Vec<_> = card.supports().map(|s| s.name.as_str()).collect();
+            assert_eq!(supports, ["Enlighten Support"]);
+            assert_eq!(card.gems.iter().filter(|g| !g.support).count(), 1);
+        }
+        let mains: Vec<_> = view.iter().map(|c| c.main().unwrap().name.as_str()).collect();
+        assert_eq!(mains, ["Petrified Blood", "Vaal Haste", "Herald of Agony"]);
+    }
+
+    /// PoE2 forma Spellslinger: activas aninhadas → grupos próprios; só supports
+    /// no grupo do host.
+    #[test]
+    fn poe2_spellslinger_nested_actives_own_groups() {
+        let data = json!({
+            "name": "GemBorn",
+            "equipment": [],
+            "jewels": [],
+            "passives": { "hashes": [] },
+            "skills": [{
+                "id": "ss",
+                "typeLine": "Spellslinger",
+                "support": false,
+                "inventoryId": "skills",
+                "sockets": [
+                    {"group": 0}, {"group": 1}, {"group": 2}, {"group": 3}
+                ],
+                "socketedItems": [
+                    {"id":"d","typeLine":"Despair","support":false,"socket":0,"gemSockets":["W","W"],"socketedItems":[]},
+                    {"id":"r","typeLine":"Ritualistic Curse","support":true,"socket":1},
+                    {"id":"e","typeLine":"Efficiency II","support":true,"socket":2},
+                    {"id":"f","typeLine":"Flame Wall","support":false,"socket":3,"gemSockets":["W","W"],"socketedItems":[]}
+                ]
+            }]
+        });
+        let conn = link_skills_db("poe2", data);
+        let rows = skill_rows(&conn, "poe2", "GemBorn");
+        // Spellslinger+2 supports | Despair | Flame Wall
+        assert_eq!(rows.len(), 5);
+        let by_group = |g: i64| -> Vec<&str> {
+            rows.iter()
+                .filter(|r| r.0 == g)
+                .map(|r| r.2.as_str())
+                .collect()
+        };
+        let host_g = rows.iter().find(|r| r.2 == "Spellslinger").unwrap().0;
+        assert_eq!(
+            by_group(host_g),
+            ["Spellslinger", "Ritualistic Curse", "Efficiency II"]
+        );
+        assert!(rows.iter().any(|r| r.2 == "Despair" && !r.3 && r.0 != host_g));
+        assert!(rows.iter().any(|r| r.2 == "Flame Wall" && !r.3 && r.0 != host_g));
+        let view = crate::build_view::gems(&conn, "poe2", "GemBorn").unwrap();
+        assert_eq!(view.len(), 3);
+        let ss = view.iter().find(|c| c.main().unwrap().name == "Spellslinger").unwrap();
+        let supports: Vec<_> = ss.supports().map(|s| s.name.as_str()).collect();
+        assert_eq!(supports, ["Ritualistic Curse", "Efficiency II"]);
+        assert!(!ss.gems.iter().any(|g| g.name == "Despair" || g.name == "Flame Wall"));
+        assert!(view.iter().any(|c| c.main().unwrap().name == "Despair"));
+        assert!(view.iter().any(|c| c.main().unwrap().name == "Flame Wall"));
     }
 }

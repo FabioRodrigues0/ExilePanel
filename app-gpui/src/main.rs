@@ -99,8 +99,9 @@ struct ExileApp {
     stashes: stash_screen::StashScreen,
     char_load: CharLoad,
     calc_load: CalcLoad,
-    /// Ecrã Gems: grupo de socket selecionado (mostra o detalhe de dano ao lado).
-    selected_skill: Option<i64>,
+    /// Ecrã Gems: skill seleccionada `(group_index, active_position)`.
+    /// O read-model pode ter vários cards com o mesmo `group_index` (multi-activa).
+    selected_skill: Option<(i64, i64)>,
     /// Snapshot JSON de `character_skills` na 1ª abertura do ecrã Gems desta
     /// personagem (só memória — espelha `imported_allocated` da árvore).
     imported_skills: Option<(String, String)>,
@@ -108,6 +109,10 @@ struct ExileApp {
     support_cand: SupportCandState,
     /// Geração do scan de candidatos (cancela scans antigos).
     support_cand_gen: u64,
+    /// Gems → um `Select` por support a trocar (`"{group}:{position}"`).
+    pub(crate) support_swap_selects: std::collections::HashMap<String, Entity<Select>>,
+    /// Fingerprint dos selects de swap (evita re-sync a fechar o menu).
+    pub(crate) support_swap_selects_fp: String,
     /// Ecrã Overview: grupo da skill principal escolhida (None = auto, a de maior
     /// DPS). O header mostra o DPS dela e a lista de skills marca-a com o badge.
     overview_main_group: Option<i64>,
@@ -1150,6 +1155,8 @@ impl ExileApp {
             imported_skills: None,
             support_cand: SupportCandState::Idle,
             support_cand_gen: 0,
+            support_swap_selects: std::collections::HashMap::new(),
+            support_swap_selects_fp: String::new(),
             overview_main_group: None,
             selected_item: None,
             items_subtab: 0,
@@ -2241,8 +2248,12 @@ impl ExileApp {
                 active_geid.as_deref(),
                 &all,
             );
-            let mut ordered: Vec<(core::gem_edit::SupportGemInfo, bool)> =
-                compat.into_iter().map(|g| (g, true)).collect();
+            // Compatíveis primeiro; resto no fim (ou omitidos se forem demasiados).
+            let mut ordered: Vec<(core::gem_edit::SupportGemInfo, bool)> = compat
+                .into_iter()
+                .map(|g| (g, true))
+                .collect();
+            // Limita o «resto» a 40 p/ não pontuar 500+ no scan.
             for g in rest.into_iter().take(40) {
                 ordered.push((g, false));
             }
@@ -2261,6 +2272,8 @@ impl ExileApp {
             let batch = 4usize;
             let mut done = 0usize;
             for chunk in ordered.chunks(batch) {
+                // Cancelado?
+                // (gen comparado no poll da UI)
                 for (gem, compatible) in chunk {
                     let score = match &mode_bg {
                         SupportCandMode::Add { group } => core::gem_edit::score_add(
@@ -2289,6 +2302,7 @@ impl ExileApp {
                             compatible: *compatible,
                         });
                     }
+                    // Reordena progressivamente (ganho primeiro).
                     scored.sort_by(|a, b| {
                         b.delta
                             .total_cmp(&a.delta)
@@ -4769,12 +4783,14 @@ impl Render for ExileApp {
             "Gems" => {
                 let active = self.active_char_name(cx);
                 self.ensure_skills_snapshot(active.as_deref());
+                let groups = gems_screen::load_groups(&active);
                 let selected = self.selected_skill;
+                let cand = self.support_cand.clone();
+                gems_screen::sync_support_swap_selects(self, &groups, selected, &cand, cx);
                 let has_snap = self
                     .imported_skills
                     .as_ref()
                     .is_some_and(|(c, _)| Some(c.as_str()) == active.as_deref());
-                let cand = self.support_cand.clone();
                 gems_screen::render(
                     &self.theme,
                     &self.settings.game,
@@ -4783,6 +4799,7 @@ impl Render for ExileApp {
                     &self.calc_load,
                     &cand,
                     has_snap,
+                    &self.support_swap_selects,
                     cx,
                 )
                 .into_any_element()

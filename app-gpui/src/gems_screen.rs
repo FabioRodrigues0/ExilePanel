@@ -3,15 +3,19 @@
 //! o detalhe de dano da skill selecionada. Lê do read-model
 //! (`core::build_view::gems`) + do cálculo ativo (`CalcLoad`). Editar
 //! nível/qualidade (steppers) muta o rascunho e recalcula — o detalhe acompanha.
+//!
+//! Selecção UI: `(group_index, active_position)` — o read-model pode partir um
+//! socket-group cru com N activas em N cards que partilham o mesmo `group_index`
+//! real (edits / swap usam group+position da BD).
 use crate::{CalcLoad, ExileApp, SupportCandMode, SupportCandState, SupportCandView};
-use core::build_view::GemGroup;
+use core::build_view::{GemGroup, GemView};
 use core::calc::{skills::SkillOut, CalcResult};
-use gpui::{div, img, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, SharedString};
 use std::collections::HashMap;
 use ui::theme::Theme;
-use ui::FONT;
+use ui::{Select, SelectEvent, SelectOption, FONT};
 
-fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
+pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
     let Some(name) = active else {
         return Vec::new();
     };
@@ -389,8 +393,9 @@ fn stepper(
         .into_any_element()
 }
 
-/// Skill "headline" de um grupo (a de maior DPS combinado) — a que mostramos.
-fn headline<'a>(r: &'a CalcResult, group: i64) -> Option<&'a SkillOut> {
+/// Skill "headline" de um grupo — preferir o nome da active do card; senão a de
+/// maior DPS combinado no `group_index`.
+fn headline<'a>(r: &'a CalcResult, group: i64, skill_name: Option<&str>) -> Option<&'a SkillOut> {
     let head = |s: &SkillOut| {
         for k in [
             "CombinedDPS",
@@ -405,6 +410,18 @@ fn headline<'a>(r: &'a CalcResult, group: i64) -> Option<&'a SkillOut> {
         }
         0.
     };
+    if let Some(name) = skill_name {
+        if let Some(exact) = r.skills.iter().find(|s| s.group == group && s.name == name) {
+            return Some(exact);
+        }
+        if let Some(fuzzy) = r
+            .skills
+            .iter()
+            .find(|s| s.group == group && (s.name.contains(name) || name.contains(&s.name)))
+        {
+            return Some(fuzzy);
+        }
+    }
     r.skills
         .iter()
         .filter(|s| s.group == group)
@@ -464,8 +481,8 @@ fn head(th: &Theme, title: &str) -> AnyElement {
 
 /// Detalhe de dano da skill selecionada (card à direita) — secções como no jogo/
 /// PoB (portado do calculator do Tauri).
-fn skill_detail(th: &Theme, r: &CalcResult, group: i64) -> AnyElement {
-    let Some(sk) = headline(r, group) else {
+fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>) -> AnyElement {
+    let Some(sk) = headline(r, group, skill_name) else {
         return div()
             .p_3()
             .text_color(th.ramp_3)
@@ -816,30 +833,217 @@ fn fmt_delta(d: f64, pct: f64) -> String {
     }
 }
 
-/// Painel de edição de supports do grupo seleccionado + lista de candidatos.
+fn swap_select_key(group: i64, position: i64) -> String {
+    format!("{group}:{position}")
+}
+
+fn cand_options(list: &[SupportCandView]) -> Vec<SelectOption> {
+    list.iter()
+        .map(|c| {
+            let label = format!("{}  {}", c.name, fmt_delta(c.delta, c.pct));
+            SelectOption::new(c.granted_effect_id.clone(), label)
+        })
+        .collect()
+}
+
+fn swap_mode_matches(mode: &SupportCandMode, group: i64, position: i64) -> bool {
+    matches!(
+        mode,
+        SupportCandMode::Swap {
+            group: g,
+            position: p
+        } if *g == group && *p == position
+    )
+}
+
+/// Arranca (ou mantém) o scan de swap para `(group, position)`.
+fn ensure_swap_scan(
+    app: &mut ExileApp,
+    group: i64,
+    position: i64,
+    main: Option<&GemView>,
+    supports: &[GemView],
+    cx: &mut Context<ExileApp>,
+) {
+    let already = match &app.support_cand {
+        SupportCandState::Scanning { mode, .. } | SupportCandState::Ready { mode, .. } => {
+            swap_mode_matches(mode, group, position)
+        }
+        SupportCandState::Idle => false,
+    };
+    if already {
+        return;
+    }
+    let main_lvl = main.map(|m| m.level).unwrap_or(20);
+    let main_geid = main.and_then(|m| m.granted_effect_id.clone());
+    let mut excl: Vec<String> = supports
+        .iter()
+        .filter_map(|s| s.granted_effect_id.clone())
+        .collect();
+    if let Some(cur) = supports
+        .iter()
+        .find(|s| s.position == position)
+        .and_then(|s| s.granted_effect_id.as_ref())
+    {
+        excl.retain(|e| e != cur);
+    }
+    app.start_support_cand(
+        SupportCandMode::Swap { group, position },
+        main_geid,
+        main_lvl,
+        excl,
+        cx,
+    );
+}
+
+/// Sync dos `ui::Select` de troca de support (um por posição no card seleccionado).
+pub(crate) fn sync_support_swap_selects(
+    app: &mut ExileApp,
+    groups: &[GemGroup],
+    selected: Option<(i64, i64)>,
+    cand: &SupportCandState,
+    cx: &mut Context<ExileApp>,
+) {
+    let Some((sg, sap)) = selected else {
+        return;
+    };
+    let Some(card) = groups
+        .iter()
+        .find(|x| x.group == sg && x.active_position == sap)
+    else {
+        return;
+    };
+    let supports: Vec<GemView> = card.supports().cloned().collect();
+    let main = card.main().cloned();
+    let main_lvl = main.as_ref().map(|m| m.level).unwrap_or(20);
+    let theme = app.theme.clone();
+
+    let fp = {
+        let mut s = format!("{sg}:{sap}|");
+        for sup in &supports {
+            s.push_str(&format!("{}:{},", sup.group, sup.position));
+        }
+        match cand {
+            SupportCandState::Idle => s.push_str("idle"),
+            SupportCandState::Scanning {
+                mode,
+                done,
+                total,
+                list,
+            } => s.push_str(&format!("scan:{mode:?}:{done}/{total}:{}", list.len())),
+            SupportCandState::Ready { mode, list } => {
+                s.push_str(&format!("ready:{mode:?}:{}", list.len()))
+            }
+        }
+        s
+    };
+    let keys_ok = supports.iter().all(|s| {
+        app.support_swap_selects
+            .contains_key(&swap_select_key(s.group, s.position))
+    });
+    if fp == app.support_swap_selects_fp && keys_ok {
+        return;
+    }
+    app.support_swap_selects_fp = fp;
+
+    for sup in &supports {
+        let key = swap_select_key(sup.group, sup.position);
+        let (placeholder, opts) = match cand {
+            SupportCandState::Scanning {
+                mode,
+                done,
+                total,
+                list,
+            } if swap_mode_matches(mode, sup.group, sup.position) => (
+                format!("A pontuar… {done}/{total}"),
+                cand_options(list),
+            ),
+            SupportCandState::Ready { mode, list }
+                if swap_mode_matches(mode, sup.group, sup.position) =>
+            {
+                ("Trocar support…".into(), cand_options(list))
+            }
+            _ => (sup.name.clone(), Vec::new()),
+        };
+
+        if let Some(sel) = app.support_swap_selects.get(&key).cloned() {
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_placeholder(placeholder.clone());
+                s.set_options(opts, cx);
+                // Mantém selected vazio p/ o placeholder mostrar o support actual /
+                // progresso — set_selected("") só fecha se o id mudar.
+                s.set_selected("", cx);
+            });
+        } else {
+            let sel = Select::new(cx);
+            let group = sup.group;
+            let position = sup.position;
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_placeholder(placeholder);
+                s.set_options(opts, cx);
+                s.set_selected("", cx);
+            });
+            cx.subscribe(&sel, move |app, _sel, ev, cx| {
+                let SelectEvent::Changed(geid) = ev;
+                if geid.is_empty() {
+                    return;
+                }
+                let c = match &app.support_cand {
+                    SupportCandState::Ready { mode, list }
+                        if swap_mode_matches(mode, group, position) =>
+                    {
+                        list.iter().find(|x| x.granted_effect_id == *geid).cloned()
+                    }
+                    SupportCandState::Scanning { mode, list, .. }
+                        if swap_mode_matches(mode, group, position) =>
+                    {
+                        list.iter().find(|x| x.granted_effect_id == *geid).cloned()
+                    }
+                    _ => None,
+                };
+                let Some(c) = c else {
+                    return;
+                };
+                let level = main_lvl.min(c.natural_max_level.max(1));
+                let name = c.name.clone();
+                let geid = c.granted_effect_id.clone();
+                let game = crate::auth::game();
+                app.apply_edit(cx, move |conn, ch| {
+                    core::build_edit::swap_support(
+                        conn, &game, ch, group, position, &name, &geid, level, 0,
+                    )
+                    .map(|_| ())
+                });
+                app.cancel_support_cand();
+                app.support_swap_selects_fp.clear();
+            })
+            .detach();
+            app.support_swap_selects.insert(key, sel);
+        }
+    }
+}
+
+/// Painel de edição de supports do grupo seleccionado + lista de candidatos (add).
 fn edit_panel(
     th: &Theme,
     game: &str,
     group: i64,
+    active_position: i64,
     groups: &[GemGroup],
     cand: &SupportCandState,
     has_snap: bool,
+    swap_selects: &HashMap<String, Entity<Select>>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
-    let g = groups.iter().find(|x| x.group == group);
+    let g = groups
+        .iter()
+        .find(|x| x.group == group && x.active_position == active_position);
     let main = g.and_then(|x| x.main());
     let main_lvl = main.map(|m| m.level).unwrap_or(20);
     let main_geid = main.and_then(|m| m.granted_effect_id.clone());
-    let supports: Vec<_> = g
-        .map(|x| {
-            x.gems
-                .iter()
-                .filter(|gem| gem.support || gem.position != main.map(|m| m.position).unwrap_or(-1))
-                .filter(|gem| gem.support)
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let supports: Vec<GemView> = g.map(|x| x.supports().cloned().collect()).unwrap_or_default();
     let equipped_geids: Vec<String> = supports
         .iter()
         .filter_map(|s| s.granted_effect_id.clone())
@@ -875,62 +1079,54 @@ fn edit_panel(
     }
     panel = panel.child(header);
 
-    // Lista dos supports equipados
+    // Cada support: select para trocar (clique abre + dispara scan) + Remover.
     for (j, s) in supports.iter().enumerate() {
         let pos = s.position;
-        let geid = s.granted_effect_id.clone();
-        let nm = s.name.clone();
-        let row = div()
+        let key = swap_select_key(group, pos);
+        let main_owned = main.cloned();
+        let supports_owned = supports.clone();
+        let mut row = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| {
+                    ensure_swap_scan(
+                        app,
+                        group,
+                        pos,
+                        main_owned.as_ref(),
+                        &supports_owned,
+                        cx,
+                    );
+                }),
+            );
+
+        if let Some(sel) = swap_selects.get(&key).cloned() {
+            row = row.child(div().flex_1().min_w(px(140.0)).child(sel));
+        } else {
+            row = row.child(
                 div()
                     .flex_1()
                     .text_color(th.fg_0)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child(SharedString::from(nm)),
-            )
-            .child(action_btn(
-                cx,
-                th,
-                format!("gem-swap-{group}-{j}"),
-                "Trocar",
-                {
-                    let geid = geid.clone();
-                    let equipped = equipped_geids.clone();
-                    let main_geid = main_geid.clone();
-                    move |app, cx| {
-                        let mut excl = equipped.clone();
-                        if let Some(g) = &geid {
-                            excl.retain(|e| e != g);
-                        }
-                        app.start_support_cand(
-                            SupportCandMode::Swap {
-                                group,
-                                position: pos,
-                            },
-                            main_geid.clone(),
-                            main_lvl,
-                            excl,
-                            cx,
-                        );
-                    }
-                },
-            ))
-            .child(action_btn(
-                cx,
-                th,
-                format!("gem-rm-{group}-{j}"),
-                "Remover",
-                move |app, cx| {
-                    let game = crate::auth::game();
-                    app.apply_edit(cx, move |c, ch| {
-                        core::build_edit::remove_gem(c, &game, ch, group, pos)
-                    });
-                },
-            ));
+                    .child(SharedString::from(s.name.clone())),
+            );
+        }
+        row = row.child(action_btn(
+            cx,
+            th,
+            format!("gem-rm-{group}-{j}"),
+            "Remover",
+            move |app, cx| {
+                let game = crate::auth::game();
+                app.apply_edit(cx, move |c, ch| {
+                    core::build_edit::remove_gem(c, &game, ch, group, pos)
+                });
+            },
+        ));
         panel = panel.child(row);
     }
 
@@ -954,7 +1150,7 @@ fn edit_panel(
         },
     ));
 
-    // Lista de candidatos (scan / ready)
+    // Lista de candidatos só para Add (swap usa o Select).
     let (scanning, list, mode_opt, done, total) = match cand {
         SupportCandState::Idle => (false, Vec::new(), None, 0, 0),
         SupportCandState::Scanning {
@@ -967,8 +1163,10 @@ fn edit_panel(
             (false, list.clone(), Some(mode.clone()), list.len(), list.len())
         }
     };
-    let mode_matches = mode_opt.as_ref().is_some_and(|m| m.group() == group);
-    if mode_matches {
+    let show_add_list = mode_opt
+        .as_ref()
+        .is_some_and(|m| matches!(m, SupportCandMode::Add { group: g } if *g == group));
+    if show_add_list {
         let progress = if scanning {
             format!("A pontuar supports… {done}/{total}")
         } else {
@@ -997,7 +1195,16 @@ fn edit_panel(
             .max_h(px(280.0))
             .overflow_y_scroll();
         for (i, c) in list.iter().enumerate() {
-            list_box = list_box.child(cand_row(th, cx, game, group, mode_opt.as_ref().unwrap(), c, i, main_lvl));
+            list_box = list_box.child(cand_row(
+                th,
+                cx,
+                game,
+                group,
+                mode_opt.as_ref().unwrap(),
+                c,
+                i,
+                main_lvl,
+            ));
         }
         panel = panel.child(list_box);
     }
@@ -1075,10 +1282,11 @@ pub fn render(
     th: &Theme,
     game: &str,
     active: Option<String>,
-    selected: Option<i64>,
+    selected: Option<(i64, i64)>,
     calc: &CalcLoad,
     cand: &SupportCandState,
     has_snap: bool,
+    swap_selects: &HashMap<String, Entity<Select>>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let groups = load_groups(&active);
@@ -1122,14 +1330,12 @@ pub fn render(
     for (i, g) in groups.iter().enumerate() {
         let Some(main) = g.main() else { continue };
         let (group, pos, lvl, qual) = (main.group, main.position, main.level, main.quality);
-        let is_sel = selected == Some(group);
-        // Supports (e skills ativas extra) → só ícone, hover p/ saber qual é.
-        let supports: Vec<(String, bool, i64, i64, bool)> = g
-            .gems
-            .iter()
-            .filter(|x| x.position != main.position)
-            .map(|x| (x.name.clone(), x.support, x.level, x.quality, x.corrupted))
-            .collect();
+        let active_pos = g.active_position;
+        let is_sel = selected == Some((group, active_pos));
+        // Só supports reais (`support=true`) — nunca outras activas do socket-group.
+        let supports: Vec<&GemView> = g.supports().collect();
+        let supports_owned: Vec<GemView> = supports.iter().map(|s| (*s).clone()).collect();
+        let main_owned = main.clone();
 
         // Linha 1: ícone + nome (hover no nome mantém-se; select vai no card).
         let line1 = div()
@@ -1235,7 +1441,7 @@ pub fn render(
                 "+",
             ));
 
-        // Card inteiro clicável → abre detalhes (steppers/tooltips têm o seu clique).
+        // Card inteiro clicável → abre detalhes (steppers/tooltips/selects têm o seu clique).
         let mut card = div()
             .id(SharedString::from(format!("gem-card-{i}")))
             .flex()
@@ -1251,7 +1457,8 @@ pub fn render(
             .on_click(cx.listener({
                 let name = active.clone();
                 move |app, _, _, cx| {
-                    app.selected_skill = Some(group);
+                    app.selected_skill = Some((group, active_pos));
+                    app.support_swap_selects_fp.clear();
                     if !matches!(app.calc_load, CalcLoad::Done(_)) {
                         if let Some(n) = name.clone() {
                             app.start_calc(n, cx);
@@ -1263,29 +1470,49 @@ pub fn render(
             .child(line1)
             .child(line2);
 
-        // Linha 3: ícones dos supports (horizontais) — hover mostra qual é.
+        // Linha 3: ícones dos supports — clique abre select de troca (não trata activas).
         if !supports.is_empty() {
             let mut strip = div().flex().flex_wrap().gap_1();
-            for (j, (nm, is_support, slvl, squal, scorrupt)) in supports.into_iter().enumerate() {
+            for (j, s) in supports.into_iter().enumerate() {
+                let nm = s.name.clone();
                 let url = gem_ico_map.get(&nm).map(String::as_str);
-                let bcol = if scorrupt {
-                    th.bad
-                } else if is_support {
-                    th.line_0
-                } else {
-                    th.c_gem
-                };
+                let bcol = if s.corrupted { th.bad } else { th.line_0 };
                 let ico = gem_ico(th, &nm, url, 24.0, bcol);
-                strip = strip.child(with_gem_tip(
+                let tip = with_gem_tip(
                     format!("gt-{i}-{j}"),
                     ico,
                     game.to_string(),
                     nm,
-                    slvl,
-                    squal,
-                    is_support,
-                    scorrupt,
-                ));
+                    s.level,
+                    s.quality,
+                    true,
+                    s.corrupted,
+                );
+                let spos = s.position;
+                let main_c = main_owned.clone();
+                let supports_c = supports_owned.clone();
+                strip = strip.child(
+                    div()
+                        .id(SharedString::from(format!("gem-sup-ico-{i}-{j}")))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, _, cx| {
+                                app.selected_skill = Some((group, active_pos));
+                                app.support_swap_selects_fp.clear();
+                                ensure_swap_scan(
+                                    app,
+                                    group,
+                                    spos,
+                                    Some(&main_c),
+                                    &supports_c,
+                                    cx,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .child(tip),
+                );
             }
             card = card.child(strip);
         }
@@ -1295,7 +1522,12 @@ pub fn render(
     // ── Coluna direita: edição + detalhe de dano ───────────────────────────
     let right_body: AnyElement = if active.is_none() {
         div().into_any_element()
-    } else if let Some(group) = selected {
+    } else if let Some((group, active_position)) = selected {
+        let skill_name = groups
+            .iter()
+            .find(|x| x.group == group && x.active_position == active_position)
+            .and_then(|x| x.main())
+            .map(|m| m.name.clone());
         let mut col = div()
             .id("gems-right")
             .flex()
@@ -1304,9 +1536,19 @@ pub fn render(
             .p_1()
             .h_full()
             .overflow_y_scroll();
-        col = col.child(edit_panel(th, game, group, &groups, cand, has_snap, cx));
+        col = col.child(edit_panel(
+            th,
+            game,
+            group,
+            active_position,
+            &groups,
+            cand,
+            has_snap,
+            swap_selects,
+            cx,
+        ));
         let detail = match calc {
-            CalcLoad::Done(r) => skill_detail(th, r, group),
+            CalcLoad::Done(r) => skill_detail(th, r, group, skill_name.as_deref()),
             CalcLoad::Calculating(n) => div()
                 .p_3()
                 .text_color(th.ramp_3)
