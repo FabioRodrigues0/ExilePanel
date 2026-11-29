@@ -1,6 +1,6 @@
 # BRIEF_TREE_ROUND3 — RESULTS
 
-Terminal: `t10f`. Commit: *(preenchido após commit)*. Sem lançar a app; verificação = build distrobox + `cargo test --lib`.
+Terminal: `t10f`. Commit: `9728274`. Sem lançar a app; verificação = build distrobox + `cargo test --lib`.
 
 ## 1. Items › «Jewels da árvore»: só sockets alocados
 
