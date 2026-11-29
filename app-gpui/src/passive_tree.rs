@@ -68,6 +68,10 @@ pub struct SocketJewelInfo {
 /// Nó conquistado por Timeless.
 #[derive(Clone, Debug)]
 pub struct ConqueredNodeInfo {
+    /// Nome original do nó antes da conversão Timeless (ex. «Elemental
+    /// Equilibrium» → «Corrupted Soul»). Usado p/ resolver keystones nomeados
+    /// por outras jewels (Impossible Escape / From Nothing).
+    pub original_name: String,
     pub by_jewel: String,
     pub conqueror: String,
     pub seed: i64,
@@ -705,6 +709,13 @@ impl PassiveTree {
                 eprintln!("[tree] jewels: {e}");
             }
         }
+        // Debug: zoom inicial (ex. 0.6 p/ ver a árvore toda em capturas).
+        if let Some(z) = std::env::var("EXILEPANEL_TREE_ZOOM")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            tree.zoom = z.clamp(0.1, 10.0);
+        }
         Ok(tree)
     }
 
@@ -881,6 +892,7 @@ impl PassiveTree {
                 }
             });
             if let Some(n) = self.nodes.get_mut(idx) {
+                let original_name = n.name.clone();
                 if let Some(o) = &c.overlay {
                     if o.replaced || o.kind.as_deref() == Some("pending_notable") {
                         if !o.name.is_empty() {
@@ -901,6 +913,7 @@ impl PassiveTree {
                     n.stats.extend(extra.iter().cloned());
                 }
                 n.conquered = Some(ConqueredNodeInfo {
+                    original_name,
                     by_jewel: c.jewel_name.clone(),
                     conqueror: c.conqueror.clone(),
                     seed: c.seed,
@@ -967,15 +980,54 @@ impl PassiveTree {
                 name: n.name.clone(),
             })
             .collect();
-        let keystones: HashMap<String, i64> = self
-            .nodes
-            .iter()
-            .filter(|n| n.node_type == NodeType::Keystone)
-            .map(|n| (n.name.clone(), n.pob_id))
-            .collect();
+        // Keystones por nome ATUAL e ORIGINAL: um Timeless (ex. Glorious Vanity)
+        // pode ter renomeado o keystone que a Impossible Escape refere.
+        let keystones = core::tree_jewels::keystone_index(
+            self.nodes
+                .iter()
+                .filter(|n| n.node_type == NodeType::Keystone)
+                .map(|n| {
+                    (
+                        n.pob_id,
+                        n.name.as_str(),
+                        n.conquered.as_ref().map(|c| c.original_name.as_str()),
+                    )
+                }),
+        );
         let alloc = self.allocated_set();
         let (leap, rings) =
             core::tree_jewels::compute_leap_state(sockets, &positions, &alloc, &keystones);
+        if std::env::var_os("EXILEPANEL_DEBUG_TREE").is_some() {
+            eprintln!(
+                "[tree-debug] leap: {} sockets, {} keystones, {} alloc, {} nodes",
+                sockets.len(),
+                keystones.len(),
+                alloc.len(),
+                positions.len()
+            );
+            for s in sockets {
+                let parsed = s
+                    .item
+                    .as_ref()
+                    .map(|i| core::tree_jewels::parse_leap_mods(&i.mods));
+                eprintln!(
+                    "[tree-debug]  socket x={} node={} alloc={} radius={:?} item={:?} mods={:?} parsed_ks={:?} leap={:?}",
+                    s.socket_index,
+                    s.node_id,
+                    alloc.contains(&s.node_id),
+                    s.radius,
+                    s.item.as_ref().map(|i| i.name.as_str()),
+                    s.item.as_ref().map(|i| &i.mods),
+                    parsed.as_ref().and_then(|p| p.from_nothing_keystone.clone()),
+                    parsed.as_ref().map(|p| p.intuitive_leap),
+                );
+            }
+            eprintln!(
+                "[tree-debug]  leap_nodes={} rings={:?}",
+                leap.len(),
+                rings.iter().map(|r| (r.center_id, r.outer, r.label.clone())).collect::<Vec<_>>()
+            );
+        }
         self.leap_nodes = leap;
         self.leap_rings = rings
             .into_iter()
@@ -1445,12 +1497,9 @@ impl PassiveTree {
             if let Some(sj) = &n.socket_jewel {
                 // From Nothing / Impossible Escape: raio vai no keystone
                 // (leap_rings), não no socket. PoE1 = «Passive Skills in Radius of».
-                let skip_socket_ring = self.leap_rings.iter().any(|r| {
-                    r.from_nothing
-                        && core::tree_jewels::parse_leap_mods(&sj.mods)
-                            .from_nothing_keystone
-                            .is_some()
-                });
+                let skip_socket_ring = core::tree_jewels::parse_leap_mods(&sj.mods)
+                    .from_nothing_keystone
+                    .is_some();
                 if !skip_socket_ring {
                     if let Some(r) = sj.radius {
                         if r > 0.0 {

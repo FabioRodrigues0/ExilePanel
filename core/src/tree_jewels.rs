@@ -308,6 +308,23 @@ fn leap_eligible(kind: &str) -> bool {
 
 /// Calcula `leap_nodes` + anéis a partir dos sockets (socket tem de estar alocado).
 /// `allocated` = pob_ids alocados (inclui sockets). `keystone_name` → id.
+/// Índice nome→id de keystones com o nome atual E o original (antes de um
+/// Timeless o converter). A Impossible Escape/From Nothing refere o keystone
+/// original mesmo que um Glorious Vanity o tenha transformado.
+pub fn keystone_index<'a>(
+    nodes: impl IntoIterator<Item = (i64, &'a str, Option<&'a str>)>,
+) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    for (id, name, original) in nodes {
+        // O original tem prioridade (é o que as jewels referem).
+        if let Some(o) = original {
+            out.insert(o.to_string(), id);
+        }
+        out.entry(name.to_string()).or_insert(id);
+    }
+    out
+}
+
 pub fn compute_leap_state(
     sockets: &[SocketJewel],
     nodes: &[NodePos],
@@ -1498,6 +1515,53 @@ mod tests {
             );
             assert!(!p.intuitive_leap);
         }
+    }
+
+    #[test]
+    fn leap_impossible_escape_on_keystone_conquered_by_timeless() {
+        // Caso real ChillieBlock (PoE1): Glorious Vanity (Doryani) converte o
+        // Elemental Equilibrium (39085) em «Corrupted Soul»; a Impossible Escape
+        // continua a referir «Elemental Equilibrium».
+        let radius = 960.0;
+        let nodes = [
+            NodePos::new(60735, 0.0, 0.0, "jewel_socket"),
+            NodePos {
+                id: 39085,
+                x: 100.0,
+                y: 0.0,
+                kind: "keystone",
+                name: "Corrupted Soul".into(),
+            },
+            NodePos::new(3, 400.0, 0.0, "notable"),
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 4,
+            node_id: 60735,
+            radius: Some(radius),
+            item: Some(JewelItem {
+                name: "Impossible Escape".into(),
+                base_type: "Viridian Jewel".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Passive Skills in Radius of [elemental_equilibrium1177|Elemental Equilibrium] can be Allocated".into(),
+                    "without being connected to your tree".into(),
+                    "Passage".into(),
+                ],
+            }),
+        }];
+        let alloc: HashSet<i64> = [60735].into_iter().collect();
+        // Só o nome atual → falha (o bug).
+        let only_current = keystone_index([(39085, "Corrupted Soul", None)]);
+        let (leap, rings) = compute_leap_state(&socks, &nodes, &alloc, &only_current);
+        assert!(leap.is_empty() && rings.is_empty());
+        // Com o nome original → anel no keystone e nó solto alocável.
+        let ks = keystone_index([(39085, "Corrupted Soul", Some("Elemental Equilibrium"))]);
+        assert_eq!(ks.get("Corrupted Soul"), Some(&39085));
+        let (leap, rings) = compute_leap_state(&socks, &nodes, &alloc, &ks);
+        assert!(leap.contains(&3));
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].center_id, 39085);
     }
 
     #[test]
