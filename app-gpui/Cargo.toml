@@ -27,6 +27,7 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", 
 reqwest = { version = "0.12", features = ["json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+image = "0.25"
 # Monitor de clipboard via X11 XFIXES: deteta "foi copiado agora" (mudança de
 # posse da seleção CLIPBOARD) mesmo com texto igual → price-check do MESMO item
 # duas vezes seguidas re-dispara, sem precisar de 2ª shortcut. Mesma versão que
