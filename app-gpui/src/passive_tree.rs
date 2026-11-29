@@ -110,6 +110,8 @@ pub struct TreeLayout {
     pub pan_y: f32,
     pub origin_x: f32,
     pub origin_y: f32,
+    pub view_w: f32,
+    pub view_h: f32,
 }
 
 impl Default for TreeLayout {
@@ -123,6 +125,8 @@ impl Default for TreeLayout {
             pan_y: 0.0,
             origin_x: 0.0,
             origin_y: 0.0,
+            view_w: 0.0,
+            view_h: 0.0,
         }
     }
 }
@@ -147,6 +151,11 @@ pub struct PassiveTree {
     sprite_sizes: Arc<HashMap<String, (u32, u32)>>,
     sprite_cache: Arc<Mutex<HashMap<String, Arc<RenderImage>>>>,
     layout: Arc<Mutex<TreeLayout>>,
+    /// Tamanho do viewport (px) usado por `fit_params`. 0 = fallback 1600.
+    viewport_w: f32,
+    viewport_h: f32,
+    /// Após um load novo, recentrar e ajustar zoom ao viewport.
+    fit_pending: bool,
     /// --- jewels --- resumo agregado (painel colapsável).
     pub stats_summary: Vec<String>,
     /// Mods de raio não aplicados automaticamente.
@@ -436,6 +445,9 @@ impl PassiveTree {
             sprite_sizes: Arc::new(HashMap::new()),
             sprite_cache: Arc::new(Mutex::new(HashMap::new())),
             layout: Arc::new(Mutex::new(TreeLayout::default())),
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            fit_pending: false,
             stats_summary: Vec::new(),
             radius_unhandled: Vec::new(),
             jewel_icon_urls: Arc::new(HashMap::new()),
@@ -696,6 +708,9 @@ impl PassiveTree {
             sprite_sizes: Arc::new(sprite_sizes),
             sprite_cache: Arc::new(Mutex::new(HashMap::new())),
             layout: Arc::new(Mutex::new(TreeLayout::default())),
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            fit_pending: false,
             stats_summary: Vec::new(),
             radius_unhandled: Vec::new(),
             jewel_icon_urls: Arc::new(HashMap::new()),
@@ -1157,8 +1172,65 @@ impl PassiveTree {
     fn fit_params(&self) -> (f32, f32, f32, f32) {
         let (minx, miny) = self.bounds_min;
         let (w, h) = self.bounds_size;
-        let scale = (1600.0 / w).min(1600.0 / h) * self.zoom.max(0.05);
-        (minx, miny, scale, 24.0)
+        let pad = 24.0;
+        let vw = if self.viewport_w > 1.0 { self.viewport_w } else { 1600.0 };
+        let vh = if self.viewport_h > 1.0 { self.viewport_h } else { 1600.0 };
+        let aw = (vw - 2.0 * pad).max(1.0);
+        let ah = (vh - 2.0 * pad).max(1.0);
+        let bw = w.max(1.0);
+        let bh = h.max(1.0);
+        let scale = (aw / bw).min(ah / bh) * self.zoom.max(0.05);
+        (minx, miny, scale, pad)
+    }
+
+    /// Define o tamanho do viewport (px). Devolve true se mudou.
+    pub fn set_viewport(&mut self, w: f32, h: f32) -> bool {
+        let w = w.max(1.0);
+        let h = h.max(1.0);
+        if (self.viewport_w - w).abs() < 0.5 && (self.viewport_h - h).abs() < 0.5 {
+            return false;
+        }
+        self.viewport_w = w;
+        self.viewport_h = h;
+        true
+    }
+
+    pub fn mark_fit_pending(&mut self) {
+        self.fit_pending = true;
+    }
+
+    pub fn clear_fit_pending(&mut self) {
+        self.fit_pending = false;
+    }
+
+    /// Tamanho do canvas na última pintura (se já houver).
+    pub fn painted_viewport(&self) -> Option<(f32, f32)> {
+        let lay = self.layout.lock().ok()?;
+        if lay.view_w > 2.0 && lay.view_h > 2.0 {
+            Some((lay.view_w, lay.view_h))
+        } else {
+            None
+        }
+    }
+
+    /// Se `fit_pending` e o viewport for conhecido: zoom 1 (salvo env) e centra.
+    pub fn apply_fit_if_pending(&mut self) {
+        if !self.fit_pending || self.viewport_w < 2.0 || self.viewport_h < 2.0 {
+            return;
+        }
+        self.fit_pending = false;
+        if std::env::var("EXILEPANEL_TREE_ZOOM")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .is_none()
+        {
+            self.zoom = 1.0;
+        }
+        let (_, _, scale, pad) = self.fit_params();
+        let used_w = self.bounds_size.0 * scale + 2.0 * pad;
+        let used_h = self.bounds_size.1 * scale + 2.0 * pad;
+        self.pan.x = (self.viewport_w - used_w) * 0.5;
+        self.pan.y = (self.viewport_h - used_h) * 0.5;
     }
 
     /// Origem do canvas em coords de janela (p/ tooltip local).
@@ -1546,6 +1618,8 @@ impl PassiveTree {
                         pan_y: pany,
                         origin_x: f32::from(o.x),
                         origin_y: f32::from(o.y),
+                        view_w: f32::from(bounds.size.width),
+                        view_h: f32::from(bounds.size.height),
                     };
                 }
                 let vw = f32::from(bounds.size.width);
@@ -1864,5 +1938,58 @@ impl PassiveTree {
 
     pub fn connection_count(&self) -> usize {
         self.connections.len()
+    }
+}
+
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn fit_uses_actual_viewport_not_fixed_1600() {
+        let mut t = PassiveTree::new();
+        t.bounds_min = (0.0, 0.0);
+        t.bounds_size = (8000.0, 8000.0);
+        t.zoom = 1.0;
+        t.set_viewport(1600.0, 1600.0);
+        let (_, _, s_square, pad) = t.fit_params();
+        t.set_viewport(1740.0, 1011.0);
+        let (_, _, s_win, pad2) = t.fit_params();
+        assert_eq!(pad, 24.0);
+        assert_eq!(pad2, 24.0);
+        assert!(
+            s_win < s_square,
+            "expected smaller scale on a shorter window: {s_win} vs {s_square}"
+        );
+        let drawn_h = 8000.0 * s_win + 2.0 * pad2;
+        assert!(
+            drawn_h <= 1011.0 + 0.75,
+            "tree must fit in the viewport height, drawn={drawn_h}"
+        );
+        let drawn_w = 8000.0 * s_win + 2.0 * pad2;
+        assert!(
+            drawn_w <= 1740.0 + 0.75,
+            "tree must fit in the viewport width, drawn={drawn_w}"
+        );
+    }
+
+    #[test]
+    fn apply_fit_centers_and_clears_pending() {
+        let mut t = PassiveTree::new();
+        t.bounds_min = (0.0, 0.0);
+        t.bounds_size = (4000.0, 2000.0);
+        t.mark_fit_pending();
+        t.set_viewport(1200.0, 800.0);
+        t.apply_fit_if_pending();
+        assert!(!t.fit_pending);
+        let (_, _, scale, pad) = t.fit_params();
+        let used_w = 4000.0 * scale + 2.0 * pad;
+        let used_h = 2000.0 * scale + 2.0 * pad;
+        // A árvore é mais larga (2:1) que o viewport (1.5:1) → a largura limita.
+        assert!((used_w - 1200.0).abs() < 1.0, "used_w={used_w}");
+        assert!(used_h < 800.0);
+        assert!(t.pan.x.abs() < 0.5);
+        assert!((t.pan.y - (800.0 - used_h) * 0.5).abs() < 0.5);
     }
 }

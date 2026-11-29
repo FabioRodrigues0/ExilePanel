@@ -17,6 +17,7 @@ mod upgrades_panel;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -201,6 +202,21 @@ struct ExileApp {
     pub(crate) contrib_cache: HashMap<String, ContribLoad>,
     /// Personagem para a qual o último scan de upgrades correu (auto/manual).
     upgrades_scanned_for: Option<String>,
+    /// Conexões sqlite persistentes (só no thread da UI).
+    user_db: RefCell<Option<core::rusqlite::Connection>>,
+    game_db: RefCell<Option<core::rusqlite::Connection>>,
+    /// Cache de read-models (invalidar em edit / calc / troca / import).
+    vc_char: Option<String>,
+    vc_items: Option<Vec<core::build_view::ItemView>>,
+    vc_sets: Option<Vec<(String, bool)>>,
+    vc_gem_groups: Option<Vec<core::build_view::GemGroup>>,
+    vc_gem_icons: Option<HashMap<String, String>>,
+    vc_jewel_rows: Option<Vec<core::account::jewel_edit::JewelSocketRow>>,
+    /// Árvores já carregadas, por personagem (a corrente não está aqui).
+    tree_cache: HashMap<String, passive_tree::PassiveTree>,
+    tree_loading: bool,
+    tree_load_err: Option<String>,
+    tree_load_gen: u64,
 }
 
 /// Estado de um pedido de contribuição no hover (estilo `CalcLoad`).
@@ -1161,11 +1177,7 @@ impl ExileApp {
             overview_main_group: None,
             selected_item: None,
             items_subtab: 0,
-            passive_tree: passive_tree::PassiveTree::load_from_core(&auth::game(), None)
-                .unwrap_or_else(|e| {
-                    eprintln!("[tree] load_from_core falhou (fallback sintético): {e}");
-                    passive_tree::PassiveTree::new()
-                }),
+            passive_tree: passive_tree::PassiveTree::new(),
             tree_for_char: Some("\0__unloaded__".to_string()),
             tree_pan_last: None,
             tree_press_origin: None,
@@ -1206,6 +1218,18 @@ impl ExileApp {
             stash_jewel_cands: Vec::new(),
             contrib_cache: HashMap::new(),
             upgrades_scanned_for: None,
+            user_db: RefCell::new(None),
+            game_db: RefCell::new(None),
+            vc_char: None,
+            vc_items: None,
+            vc_sets: None,
+            vc_gem_groups: None,
+            vc_gem_icons: None,
+            vc_jewel_rows: None,
+            tree_cache: HashMap::new(),
+            tree_loading: false,
+            tree_load_err: None,
+            tree_load_gen: 0,
         };
         app.reload_builds();
         app
@@ -1244,6 +1268,8 @@ impl ExileApp {
             }
         }
         self.pending_delete = None;
+        self.invalidate_tree_for(&name);
+        self.invalidate_read_models();
         // Se era a personagem ativa, deixa de o ser.
         self.price.update(cx, |pc, _| {
             if pc.active_char.as_deref() == Some(name.as_str()) {
@@ -1390,6 +1416,8 @@ impl ExileApp {
                     match res {
                         Ok(name) => {
                             app.builds_status = Some(format!("Build '{name}' importada."));
+                            app.invalidate_tree_for(&name);
+                            app.invalidate_read_models();
                             app.open_build(name, cx);
                         }
                         Err(e) => app.builds_status = Some(e),
@@ -1451,6 +1479,8 @@ impl ExileApp {
                     match res {
                         Ok(name) => {
                             app.builds_status = Some(format!("'{name}' importada."));
+                            app.invalidate_tree_for(&name);
+                            app.invalidate_read_models();
                             app.collapse_api_list(cx); // fecha a lista da conta
                             app.open_build(name, cx);
                         }
@@ -2122,6 +2152,7 @@ impl ExileApp {
         // batem com a build atual).
         self.contrib_cache.clear();
         self.tree_power_cache.clear();
+        self.invalidate_read_models();
         // Candidatos a support ficam desactualizados com a nova build.
         self.cancel_support_cand();
         // A personagem calculada passa a ser a ATIVA p/ o delta do price-check.
@@ -2165,6 +2196,7 @@ impl ExileApp {
                         Ok(r) => CalcLoad::Done(Box::new(r)),
                         Err(e) => CalcLoad::Err(e),
                     };
+                    app.invalidate_read_models();
                     cx.notify();
                 });
                 break;
@@ -2185,11 +2217,10 @@ impl ExileApp {
         {
             return;
         }
-        let Some(conn) = self.user_conn() else {
-            return;
-        };
-        if let Ok(snap) = crate::perf::time("gems.snapshot_skills", || {
-            core::build_edit::snapshot_skills(&conn, &auth::game(), ch)
+        if let Some(Ok(snap)) = self.with_user_db(|conn| {
+            crate::perf::time("gems.snapshot_skills", || {
+                core::build_edit::snapshot_skills(conn, &auth::game(), ch)
+            })
         }) {
             self.imported_skills = Some((ch.to_string(), snap));
         }
@@ -3389,9 +3420,306 @@ impl ExileApp {
     // vê E no que se calcula. Para não perder tweaks num re-import, o user
     // guarda uma VARIANTE (cópia marcada `keep`) — ver `save_variant`.
 
-    /// Conexão à DB local (personagens). `None` se falhar abrir.
-    pub(crate) fn user_conn(&self) -> Option<core::rusqlite::Connection> {
-        crate::perf::time("db.user_conn", || core::db::open_file(auth::user_db_path()).ok())
+    fn close_db_conns(&self) {
+        *self.user_db.borrow_mut() = None;
+        *self.game_db.borrow_mut() = None;
+    }
+
+    fn with_user_db<T>(&self, f: impl FnOnce(&core::rusqlite::Connection) -> T) -> Option<T> {
+        let mut g = self.user_db.borrow_mut();
+        if g.is_none() {
+            *g = crate::perf::time("db.user_conn", || core::db::open_file(auth::user_db_path()).ok());
+        }
+        g.as_ref().map(f)
+    }
+
+    fn with_user_db_mut<T>(
+        &self,
+        f: impl FnOnce(&mut core::rusqlite::Connection) -> T,
+    ) -> Option<T> {
+        let mut g = self.user_db.borrow_mut();
+        if g.is_none() {
+            *g = crate::perf::time("db.user_conn", || core::db::open_file(auth::user_db_path()).ok());
+        }
+        g.as_mut().map(f)
+    }
+
+    fn with_dbs<T>(
+        &self,
+        f: impl FnOnce(&core::rusqlite::Connection, &core::rusqlite::Connection) -> T,
+    ) -> Option<T> {
+        let mut u = self.user_db.borrow_mut();
+        let mut g = self.game_db.borrow_mut();
+        if u.is_none() {
+            *u = crate::perf::time("db.user_conn", || core::db::open_file(auth::user_db_path()).ok());
+        }
+        if g.is_none() {
+            *g = crate::perf::time("db.game_conn", || core::db::open_file(auth::game_db_path()).ok());
+        }
+        match (u.as_ref(), g.as_ref()) {
+            (Some(u), Some(g)) => Some(f(u, g)),
+            _ => None,
+        }
+    }
+
+    /// Invalida items/gems/jewels/sets (edit, calc, troca de personagem, import).
+    fn invalidate_read_models(&mut self) {
+        self.vc_char = None;
+        self.vc_items = None;
+        self.vc_sets = None;
+        self.vc_gem_groups = None;
+        self.vc_gem_icons = None;
+        self.vc_jewel_rows = None;
+    }
+
+    fn sync_view_char(&mut self, active: &Option<String>) {
+        if self.vc_char != *active {
+            self.invalidate_read_models();
+            self.vc_char = active.clone();
+        }
+    }
+
+    fn view_items(&mut self, active: &Option<String>) -> &[core::build_view::ItemView] {
+        self.sync_view_char(active);
+        if self.vc_items.is_none() {
+            let v = match active {
+                Some(name) => self
+                    .with_user_db(|conn| items_screen::load_items_from(conn, name))
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            self.vc_items = Some(v);
+        }
+        self.vc_items.as_ref().unwrap()
+    }
+
+    fn view_sets(&mut self, active: &Option<String>) -> &[(String, bool)] {
+        self.sync_view_char(active);
+        if self.vc_sets.is_none() {
+            let v = match active {
+                Some(name) => self
+                    .with_user_db(|conn| items_screen::load_sets_from(conn, name))
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            self.vc_sets = Some(v);
+        }
+        self.vc_sets.as_ref().unwrap()
+    }
+
+    fn view_gem_groups(&mut self, active: &Option<String>) -> &[core::build_view::GemGroup] {
+        self.sync_view_char(active);
+        if self.vc_gem_groups.is_none() {
+            let v = match active {
+                Some(name) => self
+                    .with_user_db(|conn| gems_screen::load_groups_from(conn, name))
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            self.vc_gem_groups = Some(v);
+        }
+        self.vc_gem_groups.as_ref().unwrap()
+    }
+
+    fn view_gem_icons(&mut self, active: &Option<String>) -> &HashMap<String, String> {
+        self.sync_view_char(active);
+        if self.vc_gem_icons.is_none() {
+            let v = match active {
+                Some(name) => self
+                    .with_user_db(|conn| gems_screen::load_gem_icons_from(conn, name))
+                    .unwrap_or_default(),
+                None => HashMap::new(),
+            };
+            self.vc_gem_icons = Some(v);
+        }
+        self.vc_gem_icons.as_ref().unwrap()
+    }
+
+    fn view_jewel_rows(
+        &mut self,
+        active: &Option<String>,
+    ) -> &[core::account::jewel_edit::JewelSocketRow] {
+        self.sync_view_char(active);
+        if self.vc_jewel_rows.is_none() {
+            let game = auth::game();
+            let v = match active.as_deref() {
+                Some(ch) => self
+                    .with_dbs(|uc, gc| {
+                        crate::perf::time("items.list_jewel_sockets", || {
+                            core::account::jewel_edit::list_jewel_sockets(uc, gc, &game, ch)
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            self.vc_jewel_rows = Some(v);
+        }
+        self.vc_jewel_rows.as_ref().unwrap()
+    }
+
+    fn tree_cache_key(ch: &Option<String>) -> String {
+        ch.clone().unwrap_or_else(|| "\0__generic__".to_string())
+    }
+
+    fn invalidate_tree_for(&mut self, name: &str) {
+        self.tree_cache.remove(name);
+        if self.tree_for_char.as_deref() == Some(name) {
+            self.tree_for_char = Some("\0__unloaded__".to_string());
+            self.tree_loading = false;
+            self.tree_load_err = None;
+        }
+    }
+
+    fn invalidate_tree_all(&mut self) {
+        self.tree_cache.clear();
+        self.tree_for_char = Some("\0__unloaded__".to_string());
+        self.tree_loading = false;
+        self.tree_load_err = None;
+        self.tree_load_gen = self.tree_load_gen.wrapping_add(1);
+        self.passive_tree = passive_tree::PassiveTree::new();
+    }
+
+    fn park_current_tree(&mut self) {
+        if self.tree_loading {
+            return;
+        }
+        let Some(name) = self.tree_for_char.clone() else {
+            return;
+        };
+        if name == "\0__unloaded__" {
+            return;
+        }
+        let empty = passive_tree::PassiveTree::new();
+        let current = std::mem::replace(&mut self.passive_tree, empty);
+        self.tree_cache.insert(name, current);
+    }
+
+    fn reset_tree_ui_state(&mut self) {
+        self.hovered_node = None;
+        self.tree_hover_pos = None;
+        self.tree_preview = None;
+        self.tree_power_cache.clear();
+        self.tree_scan_id = 0;
+        self.tree_scan_done = 0;
+        self.tree_scan_total = 0;
+        self.tree_scan_finished = true;
+        self.tree_scan_status = None;
+        self.tree_pan_last = None;
+        self.tree_press_origin = None;
+    }
+
+    fn adopt_tree(&mut self, t: passive_tree::PassiveTree, ch: Option<String>, cx: &mut Context<Self>) {
+        self.passive_tree = t;
+        self.tree_for_char = ch.clone();
+        self.tree_loading = false;
+        self.tree_load_err = None;
+        self.reset_tree_ui_state();
+        self.passive_tree.mark_fit_pending();
+        self.tree_char_level = ch.as_ref().and_then(|name| {
+            let game = auth::game();
+            self.with_user_db(|conn| {
+                conn.query_row(
+                    "SELECT level FROM characters WHERE game = ?1 AND name = ?2",
+                    core::rusqlite::params![game.as_str(), name.as_str()],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
+                .map(|l| l as u64)
+            })
+            .flatten()
+        });
+        self.start_tree_power_scan(cx);
+        self.prefetch_tree_jewel_icons(cx);
+    }
+
+    fn start_tree_load(&mut self, ch: Option<String>, cx: &mut Context<Self>) {
+        self.tree_load_gen = self.tree_load_gen.wrapping_add(1);
+        let gen = self.tree_load_gen;
+        self.tree_loading = true;
+        self.tree_load_err = None;
+        self.tree_for_char = ch.clone();
+        let game = auth::game();
+        let ch_t = ch.clone();
+        crate::perf::log_event(
+            "tree_load_start",
+            &format!("char={}", ch.as_deref().unwrap_or("-")),
+        );
+        let slot: Arc<Mutex<Option<Result<passive_tree::PassiveTree, String>>>> =
+            Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        let t0 = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let res = crate::perf::time("tree.load_from_core", || {
+                passive_tree::PassiveTree::load_from_core(&game, ch_t.as_deref())
+            });
+            crate::perf::log_event(
+                "tree_load_done",
+                &format!(
+                    "char={} dur_ms={:.1} ok={}",
+                    ch_t.as_deref().unwrap_or("-"),
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    res.is_ok() as u8
+                ),
+            );
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    if app.tree_load_gen != gen {
+                        return;
+                    }
+                    match res {
+                        Ok(t) => app.adopt_tree(t, ch, cx),
+                        Err(e) => {
+                            app.tree_loading = false;
+                            app.tree_load_err = Some(e);
+                        }
+                    }
+                    cx.notify();
+                    // 2.º frame: enquadra com o tamanho real pintado do viewport.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn ensure_tree_loaded(&mut self, ch: Option<String>, cx: &mut Context<Self>) {
+        if self.tree_loading && self.tree_for_char == ch {
+            return;
+        }
+        if !self.tree_loading
+            && self.tree_for_char == ch
+            && self.tree_for_char.as_deref() != Some("\0__unloaded__")
+        {
+            return;
+        }
+        if !self.tree_loading {
+            self.park_current_tree();
+        }
+        let key = Self::tree_cache_key(&ch);
+        if let Some(t) = self.tree_cache.remove(&key) {
+            self.adopt_tree(t, ch, cx);
+            // Restore: keep pan/zoom; adopt_tree marked fit_pending — undo that.
+            self.passive_tree.clear_fit_pending();
+            return;
+        }
+        self.start_tree_load(ch, cx);
     }
 
     /// Descarrega para a cache local os ícones (arte) dos items da personagem,
@@ -3399,27 +3727,35 @@ impl ExileApp {
     /// API (que trazem URLs GGG); as de PoB não têm URL (arte derivada = futuro).
     pub(crate) fn prefetch_icons(&mut self, name: String, cx: &mut Context<Self>) {
         let game = auth::game();
-        // Varre o snapshot inteiro da personagem (items, gems, supports, runas).
-        let urls: Vec<String> = crate::perf::time("icons.prefetch_collect", || {
-            self.user_conn()
-                .and_then(|conn| {
-                    core::account::character::load_character(&conn, &game, &name)
-                        .ok()
-                        .flatten()
-                })
-                .map(|saved| icons::collect_all(&saved.data))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|u| icons::cached(u).is_none())
-                .collect()
-        });
-        if urls.is_empty() {
-            return;
-        }
+        let user_path = auth::user_db_path();
         let done = Arc::new(AtomicBool::new(false));
         let d2 = done.clone();
         std::thread::spawn(move || {
-            icons::download_all(&urls);
+            let t0 = std::time::Instant::now();
+            let urls: Vec<String> = (|| {
+                let conn = core::db::open_file(&user_path).ok()?;
+                let saved = core::account::character::load_character(&conn, &game, &name)
+                    .ok()
+                    .flatten()?;
+                Some(
+                    icons::collect_all(&saved.data)
+                        .into_iter()
+                        .filter(|u| icons::cached(u).is_none())
+                        .collect(),
+                )
+            })()
+            .unwrap_or_default();
+            crate::perf::log_event(
+                "icons.prefetch_collect",
+                &format!(
+                    "n={} dur_ms={:.1}",
+                    urls.len(),
+                    t0.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            if !urls.is_empty() {
+                icons::download_all(&urls);
+            }
             d2.store(true, Ordering::SeqCst);
         });
         cx.spawn(async move |this, cx| loop {
@@ -3444,9 +3780,8 @@ impl ExileApp {
             return;
         };
         let r = self
-            .user_conn()
-            .ok_or_else(|| "DB local indisponível".to_string())
-            .and_then(|conn| f(&conn, &ch));
+            .with_user_db(|conn| f(conn, &ch))
+            .unwrap_or_else(|| Err("DB local indisponível".to_string()));
         match r {
             Ok(()) => self.start_calc(ch, cx),
             Err(e) => {
@@ -3469,22 +3804,33 @@ impl ExileApp {
         };
         let game = auth::game();
         let extra = self.stash_jewel_cands.clone();
-        let r = (|| {
-            let mut user = core::db::open_file(auth::user_db_path())?;
-            let game_db = core::db::open_file(auth::game_db_path())?;
-            core::account::jewel_edit::set_tree_jewel_by_id(
-                &mut user,
-                &game_db,
-                &game,
-                &ch,
-                socket_index,
-                item_id.as_deref(),
-                &extra,
-            )
-        })();
+        // game_db imutável + user_db mutável (RefCells distintas).
+        {
+            let mut gslot = self.game_db.borrow_mut();
+            if gslot.is_none() {
+                *gslot = core::db::open_file(auth::game_db_path()).ok();
+            }
+        }
+        let r = self
+            .with_user_db_mut(|user| {
+                let gslot = self.game_db.borrow();
+                let game_db = gslot
+                    .as_ref()
+                    .ok_or_else(|| "DB de jogo indisponível".to_string())?;
+                core::account::jewel_edit::set_tree_jewel_by_id(
+                    user,
+                    game_db,
+                    &game,
+                    &ch,
+                    socket_index,
+                    item_id.as_deref(),
+                    &extra,
+                )
+            })
+            .unwrap_or_else(|| Err("DB local indisponível".to_string()));
         match r {
             Ok(()) => {
-                self.tree_for_char = None;
+                self.invalidate_tree_for(&ch);
                 self.jewel_selects_fp.clear();
                 self.start_calc(ch, cx);
             }
@@ -3525,8 +3871,8 @@ impl ExileApp {
         let Some(ch) = self.active_char_name(cx) else {
             return Vec::new();
         };
-        self.user_conn()
-            .and_then(|c| core::build_edit::list_sets(&c, &auth::game(), &ch).ok())
+        self.with_user_db(|c| core::build_edit::list_sets(c, &auth::game(), &ch).ok())
+            .flatten()
             .unwrap_or_default()
     }
 
@@ -3535,14 +3881,13 @@ impl ExileApp {
         let Some(ch) = self.active_char_name(cx) else {
             return;
         };
-        if let Some(conn) = self.user_conn() {
-            match core::build_edit::duplicate_set(&conn, &auth::game(), &ch) {
-                Ok(_) => self.start_calc(ch, cx),
-                Err(e) => {
-                    self.calc_load = CalcLoad::Err(e);
-                    cx.notify();
-                }
+        match self.with_user_db(|conn| core::build_edit::duplicate_set(conn, &auth::game(), &ch)) {
+            Some(Ok(_)) => self.start_calc(ch, cx),
+            Some(Err(e)) => {
+                self.calc_load = CalcLoad::Err(e);
+                cx.notify();
             }
+            None => {}
         }
     }
 
@@ -3551,17 +3896,18 @@ impl ExileApp {
         let Some(ch) = self.active_char_name(cx) else {
             return;
         };
-        if let Some(conn) = self.user_conn() {
-            match core::build_edit::switch_set(&conn, &auth::game(), &ch, &target) {
-                Ok(()) => {
-                    self.selected_item = None;
-                    self.start_calc(ch, cx);
-                }
-                Err(e) => {
-                    self.calc_load = CalcLoad::Err(e);
-                    cx.notify();
-                }
+        match self.with_user_db(|conn| {
+            core::build_edit::switch_set(conn, &auth::game(), &ch, &target)
+        }) {
+            Some(Ok(())) => {
+                self.selected_item = None;
+                self.start_calc(ch, cx);
             }
+            Some(Err(e)) => {
+                self.calc_load = CalcLoad::Err(e);
+                cx.notify();
+            }
+            None => {}
         }
     }
 
@@ -3721,13 +4067,17 @@ impl ExileApp {
 
     /// Overview = resumo pob-redux da personagem ATIVA (ofensa/defesa/resists),
     /// a partir do mesmo cálculo (`calc_load`) que o Calculator usa.
-    fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
-        let th = &self.theme;
+    fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active_char_name(cx);
         let main_sel = self.overview_main_group;
+        let items = if matches!(self.calc_load, CalcLoad::Done(_)) {
+            self.view_items(&active).to_vec()
+        } else {
+            Vec::new()
+        };
+        let th = &self.theme;
         match &self.calc_load {
             CalcLoad::Done(r) => {
-                let items = items_screen::load_items(&active);
                 let gear =
                     items_screen::doll(th, &items, &None, &self.stashes.upgrades, cx);
                 let main_group = overview_screen::resolve_main_group(r, main_sel);
@@ -4070,6 +4420,9 @@ impl ExileApp {
                             "poe1"
                         };
                         app.settings.switch_game(next);
+                        app.close_db_conns();
+                        app.invalidate_read_models();
+                        app.invalidate_tree_all();
                         let league = app.settings.league.clone();
                         if let Some(inp) = app.league_input.clone() {
                             inp.update(cx, |f, cx| f.set_text(league, cx));
@@ -4656,16 +5009,17 @@ impl ExileApp {
 }
 
 impl Render for ExileApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Lazy-load por ecrã (por NOME, independente da ordem da sidebar).
         let cur = NAV_ITEMS.get(self.active_tab).map(|x| x.1).unwrap_or("");
         let ready = match cur {
             "Overview" | "Items" | "Gems" => matches!(self.calc_load, CalcLoad::Done(_)),
             "Stashes" => matches!(self.stashes.tabs, stash_screen::TabsLoad::Done(_)),
-            "Árvore" => self
-                .tree_for_char
-                .as_ref()
-                .is_some_and(|c| c != "\0__unloaded__"),
+            "Árvore" => !self.tree_loading
+                && self
+                    .tree_for_char
+                    .as_ref()
+                    .is_some_and(|c| c != "\0__unloaded__"),
             _ => true,
         };
         let _frame = crate::perf::begin_frame(cur, ready);
@@ -4759,22 +5113,9 @@ impl Render for ExileApp {
                     // Auto-scan upgrades (tabs Idle→fetch; Done→multi-tab). Sem loop por frame.
                     self.ensure_upgrades_scan(false, cx);
                     let active = self.active_char_name(cx);
-                    let items_for_sync = items_screen::load_items(&active);
+                    let items_for_sync = self.view_items(&active).to_vec();
                     items_screen::sync_slot_selects(self, &items_for_sync, cx);
-                    let jewel_rows = crate::perf::time("items.list_jewel_sockets", || {
-                        let game = auth::game();
-                        match (
-                            active.as_deref(),
-                            self.user_conn(),
-                            core::db::open_file(auth::game_db_path()).ok(),
-                        ) {
-                            (Some(ch), Some(uc), Some(gc)) => {
-                                core::account::jewel_edit::list_jewel_sockets(&uc, &gc, &game, ch)
-                                    .unwrap_or_default()
-                            }
-                            _ => Vec::new(),
-                        }
-                    });
+                    let jewel_rows = self.view_jewel_rows(&active).to_vec();
                     let mut jewel_cands: Vec<core::account::jewel_edit::JewelCand> = jewel_rows
                         .iter()
                         .filter_map(|r| r.jewel.clone())
@@ -4800,6 +5141,7 @@ impl Render for ExileApp {
                         sel_contrib,
                         &self.stashes.upgrades,
                         &self.stashes.tabs,
+                        &items_for_sync,
                         cx,
                     )
                     .into_any_element()
@@ -4808,7 +5150,7 @@ impl Render for ExileApp {
             "Gems" => {
                 let active = self.active_char_name(cx);
                 self.ensure_skills_snapshot(active.as_deref());
-                let groups = gems_screen::load_groups(&active);
+                let groups = self.view_gem_groups(&active).to_vec();
                 let selected = self.selected_skill;
                 let cand = self.support_cand.clone();
                 gems_screen::sync_support_swap_selects(self, &groups, selected, &cand, cx);
@@ -4816,6 +5158,8 @@ impl Render for ExileApp {
                     .imported_skills
                     .as_ref()
                     .is_some_and(|(c, _)| Some(c.as_str()) == active.as_deref());
+                let gem_icons = self.view_gem_icons(&active).clone();
+                let sets = self.view_sets(&active).to_vec();
                 gems_screen::render(
                     &self.theme,
                     &self.settings.game,
@@ -4825,51 +5169,41 @@ impl Render for ExileApp {
                     &cand,
                     has_snap,
                     &self.support_swap_selects,
+                    &groups,
+                    &gem_icons,
+                    &sets,
                     cx,
                 )
                 .into_any_element()
             }
-            "Price Check" => self.render_price_check(cx).into_any_element(),
+                        "Price Check" => self.render_price_check(cx).into_any_element(),
             "Stashes" => stash_screen::render(&self.theme, &self.stashes, cx).into_any_element(),
             "Calculator" => self.render_calculator(cx).into_any_element(),
             "Árvore" => {
-                // Carrega a árvore REAL (do game DB) com os alocados da personagem
-                // ativa; só recarrega quando a personagem muda (ou no 1º abrir).
                 let ch = self.active_char_name(cx);
-                if self.tree_for_char != ch {
-                    let game = auth::game();
-                    if let Ok(t) = crate::perf::time("tree.load_from_core", || {
-                        passive_tree::PassiveTree::load_from_core(&game, ch.as_deref())
-                    }) {
-                        self.passive_tree = t;
-                        self.hovered_node = None;
-                        self.tree_hover_pos = None;
-                        self.tree_preview = None;
-                        self.tree_power_cache.clear();
-                        self.tree_char_level = ch.as_ref().and_then(|name| {
-                            self.user_conn().and_then(|conn| {
-                                conn.query_row(
-                                    "SELECT level FROM characters WHERE game = ?1 AND name = ?2",
-                                    core::rusqlite::params![game.as_str(), name.as_str()],
-                                    |r| r.get::<_, i64>(0),
-                                )
-                                .ok()
-                                .map(|l| l as u64)
-                            })
-                        });
-                        self.start_tree_power_scan(cx);
-                        self.prefetch_tree_jewel_icons(cx);
+                self.ensure_tree_loaded(ch, cx);
+                // Enquadra ao viewport real (janela − sidebar), refinado no 2.º frame
+                // com o tamanho pintado do canvas.
+                let size = window.viewport_size();
+                let mut vw = f32::from(size.width) - 180.0;
+                let mut vh = f32::from(size.height);
+                if let Some((pw, ph)) = self.passive_tree.painted_viewport() {
+                    if pw > 2.0 && ph > 2.0 {
+                        vw = pw;
+                        vh = ph;
                     }
-                    self.tree_for_char = ch;
                 }
+                self.passive_tree.set_viewport(vw.max(1.0), vh.max(1.0));
+                self.passive_tree.apply_fit_if_pending();
                 // Calc ficou Ready depois do load → arranca o scan (id ainda 0).
                 if matches!(self.calc_load, CalcLoad::Done(_))
                     && self.tree_scan_id == 0
+                    && !self.tree_loading
                     && self.tree_for_char.as_ref().is_some_and(|c| c != "\0__unloaded__")
                 {
                     self.start_tree_power_scan(cx);
                 }
-                let heat_rows = if self.tree_show_power {
+                                let heat_rows = if self.tree_show_power {
                     crate::perf::time("tree.heat_rows", || self.tree_power_heat_rows())
                 } else {
                     Vec::new()
@@ -4879,11 +5213,28 @@ impl Render for ExileApp {
                 } else {
                     None
                 };
-                let tree = crate::perf::time("tree.render", || {
-                    self.passive_tree
-                        .render(&self.theme, self.tree_preview.as_ref(), heat_ref)
+                let tree = if self.tree_loading {
+                    div()
+                        .flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(spinner(&self.theme, Some("A carregar a árvore…")))
                         .into_any_element()
-                });
+                } else if let Some(err) = &self.tree_load_err {
+                    div()
+                        .p_3()
+                        .text_color(self.theme.bad)
+                        .font_family(FONT)
+                        .child(err.clone())
+                        .into_any_element()
+                } else {
+                    crate::perf::time("tree.render", || {
+                        self.passive_tree
+                            .render(&self.theme, self.tree_preview.as_ref(), heat_ref)
+                            .into_any_element()
+                    })
+                };
                 let hover_panel = self.render_tree_hover();
                 let stats_panel = self.render_tree_stats_panel(cx);
                 let (used, asc_used) = self.passive_tree.point_counts();

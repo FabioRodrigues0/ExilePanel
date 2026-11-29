@@ -16,28 +16,39 @@ use ui::theme::Theme;
 use ui::{Select, SelectEvent, SelectOption, FONT};
 
 pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
+    let Some(name) = active else {
+        return Vec::new();
+    };
+    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+        return Vec::new();
+    };
+    load_groups_from(&conn, name)
+}
+
+pub(crate) fn load_groups_from(conn: &core::rusqlite::Connection, name: &str) -> Vec<GemGroup> {
     crate::perf::time("gems.load_groups", || {
-        let Some(name) = active else {
-            return Vec::new();
-        };
-        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-            return Vec::new();
-        };
-        core::build_view::gems(&conn, &crate::auth::game(), name).unwrap_or_default()
+        core::build_view::gems(conn, &crate::auth::game(), name).unwrap_or_default()
     })
 }
 
 /// Mapa nome-da-gem → URL do ícone, do snapshot (character_skills não guarda
 /// ícone; vem do import, como no Tauri).
 fn load_gem_icons(active: &Option<String>) -> HashMap<String, String> {
+    let Some(name) = active else {
+        return HashMap::new();
+    };
+    let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
+        return HashMap::new();
+    };
+    load_gem_icons_from(&conn, name)
+}
+
+pub(crate) fn load_gem_icons_from(
+    conn: &core::rusqlite::Connection,
+    name: &str,
+) -> HashMap<String, String> {
     crate::perf::time("gems.load_gem_icons", || {
-        let Some(name) = active else {
-            return HashMap::new();
-        };
-        let Some(conn) = core::db::open_file(crate::auth::user_db_path()).ok() else {
-            return HashMap::new();
-        };
-        core::account::character::load_character(&conn, &crate::auth::game(), name)
+        core::account::character::load_character(conn, &crate::auth::game(), name)
             .ok()
             .flatten()
             .map(|s| crate::icons::gem_icons(&s.data))
@@ -1293,10 +1304,11 @@ pub fn render(
     cand: &SupportCandState,
     has_snap: bool,
     swap_selects: &HashMap<String, Entity<Select>>,
+    groups: &[GemGroup],
+    gem_ico_map: &HashMap<String, String>,
+    sets: &[(String, bool)],
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
-    let groups = load_groups(&active);
-
     // ── Coluna esquerda: pilha de skills ───────────────────────────────────
     let mut left = div()
         .id("gems-list")
@@ -1313,9 +1325,7 @@ pub fn render(
         .font_family(FONT)
         .text_color(th.fg_0)
         .child(div().text_color(th.c_rare).font_family(FONT).text_size(px(20.0)).pb_1().child("Gems"))
-        .child(crate::items_screen::set_bar(th, &crate::items_screen::load_sets(&active), cx));
-
-    let gem_ico_map = load_gem_icons(&active);
+        .child(crate::items_screen::set_bar(th, sets, cx));
 
     if active.is_none() {
         left = left.child(
