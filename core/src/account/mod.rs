@@ -1,5 +1,6 @@
 pub mod character;
 pub mod character_link;
+pub mod jewel_edit;
 pub mod pob_import;
 pub mod pricing;
 pub mod stash;

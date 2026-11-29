@@ -184,6 +184,12 @@ struct ExileApp {
     pub(crate) slot_selects: std::collections::HashMap<String, Entity<Select>>,
     /// Fingerprint dos items/equipados — evita re-sync (e fechar o menu) a cada frame.
     pub(crate) slot_selects_fp: String,
+    /// Items → jewels da árvore: um `Select` por socket (`Jewel#x`).
+    pub(crate) jewel_selects: std::collections::HashMap<String, Entity<Select>>,
+    /// Fingerprint dos sockets/candidatas de jewel.
+    pub(crate) jewel_selects_fp: String,
+    /// Jewels vistas no scan de stashes (candidatas ao seletor).
+    pub(crate) stash_jewel_cands: Vec<core::account::jewel_edit::JewelCand>,
     /// Cache de contribuição no hover, chaveada por `owner_type:owner_id`.
     /// Invalida por completo sempre que a build é recalculada (start_calc).
     pub(crate) contrib_cache: HashMap<String, ContribLoad>,
@@ -1187,6 +1193,9 @@ impl ExileApp {
             leagues_load: LeaguesLoad::Idle,
             slot_selects: std::collections::HashMap::new(),
             slot_selects_fp: String::new(),
+            jewel_selects: std::collections::HashMap::new(),
+            jewel_selects_fp: String::new(),
+            stash_jewel_cands: Vec::new(),
             contrib_cache: HashMap::new(),
             upgrades_scanned_for: None,
         };
@@ -3014,6 +3023,8 @@ impl ExileApp {
             scored: usize,
             to_score: usize,
             items: Vec<core::account::upgrades::UpgradeItem>,
+            /// Jewels de árvore vistas nas tabs (candidatas no Items).
+            jewels: Vec<core::account::jewel_edit::JewelCand>,
             /// Após a 1ª tab pontuada, deixamos de mostrar o cache e passamos aos resultados live.
             live: bool,
             finished: Option<Result<(), String>>,
@@ -3026,6 +3037,7 @@ impl ExileApp {
             scored: 0,
             to_score: 0,
             items: cached.clone().unwrap_or_default(),
+            jewels: Vec::new(),
             live: false,
             finished: None,
             last_progress: Instant::now(),
@@ -3049,8 +3061,13 @@ impl ExileApp {
                 }
             };
 
-            let outcome: Result<Vec<core::account::upgrades::UpgradeItem>, String> =
-                rt.block_on(async {
+            let outcome: Result<
+                (
+                    Vec<core::account::upgrades::UpgradeItem>,
+                    Vec<core::account::jewel_edit::JewelCand>,
+                ),
+                String,
+            > = rt.block_on(async {
                     let client = reqwest::Client::builder()
                         .timeout(Duration::from_secs(25))
                         .build()
@@ -3067,6 +3084,8 @@ impl ExileApp {
                     let game_db = core::db::open_file(auth::game_db_path())?;
 
                     let mut live: Vec<core::account::upgrades::UpgradeItem> = Vec::new();
+                    let mut jewel_cands: Vec<core::account::jewel_edit::JewelCand> = Vec::new();
+                    let mut jewel_seen = std::collections::HashSet::<String>::new();
                     let mut tab_errors: Vec<String> = Vec::new();
                     let total = tab_ids.len();
                     let mut scored_any_tab = false;
@@ -3087,6 +3106,7 @@ impl ExileApp {
                                     if let Ok(mut g) = worker_slot.lock() {
                                         if scored_any_tab {
                                             g.items = live.clone();
+                                            g.jewels = jewel_cands.clone();
                                             g.live = true;
                                         }
                                         g.done_tabs = i;
@@ -3110,6 +3130,13 @@ impl ExileApp {
                             total,
                             items.len()
                         );
+                        for it in &items {
+                            if let Some(c) = core::account::jewel_edit::cand_from_stash_item(it) {
+                                if jewel_seen.insert(c.id.clone()) {
+                                    jewel_cands.push(c);
+                                }
+                            }
+                        }
 
                         core::account::upgrades::stash_upgrades_into(
                             &conn,
@@ -3128,6 +3155,7 @@ impl ExileApp {
                                     g.scored = scored;
                                     g.to_score = to_score;
                                     g.items = current.clone();
+                                    g.jewels = jewel_cands.clone();
                                     g.live = true;
                                     g.last_progress = Instant::now();
                                 }
@@ -3139,6 +3167,7 @@ impl ExileApp {
                             g.scored = 0;
                             g.to_score = 0;
                             g.items = live.clone();
+                            g.jewels = jewel_cands.clone();
                             g.live = true;
                             g.last_progress = Instant::now();
                         }
@@ -3148,17 +3177,19 @@ impl ExileApp {
                         return Err(tab_errors.join("; "));
                     }
                     eprintln!(
-                        "[upgrades] scan done upgrades={} tab_errs={}",
+                        "[upgrades] scan done upgrades={} jewels={} tab_errs={}",
                         live.len(),
+                        jewel_cands.len(),
                         tab_errors.len()
                     );
-                    Ok(live)
+                    Ok((live, jewel_cands))
                 });
 
             if let Ok(mut g) = worker_slot.lock() {
                 match outcome {
-                    Ok(items) => {
+                    Ok((items, jewels)) => {
                         g.items = items;
+                        g.jewels = jewels;
                         g.done_tabs = g.total_tabs;
                         g.live = true;
                         g.last_progress = Instant::now();
@@ -3170,6 +3201,7 @@ impl ExileApp {
                     }
                 }
             }
+
         });
 
         cx.spawn(async move |this, cx| {
@@ -3192,6 +3224,10 @@ impl ExileApp {
                 };
                 let stalled = snap.finished.is_none() && snap.last_progress.elapsed() > stall;
                 let stop = this.update(cx, |app, cx| {
+                    if !snap.jewels.is_empty() {
+                        app.stash_jewel_cands = snap.jewels.clone();
+                        app.jewel_selects_fp.clear();
+                    }
                     match &snap.finished {
                         Some(Ok(())) => {
                             crate::upgrades_panel::save_upgrades_cache(
@@ -3384,6 +3420,45 @@ impl ExileApp {
             .and_then(|conn| f(&conn, &ch));
         match r {
             Ok(()) => self.start_calc(ch, cx),
+            Err(e) => {
+                self.calc_load = CalcLoad::Err(e);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Troca/remove a jewel no socket `socket_index` (`item_id` = id da candidata
+    /// ou EMPTY_JEWEL_ID/Vazio). Persiste JSON + religa + invalida a árvore.
+    pub(crate) fn apply_jewel_edit(
+        &mut self,
+        socket_index: i64,
+        item_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ch) = self.active_char_name(cx) else {
+            return;
+        };
+        let game = auth::game();
+        let extra = self.stash_jewel_cands.clone();
+        let r = (|| {
+            let mut user = core::db::open_file(auth::user_db_path())?;
+            let game_db = core::db::open_file(auth::game_db_path())?;
+            core::account::jewel_edit::set_tree_jewel_by_id(
+                &mut user,
+                &game_db,
+                &game,
+                &ch,
+                socket_index,
+                item_id.as_deref(),
+                &extra,
+            )
+        })();
+        match r {
+            Ok(()) => {
+                self.tree_for_char = None;
+                self.jewel_selects_fp.clear();
+                self.start_calc(ch, cx);
+            }
             Err(e) => {
                 self.calc_load = CalcLoad::Err(e);
                 cx.notify();
@@ -4647,6 +4722,26 @@ impl Render for ExileApp {
                     let active = self.active_char_name(cx);
                     let items_for_sync = items_screen::load_items(&active);
                     items_screen::sync_slot_selects(self, &items_for_sync, cx);
+                    let jewel_rows = {
+                        let game = auth::game();
+                        match (
+                            active.as_deref(),
+                            self.user_conn(),
+                            core::db::open_file(auth::game_db_path()).ok(),
+                        ) {
+                            (Some(ch), Some(uc), Some(gc)) => {
+                                core::account::jewel_edit::list_jewel_sockets(&uc, &gc, &game, ch)
+                                    .unwrap_or_default()
+                            }
+                            _ => Vec::new(),
+                        }
+                    };
+                    let mut jewel_cands: Vec<core::account::jewel_edit::JewelCand> = jewel_rows
+                        .iter()
+                        .filter_map(|r| r.jewel.clone())
+                        .collect();
+                    jewel_cands.extend(self.stash_jewel_cands.iter().cloned());
+                    items_screen::sync_jewel_selects(self, &jewel_rows, &jewel_cands, cx);
                     let selected = self.selected_item.clone();
                     let subtab = self.items_subtab;
                     // Snapshot da contribuição do item seleccionado: os ecrãs
@@ -4661,6 +4756,8 @@ impl Render for ExileApp {
                         selected,
                         subtab,
                         &self.slot_selects,
+                        &self.jewel_selects,
+                        &jewel_rows,
                         sel_contrib,
                         &self.stashes.upgrades,
                         &self.stashes.tabs,
@@ -4668,6 +4765,7 @@ impl Render for ExileApp {
                     )
                     .into_any_element()
                 }
+
             "Gems" => {
                 let active = self.active_char_name(cx);
                 self.ensure_skills_snapshot(active.as_deref());
