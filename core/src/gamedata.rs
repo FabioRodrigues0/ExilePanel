@@ -1258,7 +1258,14 @@ pub fn node_power_compute(
     let exclude: Vec<(String, String)> = remove.iter().map(|id| ("node".to_string(), id.to_string())).collect();
     let mut added = crate::calc::Extra::default();
     for &node_id in add {
-        let original = node_stat_texts(game_db, game, node_id, tv.as_deref());
+        let mut original = node_stat_texts(game_db, game, node_id, tv.as_deref());
+        // Nó de cluster jewel (id gerado, fora da árvore base).
+        if original.is_empty() && node_id >= crate::cluster_jewels::CLUSTER_ID_BASE {
+            original = crate::cluster_jewels::cluster_stats_for_character(conn, game_db, game, name)
+                .get(&node_id)
+                .cloned()
+                .unwrap_or_default();
+        }
         let Some(texts) = crate::tree_jewels::stats_for_power_add(
             ovr.as_deref().unwrap_or(&std::collections::HashMap::new()),
             &original,

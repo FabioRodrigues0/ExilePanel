@@ -49,6 +49,8 @@ pub struct TreeNode {
     /// --- jewels --- socket preenchido / conquistado (só p/ hover rápido).
     pub socket_jewel: Option<SocketJewelInfo>,
     pub conquered: Option<ConqueredNodeInfo>,
+    /// Nó gerado por uma cluster jewel (nome da jewel, p/ tooltip).
+    pub cluster_of: Option<String>,
 }
 
 /// Jewel no socket (dados p/ tooltip + ícone no canvas).
@@ -166,6 +168,9 @@ pub struct PassiveTree {
     pub leap_nodes: HashSet<i64>,
     /// Anéis leap (centro em coords da árvore).
     pub leap_rings: Vec<LeapRingDraw>,
+    /// Debug (`EXILEPANEL_DEBUG_TREE_HOVER`): nó a manter centrado quando o
+    /// viewport real chega (o 1.º frame usa o tamanho da janela).
+    center_target: Option<i64>,
 }
 
 /// Anel leap p/ o canvas (From Nothing no keystone, CM no socket).
@@ -453,21 +458,37 @@ impl PassiveTree {
             jewel_icon_urls: Arc::new(HashMap::new()),
             leap_nodes: HashSet::new(),
             leap_rings: Vec::new(),
+            center_target: None,
         }
     }
 
     pub fn load_from_core(game: &str, character: Option<&str>) -> Result<Self, String> {
         let gconn = core::db::open_file(crate::auth::game_db_path())
             .map_err(|e| format!("DB de jogo indisponível: {e}"))?;
-        let (_, _, tree) = core::gamedata::load_tree(&gconn, game, false)
+        let (tree_version, _, tree) = core::gamedata::load_tree(&gconn, game, false)
             .map_err(|e| format!("Erro ao carregar árvore: {e}"))?;
 
         // Ascendancy da personagem (e alternativa, se houver) — esconde as outras.
         let mut visible_asc: HashSet<String> = HashSet::new();
         let mut class_index: Option<usize> = None;
         let mut allocated_ids: Vec<i64> = Vec::new();
+        let mut character_json: Option<serde_json::Value> = None;
         if let Some(ch) = character {
             if let Ok(uconn) = core::db::open_file(crate::auth::user_db_path()) {
+                // Imports antigos guardavam os ids crus da GGG (`hashes_ex`) nos
+                // nodes de cluster — converte p/ os ids gerados (à PoB).
+                let n = core::cluster_jewels::migrate_legacy_for(&uconn, &gconn, game, ch);
+                if n > 0 {
+                    eprintln!("[tree] cluster: {n} nodes migrados p/ ids gerados");
+                }
+                character_json = uconn
+                    .query_row(
+                        "SELECT data FROM characters WHERE game = ?1 AND name = ?2",
+                        (game, ch),
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok());
                 let row: Option<(String, Option<String>)> = uconn
                     .query_row(
                         "SELECT class, json_extract(data, '$.passives.alternate_ascendancy') \
@@ -531,8 +552,67 @@ impl PassiveTree {
                 frame_key_off: None,
                 socket_jewel: None,
                 conquered: None,
+                cluster_of: None,
             });
             id_map.insert(n.id, idx);
+        }
+
+        // --- cluster jewels --- subgraphs gerados à PoB (sockets de expansão).
+        let mut cluster_edges: Vec<(i64, i64)> = Vec::new();
+        let mut cluster_bgs: Vec<TreeBg> = Vec::new();
+        if let Some(cj) = character_json.as_ref() {
+            if let Some(cd) = core::cluster_jewels::ClusterData::cached(&gconn, game, &tree_version) {
+                let g = core::cluster_jewels::build_subgraphs(&cd, cj, None);
+                for cn in &g.nodes {
+                    if id_map.contains_key(&cn.id) {
+                        continue;
+                    }
+                    let idx = nodes.len();
+                    nodes.push(TreeNode {
+                        id: idx,
+                        pob_id: cn.id,
+                        x: cn.x as f32,
+                        y: cn.y as f32,
+                        node_type: map_node_type(cn.kind),
+                        raw_type: cn.kind.to_string(),
+                        allocated: false,
+                        name: cn.name.clone(),
+                        icon: cn.icon.clone(),
+                        inactive_icon: None,
+                        active_icon: None,
+                        overlay_alloc: None,
+                        overlay_unalloc: None,
+                        asc: None,
+                        class_start_idx: None,
+                        stats: cn.stats.clone(),
+                        icon_key_on: None,
+                        icon_key_off: None,
+                        frame_key_on: None,
+                        frame_key_off: None,
+                        socket_jewel: None,
+                        conquered: None,
+                        cluster_of: Some(cn.jewel_name.clone()),
+                    });
+                    id_map.insert(cn.id, idx);
+                }
+                cluster_edges = g.edges.clone();
+                for grp in &g.groups {
+                    let (img, half) = match grp.size_index {
+                        2 => ("GroupBackgroundLargeHalfAlt", true),
+                        1 => ("GroupBackgroundMediumAlt", false),
+                        _ => ("GroupBackgroundSmallAlt", false),
+                    };
+                    cluster_bgs.push(TreeBg {
+                        key: Arc::from(format!("asset:{img}")),
+                        x: grp.x as f32,
+                        y: grp.y as f32,
+                        half,
+                        pw: 0.0,
+                        ph: 0.0,
+                        asc: None,
+                    });
+                }
+            }
         }
 
         for nid in allocated_ids {
@@ -555,6 +635,11 @@ impl PassiveTree {
                 connections.push(TreeConnection { from, to });
             }
         }
+        for (a, b) in &cluster_edges {
+            if let (Some(&from), Some(&to)) = (id_map.get(a), id_map.get(b)) {
+                connections.push(TreeConnection { from, to });
+            }
+        }
 
         let mut backgrounds: Vec<TreeBg> = tree
             .backgrounds
@@ -573,6 +658,7 @@ impl PassiveTree {
                 asc: b.asc.clone(),
             })
             .collect();
+        backgrounds.extend(cluster_bgs);
 
         let mut needed: HashSet<String> = HashSet::new();
         for n in &nodes {
@@ -679,10 +765,16 @@ impl PassiveTree {
 
         let mut graph = core::passive_path::TreeGraph::new();
         for n in &nodes {
+            // Mastery de cluster: só imagem (não se aloca nem custa ponto).
+            let node_type = if n.cluster_of.is_some() && n.raw_type == "mastery" {
+                "only_image".to_string()
+            } else {
+                n.raw_type.clone()
+            };
             graph.add_node(
                 n.pob_id,
                 core::passive_path::NodeMeta {
-                    node_type: n.raw_type.clone(),
+                    node_type,
                     asc: n.asc.clone(),
                     class_start_idx: n.class_start_idx,
                 },
@@ -716,6 +808,7 @@ impl PassiveTree {
             jewel_icon_urls: Arc::new(HashMap::new()),
             leap_nodes: HashSet::new(),
             leap_rings: Vec::new(),
+            center_target: None,
         };
         tree.remember_imported();
         // --- jewels --- sockets / timeless / raio / resumo
@@ -1192,6 +1285,10 @@ impl PassiveTree {
         }
         self.viewport_w = w;
         self.viewport_h = h;
+        if let Some(id) = self.center_target {
+            self.fit_pending = false;
+            let _ = self.center_on_pob_id(id);
+        }
         true
     }
 
@@ -1236,6 +1333,7 @@ impl PassiveTree {
     /// Centra a vista num nó (pob_id). Devolve o índice local se encontrado.
     pub fn center_on_pob_id(&mut self, pob_id: i64) -> Option<usize> {
         let idx = self.nodes.iter().position(|n| n.pob_id == pob_id)?;
+        self.center_target = Some(pob_id);
         let n = &self.nodes[idx];
         let (minx, miny, scale, pad) = self.fit_params();
         if scale <= 1e-6 {

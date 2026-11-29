@@ -4950,6 +4950,16 @@ impl ExileApp {
                     )),
             );
         }
+        if let Some(cj) = &n.cluster_of {
+            panel = panel.child(
+                div()
+                    .mt_1()
+                    .text_color(th.c_magic)
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(format!("Cluster: {cj}")),
+            );
+        }
         for s in n.stats.iter().take(10) {
             panel = panel.child(
                 div()
