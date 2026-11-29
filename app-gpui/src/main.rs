@@ -4157,7 +4157,7 @@ impl ExileApp {
                     items_screen::doll(th, &items, &None, &self.stashes.upgrades, cx);
                 let main_group = Self::main_group_for(&self.settings, r);
                 let skills_card = overview_skills_card(th, r, main_group, cx);
-                overview_screen::render(th, r, main_group, gear, &items, skills_card)
+                overview_screen::render(th, r, main_group, gear, skills_card)
             }
             CalcLoad::Calculating(name) => div()
                 .flex()

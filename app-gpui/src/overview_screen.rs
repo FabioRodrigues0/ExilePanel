@@ -14,7 +14,6 @@
 //! e são seguras de afinar isoladamente (alvo do polish).
 use std::collections::HashMap;
 
-use core::build_view::ItemView;
 use core::calc::{skills::SkillOut, CalcResult, Stat};
 use gpui::{div, prelude::*, px, AnyElement, Hsla, SharedString};
 use ui::theme::Theme;
@@ -121,7 +120,6 @@ pub fn render(
     r: &CalcResult,
     main_group: Option<i64>,
     gear: AnyElement,
-    items: &[ItemView],
     skills_card: AnyElement,
 ) -> AnyElement {
     let mut root = div()
@@ -145,20 +143,11 @@ pub fn render(
         root = root.child(res);
     }
 
-    // GEAR (interativo, vem de fora): boneco com o tamanho da grelha (não
-    // estica na horizontal) + lista dos items equipados ao lado, como o
-    // `equip-layout` do Tauri.
+    // GEAR (interativo, vem de fora): só as artes (boneco), numa moldura com
+    // o tamanho da grelha — não estica na horizontal.
     root = root
         .child(section_heading(th, "EQUIPAMENTO"))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap_3()
-                .child(inventory_card(th, gear))
-                .child(equip_list(th, items)),
-        );
+        .child(div().flex().items_start().child(inventory_card(th, gear)));
 
     // SKILLS (interativo, vem de fora).
     root = root
@@ -536,139 +525,6 @@ fn inventory_card(th: &Theme, inner: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// Ordem/rótulo dos slots na lista de equipamento.
-const SLOT_ORDER: &[(&str, &str)] = &[
-    ("Weapon", "Arma"),
-    ("Offhand", "Secundária"),
-    ("Helm", "Elmo"),
-    ("BodyArmour", "Peito"),
-    ("Gloves", "Luvas"),
-    ("Boots", "Botas"),
-    ("Belt", "Cinto"),
-    ("Amulet", "Amuleto"),
-    ("Ring", "Anel E"),
-    ("Ring2", "Anel D"),
-    ("Ring3", "Anel 3"),
-    ("Weapon2", "Arma (II)"),
-    ("Offhand2", "Sec. (II)"),
-];
-
-fn slot_rank(slot: &str) -> usize {
-    SLOT_ORDER
-        .iter()
-        .position(|(s, _)| *s == slot)
-        .unwrap_or(SLOT_ORDER.len())
-}
-
-fn slot_label(it: &ItemView) -> String {
-    let slot = it.slot.as_deref().unwrap_or("?");
-    if let Some((_, l)) = SLOT_ORDER.iter().find(|(s, _)| *s == slot) {
-        return (*l).to_string();
-    }
-    let charm = it.base_type.as_deref().is_some_and(|b| b.trim().ends_with("Charm"));
-    match slot {
-        "Flask" if charm => format!("Charm {}", it.x.unwrap_or(0) + 1),
-        "Flask" => format!("Frasco {}", it.x.unwrap_or(0) + 1),
-        s if s.starts_with("Incursion") => "Viscera".to_string(),
-        s => s.to_string(),
-    }
-}
-
-/// Lista compacta dos items equipados (slot · nome por raridade · base), ao
-/// lado do boneco — mesma ideia do `equip-list` do Tauri. Pura (sem `cx`).
-fn equip_list(th: &Theme, items: &[ItemView]) -> AnyElement {
-    let mut eq: Vec<&ItemView> = items.iter().filter(|i| i.container == "equipment").collect();
-    eq.sort_by_key(|i| {
-        let s = i.slot.as_deref().unwrap_or("");
-        let flask = (s == "Flask") as usize;
-        (flask, slot_rank(s), i.x.unwrap_or(0))
-    });
-    let mut list = div()
-        .flex_1()
-        .min_w(px(280.0))
-        .max_w(px(560.0))
-        .flex()
-        .flex_col()
-        .py_1()
-        .bg(th.bg_1)
-        .border_1()
-        .border_color(th.line_1)
-        .rounded_sm();
-    if eq.is_empty() {
-        return list
-            .px_3()
-            .text_color(th.ramp_3)
-            .font_family(FONT)
-            .text_size(px(12.0))
-            .child("Sem equipamento.")
-            .into_any_element();
-    }
-    let mut last_flask = false;
-    for it in eq {
-        let is_flask = it.slot.as_deref() == Some("Flask");
-        if is_flask && !last_flask {
-            list = list.child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_0p5()
-                    .text_color(th.ramp_3)
-                    .font_family(FONT)
-                    .text_size(px(10.0))
-                    .child("FRASCOS E CHARMS"),
-            );
-        }
-        last_flask = is_flask;
-        let rarity = it.rarity.as_deref().unwrap_or("normal");
-        let name = it
-            .name
-            .clone()
-            .filter(|n| !n.is_empty())
-            .or_else(|| it.base_type.clone())
-            .unwrap_or_else(|| "?".into());
-        let base = it
-            .base_type
-            .clone()
-            .filter(|b| it.name.as_deref().is_some_and(|n| !n.is_empty() && n != b));
-        let mut row = div()
-            .flex()
-            .items_baseline()
-            .gap_3()
-            .px_3()
-            .py_0p5()
-            .child(
-                div()
-                    .w(px(78.0))
-                    .flex_shrink_0()
-                    .text_color(th.ramp_3)
-                    .font_family(FONT)
-                    .text_size(px(11.0))
-                    .child(slot_label(it)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(th.rarity(rarity))
-                    .font_family(FONT)
-                    .text_size(px(12.5))
-                    .child(name),
-            );
-        if let Some(b) = base {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(th.ramp_3)
-                    .font_family(FONT)
-                    .text_size(px(11.0))
-                    .child(b),
-            );
-        }
-        list = list.child(row);
-    }
-    list.into_any_element()
-}
 
 // ─── Tiles / helpers de estilo ───────────────────────────────────────────────
 
