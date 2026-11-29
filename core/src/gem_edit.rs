@@ -301,19 +301,76 @@ pub fn ref_skill(base: &CalcResult, group: i64) -> (Option<i64>, Option<String>,
     top_skill(base).map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p))
 }
 
-/// Diff via `contribution_deltas` (útil p/ testes / diagnóstico).
-#[allow(dead_code)]
+/// Diff via `contribution_deltas` (útil p/ testes / diagnóstico / select preview).
 pub fn deltas_for_group(base: &CalcResult, with: &CalcResult, group: i64) -> Vec<StatDelta> {
     let (_, name, part) = ref_skill(base, group);
     // contribution_deltas(base, without): aqui `with` é a build nova, `base` a
     // actual → passamos with como «base» e base como «without» p/ delta=ganho.
-    contribution_deltas(
+    let mut deltas = contribution_deltas(
         with,
         base,
         Some(group),
         name.as_deref(),
         part.as_deref(),
-    )
+    );
+    crate::select_preview::sort_preview_deltas(&mut deltas);
+    deltas
+}
+
+/// Preview de **troca** de support: SAVEPOINT + swap + calc + rollback.
+pub fn preview_swap_deltas(
+    conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    character: &str,
+    group: i64,
+    position: i64,
+    gem: &SupportGemInfo,
+    level: i64,
+) -> Result<Vec<StatDelta>, String> {
+    with_savepoint(conn, || {
+        let base = calc::calculate(conn, game_db, game, character, 0)?;
+        build_edit::swap_support(
+            conn,
+            game,
+            character,
+            group,
+            position,
+            &gem.name,
+            &gem.granted_effect_id,
+            level,
+            0,
+        )?;
+        let with = calc::calculate(conn, game_db, game, character, 0)?;
+        Ok(deltas_for_group(&base, &with, group))
+    })
+}
+
+/// Preview de **adição** de support: SAVEPOINT + add + calc + rollback.
+pub fn preview_add_deltas(
+    conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    character: &str,
+    group: i64,
+    gem: &SupportGemInfo,
+    level: i64,
+) -> Result<Vec<StatDelta>, String> {
+    with_savepoint(conn, || {
+        let base = calc::calculate(conn, game_db, game, character, 0)?;
+        build_edit::add_support(
+            conn,
+            game,
+            character,
+            group,
+            &gem.name,
+            &gem.granted_effect_id,
+            level,
+            0,
+        )?;
+        let with = calc::calculate(conn, game_db, game, character, 0)?;
+        Ok(deltas_for_group(&base, &with, group))
+    })
 }
 
 #[cfg(test)]

@@ -227,6 +227,49 @@ pub fn set_tree_jewel_by_id(
     set_tree_jewel(user_conn, game_db, game, character, socket_index, jewel)
 }
 
+/// Preview de troca/remoção no socket: SAVEPOINT + set_tree_jewel_by_id + calc
+/// + rollback. `item_id = None` / [`EMPTY_JEWEL_ID`] → esvazia o socket.
+pub fn preview_socket_swap(
+    user_conn: &mut Connection,
+    game_db: &Connection,
+    game: &str,
+    character: &str,
+    socket_index: i64,
+    item_id: Option<&str>,
+    extra: &[JewelCand],
+) -> Result<Vec<crate::calc::StatDelta>, String> {
+    user_conn
+        .execute_batch("SAVEPOINT jewel_preview")
+        .map_err(|e| e.to_string())?;
+    let r = (|| {
+        let base = crate::calc::calculate(user_conn, game_db, game, character, 0)?;
+        set_tree_jewel_by_id(
+            user_conn,
+            game_db,
+            game,
+            character,
+            socket_index,
+            item_id,
+            extra,
+        )?;
+        let with = crate::calc::calculate(user_conn, game_db, game, character, 0)?;
+        let (g, n, p) = crate::calc::top_skill(&base)
+            .map_or((None, None, None), |(g, n, p)| (Some(g), Some(n), p));
+        let mut deltas = crate::calc::contribution_deltas(
+            &with,
+            &base,
+            g,
+            n.as_deref(),
+            p.as_deref(),
+        );
+        crate::select_preview::sort_preview_deltas(&mut deltas);
+        Ok(deltas)
+    })();
+    let _ = user_conn.execute_batch("ROLLBACK TO jewel_preview");
+    let _ = user_conn.execute_batch("RELEASE jewel_preview");
+    r
+}
+
 /// Mutação pura de `data.jewels[]` (testável sem BD de jogo).
 pub fn apply_jewel_to_data(
     data: &mut JsonValue,

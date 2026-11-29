@@ -140,6 +140,18 @@ fn select_option_for(it: &ItemView) -> SelectOption {
     opt
 }
 
+fn item_mod_texts(it: &ItemView) -> Vec<String> {
+    it.mods
+        .iter()
+        .filter(|m| m.active && !m.text.is_empty())
+        .map(|m| m.text.clone())
+        .collect()
+}
+
+fn item_by_id<'a>(items: &'a [ItemView], id: &str) -> Option<&'a ItemView> {
+    items.iter().find(|it| it.item_id == id)
+}
+
 /// Cores FIXAS do jogo p/ o tooltip de item (NÃO vêm do theme — o tooltip
 /// replica a caixa de item do PoE, como o price-check; não devem mudar com o
 /// tema, nota do user).
@@ -1111,6 +1123,7 @@ pub(crate) fn sync_slot_selects(
     app.slot_selects_fp = fp;
     let theme = app.theme.clone();
     let defs = equip_slot_defs(&game);
+    let host = cx.entity();
 
     for def in defs {
         let opts: Vec<SelectOption> = items
@@ -1123,6 +1136,7 @@ pub(crate) fn sync_slot_selects(
             .find(|it| item_occupies(it, &def))
             .map(|it| it.item_id.clone())
             .unwrap_or_default();
+        let scope = def.key.clone();
 
         if let Some(sel) = app.slot_selects.get(&def.key).cloned() {
             sel.update(cx, |s, cx| {
@@ -1130,31 +1144,78 @@ pub(crate) fn sync_slot_selects(
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::Slot,
+                scope,
+                cx,
+            );
         } else {
             let sel = Select::new(cx);
             let api_slot = def.api_slot.to_string();
             let slot_x = def.x;
+            let scope_sub = scope.clone();
+            let def_for_occ = EquipSlotDef {
+                key: def.key.clone(),
+                label: def.label,
+                kind: def.kind,
+                api_slot: def.api_slot,
+                x: def.x,
+            };
             sel.update(cx, |s, cx| {
                 s.set_theme(theme.clone());
                 s.set_placeholder("— vazio —");
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::Slot,
+                scope.clone(),
+                cx,
+            );
             cx.subscribe(&sel, move |app, _sel, ev, cx| {
-                let SelectEvent::Changed(item_id) = ev;
-                let item_id = item_id.trim().to_string();
-                if item_id.is_empty() {
-                    return;
+                match ev {
+                    SelectEvent::Changed(item_id) => {
+                        let item_id = item_id.trim().to_string();
+                        if item_id.is_empty() {
+                            return;
+                        }
+                        let game = crate::auth::game();
+                        let slot = api_slot.clone();
+                        let iid = item_id.clone();
+                        let x = slot_x;
+                        app.selected_item = Some(item_id);
+                        app.slot_selects_fp.clear();
+                        app.apply_edit(cx, move |conn, ch| {
+                            core::build_edit::set_slot_item_at(conn, &game, ch, &slot, x, &iid)
+                        });
+                    }
+                    SelectEvent::Hovered(Some(option_id)) => {
+                        let items = app.vc_items.clone().unwrap_or_default();
+                        let cur = items.iter().find(|it| item_occupies(it, &def_for_occ));
+                        let cur_label = cur.map(|it| it.label()).unwrap_or_else(|| "—".into());
+                        let cur_mods = cur.map(item_mod_texts).unwrap_or_default();
+                        let opt = item_by_id(&items, option_id);
+                        let opt_label = opt
+                            .map(|it| it.label())
+                            .unwrap_or_else(|| option_id.clone());
+                        let opt_mods = opt.map(item_mod_texts).unwrap_or_default();
+                        app.schedule_select_preview(
+                            core::select_preview::PreviewContext::Slot,
+                            scope_sub.clone(),
+                            option_id.clone(),
+                            cur_label,
+                            opt_label,
+                            cur_mods,
+                            opt_mods,
+                            cx,
+                        );
+                    }
+                    SelectEvent::Hovered(None) => {}
                 }
-                let game = crate::auth::game();
-                let slot = api_slot.clone();
-                let iid = item_id.clone();
-                let x = slot_x;
-                app.selected_item = Some(item_id);
-                app.slot_selects_fp.clear();
-                app.apply_edit(cx, move |conn, ch| {
-                    core::build_edit::set_slot_item_at(conn, &game, ch, &slot, x, &iid)
-                });
             })
             .detach();
             app.slot_selects.insert(def.key, sel);
@@ -1294,6 +1355,7 @@ pub(crate) fn sync_jewel_selects(
     }
     app.jewel_selects_fp = fp;
     let theme = app.theme.clone();
+    let host = cx.entity();
 
     let mut opts: Vec<SelectOption> = vec![SelectOption::new(
         core::account::jewel_edit::EMPTY_JEWEL_ID,
@@ -1325,20 +1387,79 @@ pub(crate) fn sync_jewel_selects(
                 s.set_options(opts.clone(), cx);
                 s.set_selected(selected, cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::Jewel,
+                key.clone(),
+                cx,
+            );
         } else {
             let sel = Select::new(cx);
+            let scope = key.clone();
             sel.update(cx, |s, cx| {
                 s.set_theme(theme.clone());
                 s.set_placeholder("Vazio");
                 s.set_options(opts.clone(), cx);
                 s.set_selected(selected, cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::Jewel,
+                scope.clone(),
+                cx,
+            );
             let _ = allocated; // UI cinzenta; edição de draft continua permitida.
             cx.subscribe(&sel, move |app, _sel, ev, cx| {
-                let SelectEvent::Changed(item_id) = ev;
-                let iid = item_id.trim().to_string();
-                app.jewel_selects_fp.clear();
-                app.apply_jewel_edit(socket_index, Some(iid), cx);
+                match ev {
+                    SelectEvent::Changed(item_id) => {
+                        let iid = item_id.trim().to_string();
+                        app.jewel_selects_fp.clear();
+                        app.apply_jewel_edit(socket_index, Some(iid), cx);
+                    }
+                    SelectEvent::Hovered(Some(option_id)) => {
+                        let rows = app.vc_jewel_rows.clone().unwrap_or_default();
+                        let cur = rows
+                            .iter()
+                            .find(|r| r.socket_index == socket_index)
+                            .and_then(|r| r.jewel.as_ref());
+                        let cur_label = cur
+                            .map(|j| j.name.clone())
+                            .unwrap_or_else(|| "Vazio".into());
+                        let cur_mods = cur.map(|j| j.mods.clone()).unwrap_or_default();
+                        let (opt_label, opt_mods) =
+                            if option_id == core::account::jewel_edit::EMPTY_JEWEL_ID {
+                                ("Vazio".into(), Vec::new())
+                            } else {
+                                let cand = app
+                                    .stash_jewel_cands
+                                    .iter()
+                                    .find(|c| c.id == *option_id)
+                                    .or_else(|| {
+                                        rows.iter()
+                                            .filter_map(|r| r.jewel.as_ref())
+                                            .find(|j| j.id == *option_id)
+                                    });
+                                (
+                                    cand.map(|c| c.name.clone())
+                                        .unwrap_or_else(|| option_id.clone()),
+                                    cand.map(|c| c.mods.clone()).unwrap_or_default(),
+                                )
+                            };
+                        app.schedule_select_preview(
+                            core::select_preview::PreviewContext::Jewel,
+                            scope.clone(),
+                            option_id.clone(),
+                            cur_label,
+                            opt_label,
+                            cur_mods,
+                            opt_mods,
+                            cx,
+                        );
+                    }
+                    SelectEvent::Hovered(None) => {}
+                }
             })
             .detach();
             app.jewel_selects.insert(key, sel);

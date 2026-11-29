@@ -3,6 +3,7 @@ pub mod components;
 pub mod contrib;
 pub mod node_power;
 pub mod number_input;
+pub mod option_preview;
 pub mod select;
 pub mod stat_card;
 pub mod text_edit;
@@ -22,7 +23,10 @@ pub use item_grid::{valued_item_card, valued_item_grid};
 pub use item_icon::{item_icon, item_icon_url};
 pub use node_power::path_summary_line;
 pub use number_input::{NumberInput, NumberInputEvent};
-pub use select::{Select, SelectEvent, SelectOption};
+pub use option_preview::{
+    option_preview, pending_preview, ready_from_entries, OptionPreviewData, PreviewModRow,
+};
+pub use select::{OptionPreviewFn, Select, SelectEvent, SelectOption};
 pub use stat_card::{error_text, kv_row, muted_hint, section_label, wealth_totals};
 pub use text_edit::{TextEdit, TextEditEvent};
 pub use theme::{Theme, FONT};

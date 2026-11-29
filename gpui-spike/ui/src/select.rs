@@ -1,10 +1,29 @@
 //! Small interactive select / dropdown (gpui `Render` view).
 //!
 //! Sibling of the visual-only [`crate::components::dropdown`]: this one opens a
-//! list, tracks selection, and emits [`SelectEvent`] on change.
+//! list, tracks selection, and emits [`SelectEvent`] on change / hover.
 //!
 //! The open menu is absolutely positioned + `deferred` so it overlays content
-//! below without expanding the Select's layout height.
+//! below without expanding the Select's layout height. Optional option-preview
+//! (delta / comparação) aparece **ao lado** do menu via
+//! [`Select::set_option_preview`] — o pai calcula em background e o callback
+//! lê a cache (padrão `ItemTip` + `contrib_cache`).
+//!
+//! ## Preview API
+//! ```ignore
+//! // 1) Pai observa Hovered → start_select_preview(…)
+//! cx.subscribe(&sel, |app, _, ev, cx| {
+//!     match ev {
+//!         SelectEvent::Hovered(Some(id)) => app.schedule_select_preview(…, id, cx),
+//!         SelectEvent::Hovered(None) => {},
+//!         SelectEvent::Changed(id) => { /* persist */ }
+//!     }
+//! });
+//! // 2) Callback lê cache e devolve OptionPreview element
+//! sel.update(cx, |s, cx| {
+//!     s.set_option_preview(&host, Arc::new(|id, app| { /* … */ }), cx);
+//! });
+//! ```
 //!
 //! Wiring (parent side):
 //! ```ignore
@@ -19,12 +38,18 @@
 //! }).detach();
 //! ```
 
+use std::sync::Arc;
+
 use gpui::{
-    anchored, deferred, div, prelude::*, px, Anchor, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, IntoElement, MouseButton, SharedString, Window,
+    anchored, deferred, div, prelude::*, px, Anchor, AnyElement, App, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, MouseButton, SharedString, Window,
 };
 
 use crate::theme::{Theme, FONT};
+
+/// Callback do preview: recebe o id da opção hovered e devolve o elemento
+/// (ou `None` se ainda não há dados / preview desligado para esta opção).
+pub type OptionPreviewFn = Arc<dyn Fn(&str, &App) -> Option<AnyElement> + Send + Sync>;
 
 /// One row in the open menu.
 #[derive(Clone, Debug)]
@@ -57,11 +82,14 @@ impl SelectOption {
     }
 }
 
-/// Events emitted when the user picks an option.
+/// Events emitted when the user picks an option or hovers one in the open menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelectEvent {
     /// The selected id changed (user click).
     Changed(String),
+    /// Hover sobre uma opção do menu aberto. `None` = saiu do hover.
+    /// O pai usa isto p/ disparar o cálculo de preview (debounce no pai).
+    Hovered(Option<String>),
 }
 
 /// Interactive dropdown: closed trigger («label ▼») + floating option list.
@@ -72,6 +100,14 @@ pub struct Select {
     selected_id: String,
     open: bool,
     placeholder: SharedString,
+    /// Opção sob o rato (menu aberto).
+    hovered_id: Option<String>,
+    /// Preview ao lado do menu (itens/gems/jewels). `None` = selects sem preview
+    /// (liga, idioma, tema, …).
+    option_preview: Option<OptionPreviewFn>,
+    preview_observing: bool,
+    /// Força hover (gancho `EXILEPANEL_DEBUG_SELECT_PREVIEW`).
+    debug_force_hover: bool,
 }
 
 impl Select {
@@ -84,6 +120,10 @@ impl Select {
             selected_id: String::new(),
             open: false,
             placeholder: SharedString::from("Escolher…"),
+            hovered_id: None,
+            option_preview: None,
+            preview_observing: false,
+            debug_force_hover: false,
         })
     }
 
@@ -93,6 +133,28 @@ impl Select {
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
+    }
+
+    /// Liga o slot de preview e observa `host` p/ re-render quando a cache do
+    /// pai actualiza (padrão `ItemTip` / `contrib_cache`).
+    pub fn set_option_preview<T: 'static>(
+        &mut self,
+        host: &Entity<T>,
+        preview: OptionPreviewFn,
+        cx: &mut Context<Self>,
+    ) {
+        self.option_preview = Some(preview);
+        if !self.preview_observing {
+            cx.observe(host, |_, _, cx| cx.notify()).detach();
+            self.preview_observing = true;
+        }
+        cx.notify();
+    }
+
+    /// Desliga o preview (selects de settings, etc.).
+    pub fn clear_option_preview(&mut self, cx: &mut Context<Self>) {
+        self.option_preview = None;
+        cx.notify();
     }
 
     /// Replace the option list (does not emit). Keeps `selected_id` as-is.
@@ -110,7 +172,10 @@ impl Select {
             return;
         }
         self.selected_id = id;
-        self.open = false;
+        if !self.debug_force_hover {
+            self.open = false;
+            self.hovered_id = None;
+        }
         cx.notify();
     }
 
@@ -118,8 +183,36 @@ impl Select {
         &self.selected_id
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn options(&self) -> &[SelectOption] {
+        &self.options
+    }
+
+    pub fn hovered_id(&self) -> Option<&str> {
+        self.hovered_id.as_deref()
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.hovered_id = None;
+        self.debug_force_hover = false;
+        cx.notify();
+    }
+
+    /// Abre o menu e simula hover na opção `index` (gancho de debug / captura).
+    /// Emite [`SelectEvent::Hovered`] para o pai disparar o cálculo.
+    pub fn debug_open_preview(&mut self, option_index: usize, cx: &mut Context<Self>) {
+        self.open = true;
+        self.debug_force_hover = true;
+        if let Some(opt) = self.options.get(option_index).cloned() {
+            self.hovered_id = Some(opt.id.clone());
+            cx.emit(SelectEvent::Hovered(Some(opt.id)));
+        } else {
+            self.hovered_id = None;
+        }
         cx.notify();
     }
 
@@ -137,6 +230,15 @@ impl Select {
             SharedString::from(self.selected_id.clone())
         }
     }
+
+    fn set_hovered(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.hovered_id == id {
+            return;
+        }
+        self.hovered_id = id.clone();
+        cx.emit(SelectEvent::Hovered(id));
+        cx.notify();
+    }
 }
 
 impl EventEmitter<SelectEvent> for Select {}
@@ -148,16 +250,18 @@ impl Focusable for Select {
 }
 
 impl Render for Select {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.theme.clone();
         let open = self.open;
         let selected_id = self.selected_id.clone();
+        let hovered_id = self.hovered_id.clone();
         let label = self.selected_label();
         let label_color = self
             .selected_option()
             .map(|o| o.text_color(&th))
             .unwrap_or(th.ramp_3);
         let options = self.options.clone();
+        let has_preview = self.option_preview.is_some();
 
         let trigger = div()
             .id("select-trigger")
@@ -180,6 +284,11 @@ impl Render for Select {
                 MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
                     this.open = !this.open;
+                    if !this.open {
+                        this.hovered_id = None;
+                        this.debug_force_hover = false;
+                        cx.emit(SelectEvent::Hovered(None));
+                    }
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }),
@@ -233,16 +342,34 @@ impl Render for Select {
                 for opt in options {
                     let id = opt.id.clone();
                     let is_sel = id == selected_id;
+                    let is_hov = hovered_id.as_deref() == Some(id.as_str());
                     let row_th = th.clone();
                     let text_color = opt.text_color(&row_th);
+                    let row_id = id.clone();
                     menu = menu.child(
                         div()
                             .id(SharedString::from(format!("select-opt-{id}")))
                             .px_2()
                             .py_1()
                             .cursor_pointer()
-                            .bg(if is_sel { row_th.bg_2 } else { row_th.bg_0 })
+                            .bg(if is_hov {
+                                row_th.bg_hover
+                            } else if is_sel {
+                                row_th.bg_2
+                            } else {
+                                row_th.bg_0
+                            })
                             .hover(|s| s.bg(row_th.bg_hover))
+                            .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                                if this.debug_force_hover {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.set_hovered(Some(row_id.clone()), cx);
+                                } else if this.hovered_id.as_deref() == Some(row_id.as_str()) {
+                                    this.set_hovered(None, cx);
+                                }
+                            }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _ev, _window, cx| {
@@ -251,6 +378,9 @@ impl Render for Select {
                                         cx.emit(SelectEvent::Changed(id.clone()));
                                     }
                                     this.open = false;
+                                    this.hovered_id = None;
+                                    this.debug_force_hover = false;
+                                    cx.emit(SelectEvent::Hovered(None));
                                     cx.notify();
                                 }),
                             )
@@ -265,17 +395,34 @@ impl Render for Select {
                 }
             }
 
+            // Preview ao lado do menu (direita). Não altera o layout do trigger.
+            let preview_el = if has_preview {
+                hovered_id.as_ref().and_then(|hid| {
+                    self.option_preview
+                        .as_ref()
+                        .and_then(|f| f(hid, cx))
+                })
+            } else {
+                None
+            };
+
+            let mut floating = div().flex().flex_row().items_start().gap_1().child(menu);
+            if let Some(prev) = preview_el {
+                floating = floating.child(div().mt(px(2.0)).child(prev));
+            }
+
             root = root.child(
                 deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(px(8.))
-                        .child(menu),
+                        .child(floating),
                 )
                 .with_priority(1),
             );
         }
 
+        let _ = window;
         root
     }
 }

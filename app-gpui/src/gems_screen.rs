@@ -962,6 +962,7 @@ pub(crate) fn sync_support_swap_selects(
         return;
     }
     app.support_swap_selects_fp = fp;
+    let host = cx.entity();
 
     for sup in &supports {
         let key = swap_select_key(sup.group, sup.position);
@@ -982,6 +983,7 @@ pub(crate) fn sync_support_swap_selects(
             }
             _ => (sup.name.clone(), Vec::new()),
         };
+        let cur_name = sup.name.clone();
 
         if let Some(sel) = app.support_swap_selects.get(&key).cloned() {
             sel.update(cx, |s, cx| {
@@ -992,49 +994,97 @@ pub(crate) fn sync_support_swap_selects(
                 // progresso — set_selected("") só fecha se o id mudar.
                 s.set_selected("", cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::GemSwap,
+                key.clone(),
+                cx,
+            );
         } else {
             let sel = Select::new(cx);
             let group = sup.group;
             let position = sup.position;
+            let scope = key.clone();
+            let cur_name_sub = cur_name.clone();
             sel.update(cx, |s, cx| {
                 s.set_theme(theme.clone());
                 s.set_placeholder(placeholder);
                 s.set_options(opts, cx);
                 s.set_selected("", cx);
             });
+            crate::select_preview_ui::wire_select_preview(
+                &host,
+                &sel,
+                core::select_preview::PreviewContext::GemSwap,
+                scope.clone(),
+                cx,
+            );
             cx.subscribe(&sel, move |app, _sel, ev, cx| {
-                let SelectEvent::Changed(geid) = ev;
-                if geid.is_empty() {
-                    return;
+                match ev {
+                    SelectEvent::Changed(geid) => {
+                        if geid.is_empty() {
+                            return;
+                        }
+                        let c = match &app.support_cand {
+                            SupportCandState::Ready { mode, list }
+                                if swap_mode_matches(mode, group, position) =>
+                            {
+                                list.iter().find(|x| x.granted_effect_id == *geid).cloned()
+                            }
+                            SupportCandState::Scanning { mode, list, .. }
+                                if swap_mode_matches(mode, group, position) =>
+                            {
+                                list.iter().find(|x| x.granted_effect_id == *geid).cloned()
+                            }
+                            _ => None,
+                        };
+                        let Some(c) = c else {
+                            return;
+                        };
+                        let level = main_lvl.min(c.natural_max_level.max(1));
+                        let name = c.name.clone();
+                        let geid = c.granted_effect_id.clone();
+                        let game = crate::auth::game();
+                        app.apply_edit(cx, move |conn, ch| {
+                            core::build_edit::swap_support(
+                                conn, &game, ch, group, position, &name, &geid, level, 0,
+                            )
+                            .map(|_| ())
+                        });
+                        app.cancel_support_cand();
+                        app.support_swap_selects_fp.clear();
+                    }
+                    SelectEvent::Hovered(Some(option_id)) => {
+                        let c = match &app.support_cand {
+                            SupportCandState::Ready { mode, list }
+                                if swap_mode_matches(mode, group, position) =>
+                            {
+                                list.iter().find(|x| x.granted_effect_id == *option_id)
+                            }
+                            SupportCandState::Scanning { mode, list, .. }
+                                if swap_mode_matches(mode, group, position) =>
+                            {
+                                list.iter().find(|x| x.granted_effect_id == *option_id)
+                            }
+                            _ => None,
+                        };
+                        let opt_label = c
+                            .map(|x| x.name.clone())
+                            .unwrap_or_else(|| option_id.clone());
+                        app.schedule_select_preview(
+                            core::select_preview::PreviewContext::GemSwap,
+                            scope.clone(),
+                            option_id.clone(),
+                            cur_name_sub.clone(),
+                            opt_label,
+                            vec![cur_name_sub.clone()],
+                            vec![c.map(|x| x.name.clone()).unwrap_or_default()],
+                            cx,
+                        );
+                    }
+                    SelectEvent::Hovered(None) => {}
                 }
-                let c = match &app.support_cand {
-                    SupportCandState::Ready { mode, list }
-                        if swap_mode_matches(mode, group, position) =>
-                    {
-                        list.iter().find(|x| x.granted_effect_id == *geid).cloned()
-                    }
-                    SupportCandState::Scanning { mode, list, .. }
-                        if swap_mode_matches(mode, group, position) =>
-                    {
-                        list.iter().find(|x| x.granted_effect_id == *geid).cloned()
-                    }
-                    _ => None,
-                };
-                let Some(c) = c else {
-                    return;
-                };
-                let level = main_lvl.min(c.natural_max_level.max(1));
-                let name = c.name.clone();
-                let geid = c.granted_effect_id.clone();
-                let game = crate::auth::game();
-                app.apply_edit(cx, move |conn, ch| {
-                    core::build_edit::swap_support(
-                        conn, &game, ch, group, position, &name, &geid, level, 0,
-                    )
-                    .map(|_| ())
-                });
-                app.cancel_support_cand();
-                app.support_swap_selects_fp.clear();
             })
             .detach();
             app.support_swap_selects.insert(key, sel);

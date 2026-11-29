@@ -20,6 +20,7 @@ pub mod passive_path;
 pub mod pob;
 pub mod tree_scan;
 pub mod price_check;
+pub mod select_preview;
 pub mod settings;
 pub mod timeless;
 pub mod tree_jewels;

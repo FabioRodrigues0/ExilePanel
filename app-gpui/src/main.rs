@@ -11,6 +11,7 @@ mod items_screen;
 mod overview_screen;
 mod passive_tree;
 mod perf;
+mod select_preview_ui;
 mod stash_screen;
 mod upgrades_panel;
 
@@ -202,6 +203,15 @@ struct ExileApp {
     /// Cache de contribuição no hover, chaveada por `owner_type:owner_id`.
     /// Invalida por completo sempre que a build é recalculada (start_calc).
     pub(crate) contrib_cache: HashMap<String, ContribLoad>,
+    /// Cache de preview nos Selects (BRIEF_TREE_ROUND5 A). Chave =
+    /// `core::select_preview::cache_key`. Invalida com `select_preview_version++`
+    /// em start_calc / edit.
+    pub(crate) select_preview_cache: HashMap<String, select_preview_ui::SelectPreviewLoad>,
+    pub(crate) select_preview_version: u64,
+    /// Debounce hover (~120 ms): geraçao + pedido pendente.
+    select_preview_gen: u64,
+    /// Gancho `EXILEPANEL_DEBUG_SELECT_PREVIEW` já aplicado nesta sessão?
+    select_preview_debug_done: bool,
     /// Personagem para a qual o último scan de upgrades correu (auto/manual).
     upgrades_scanned_for: Option<String>,
     /// Conexões sqlite persistentes (só no thread da UI).
@@ -1220,6 +1230,10 @@ impl ExileApp {
             jewel_selects_fp: String::new(),
             stash_jewel_cands: Vec::new(),
             contrib_cache: HashMap::new(),
+            select_preview_cache: HashMap::new(),
+            select_preview_version: 0,
+            select_preview_gen: 0,
+            select_preview_debug_done: false,
             upgrades_scanned_for: None,
             user_db: RefCell::new(None),
             game_db: RefCell::new(None),
@@ -2157,6 +2171,7 @@ impl ExileApp {
         self.tree_power_cache.clear();
         self.tree_power_base.clear();
         self.tree_power_overrides.clear();
+        self.invalidate_select_preview();
         self.invalidate_read_models();
         // Candidatos a support ficam desactualizados com a nova build.
         self.cancel_support_cand();
@@ -4226,7 +4241,10 @@ impl ExileApp {
                 s.set_selected(league, cx);
             });
             cx.subscribe(&sel, |app, _sel, ev, cx| {
-                if let SelectEvent::Changed(id) = ev {
+                let SelectEvent::Changed(id) = ev else {
+                    return;
+                };
+                {
                     let league = id.trim().to_string();
                     if let Some(inp) = app.league_input.clone() {
                         let t = league.clone();
@@ -5205,6 +5223,7 @@ impl Render for ExileApp {
                         .collect();
                     jewel_cands.extend(self.stash_jewel_cands.iter().cloned());
                     items_screen::sync_jewel_selects(self, &jewel_rows, &jewel_cands, cx);
+                    self.apply_select_preview_debug(cx);
                     let selected = self.selected_item.clone();
                     let subtab = self.items_subtab;
                     // Snapshot da contribuição do item seleccionado: os ecrãs
@@ -5237,6 +5256,7 @@ impl Render for ExileApp {
                 let selected = self.selected_skill;
                 let cand = self.support_cand.clone();
                 gems_screen::sync_support_swap_selects(self, &groups, selected, &cand, cx);
+                self.apply_select_preview_debug(cx);
                 let has_snap = self
                     .imported_skills
                     .as_ref()
