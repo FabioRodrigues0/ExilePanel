@@ -10,7 +10,7 @@ use crate::timeless::{self, NodeOverride, TimelessResult};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Jewel encaixada (ou socket vazio se `item` for None).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,15 +63,45 @@ pub struct TreeJewelsState {
     pub radius_grants: HashMap<i64, Vec<String>>,
     /// Mods de raio não aplicados automaticamente (listar no RESULTS / UI).
     pub radius_unhandled: Vec<String>,
+    /// Nós alocáveis sem ligação (From Nothing / Controlled Metamorphosis).
+    pub leap_nodes: HashSet<i64>,
+    /// Anéis a desenhar (centro = keystone ou socket).
+    pub leap_rings: Vec<LeapRing>,
+}
+
+/// Anel de leap p/ a UI (coordenadas da árvore).
+#[derive(Clone, Debug, Serialize)]
+pub struct LeapRing {
+    pub center_id: i64,
+    pub x: f64,
+    pub y: f64,
+    pub inner: f64,
+    pub outer: f64,
+    pub label: String,
+    pub keystone_name: Option<String>,
 }
 
 /// Ponto mínimo p/ testes de raio (sem BD).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct NodePos {
     pub id: i64,
     pub x: f64,
     pub y: f64,
     pub kind: &'static str,
+    /// Nome do nó (keystones p/ From Nothing); vazio se irrelevante.
+    pub name: String,
+}
+
+impl NodePos {
+    pub fn new(id: i64, x: f64, y: f64, kind: &'static str) -> Self {
+        Self {
+            id,
+            x,
+            y,
+            kind,
+            name: String::new(),
+        }
+    }
 }
 
 /// Nós com distância² ≤ radius² ao centro do socket.
@@ -86,6 +116,294 @@ pub fn nodes_in_radius(socket_x: f64, socket_y: f64, radius: f64, nodes: &[NodeP
         })
         .map(|n| n.id)
         .collect()
+}
+
+/// Annulus: `inner² < dist² ≤ outer²` (Controlled Metamorphosis rings).
+pub fn nodes_in_annulus(
+    cx: f64,
+    cy: f64,
+    inner: f64,
+    outer: f64,
+    nodes: &[NodePos],
+) -> Vec<i64> {
+    let i2 = inner * inner;
+    let o2 = outer * outer;
+    nodes
+        .iter()
+        .filter(|n| {
+            let dx = n.x - cx;
+            let dy = n.y - cy;
+            let d2 = dx * dx + dy * dy;
+            d2 > i2 && d2 <= o2
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
+/// Multiplicador PoB2 `PassiveTreeJewelDistanceMultiplier`.
+pub const JEWEL_DISTANCE_MULT: f64 = 1.2;
+
+/// Raios PoB2 `data.jewelRadii["0_1"]` (inner/outer **antes** do mult).
+/// Índice 1-based como no Lua.
+fn jewel_radius_raw(index_1based: usize) -> Option<(f64, f64)> {
+    const TABLE: &[(f64, f64)] = &[
+        (0.0, 1000.0),    // 1 Small
+        (0.0, 1150.0),    // 2 Medium
+        (0.0, 1300.0),    // 3 Large
+        (0.0, 1500.0),    // 4 Very Large
+        (650.0, 950.0),   // 5 Very Small Ring
+        (800.0, 1100.0),  // 6 Small Ring
+        (950.0, 1250.0),  // 7 Medium-Small Ring
+        (1100.0, 1400.0), // 8 Medium Ring
+        (1250.0, 1550.0), // 9 Medium-Large Ring
+        (1400.0, 1700.0), // 10 Large Ring
+        (1650.0, 1950.0), // 11 Very Large Ring
+        (1800.0, 2100.0), // 12 Massive Ring
+    ];
+    TABLE.get(index_1based.wrapping_sub(1)).copied()
+}
+
+/// Resolve label «Small» / «Medium Ring» → (inner, outer) já com mult.
+pub fn jewel_radius_by_label(label: &str) -> Option<(f64, f64)> {
+    let l = label.trim().to_ascii_lowercase();
+    let idx = match l.as_str() {
+        "small" => 1usize,
+        "medium" => 2,
+        "large" => 3,
+        "very large" => 4,
+        "very small ring" => 5,
+        "small ring" => 6,
+        "medium-small ring" | "medium small ring" => 7,
+        "medium ring" => 8,
+        "medium-large ring" | "medium large ring" => 9,
+        "large ring" => 10,
+        "very large ring" => 11,
+        "massive ring" => 12,
+        _ => return None,
+    };
+    jewel_radius_raw(idx).map(|(i, o)| (i * JEWEL_DISTANCE_MULT, o * JEWEL_DISTANCE_MULT))
+}
+
+/// Tira markup PoE `[id|Nome]` → `Nome`; junta linhas.
+pub fn normalize_jewel_mod_text(mods: &[String]) -> String {
+    let joined = mods.join("\n");
+    strip_poe_markup(&joined)
+}
+
+/// `[passive_keystone_resonance|Resonance]` → `Resonance`.
+pub fn strip_poe_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '[' {
+            let mut inner = String::new();
+            for c2 in chars.by_ref() {
+                if c2 == ']' {
+                    break;
+                }
+                inner.push(c2);
+            }
+            if let Some((_, name)) = inner.split_once('|') {
+                out.push_str(name.trim());
+            } else {
+                out.push_str(inner.trim());
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Efeito leap parseado dum conjunto de mods de jewel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedLeap {
+    /// From Nothing: nome do keystone (já sem markup).
+    pub from_nothing_keystone: Option<String>,
+    /// Controlled Metamorphosis / Intuitive Leap-like no socket.
+    pub intuitive_leap: bool,
+    /// «Medium Ring» / «Small» / …
+    pub radius_label: Option<String>,
+}
+
+/// Parse das 3 variantes do brief (+ radius label).
+pub fn parse_leap_mods(mods: &[String]) -> ParsedLeap {
+    let text = normalize_jewel_mod_text(mods);
+    let lower = text.to_ascii_lowercase();
+    let mut out = ParsedLeap {
+        from_nothing_keystone: None,
+        intuitive_leap: false,
+        radius_label: None,
+    };
+
+    // "Passives in radius of X can be allocated without being connected…"
+    // (às vezes partido em 2 linhas — `normalize` já juntou).
+    if let Some(rest) = lower
+        .split("passives in radius of ")
+        .nth(1)
+        .or_else(|| lower.split("passives in radius of\n").nth(1))
+    {
+        let name_part = rest
+            .split(" can be allocated")
+            .next()
+            .unwrap_or("")
+            .trim();
+        // Recuperar casing do texto original.
+        if !name_part.is_empty() {
+            if let Some(idx) = lower.find(name_part) {
+                let raw = text.get(idx..idx + name_part.len()).unwrap_or(name_part);
+                out.from_nothing_keystone = Some(raw.trim().to_string());
+            } else {
+                out.from_nothing_keystone = Some(name_part.to_string());
+            }
+        }
+    }
+
+    if lower.contains("passives in radius can be allocated without being connected") {
+        out.intuitive_leap = true;
+    }
+
+    for label in [
+        "Very Small Ring",
+        "Medium-Small Ring",
+        "Medium-Large Ring",
+        "Very Large Ring",
+        "Massive Ring",
+        "Small Ring",
+        "Medium Ring",
+        "Large Ring",
+        "Very Large",
+        "Large",
+        "Medium",
+        "Small",
+    ] {
+        let pat = format!("only affects passives in {}", label.to_ascii_lowercase());
+        let pat2 = format!("affects passives in {}", label.to_ascii_lowercase());
+        if lower.contains(&pat) || lower.contains(&pat2) {
+            out.radius_label = Some(label.to_string());
+            break;
+        }
+    }
+    out
+}
+
+fn leap_eligible(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "class_start" | "ascendancy_start" | "jewel_socket" | "mastery" | "proxy" | "only_image"
+    )
+}
+
+/// Calcula `leap_nodes` + anéis a partir dos sockets (socket tem de estar alocado).
+/// `allocated` = pob_ids alocados (inclui sockets). `keystone_name` → id.
+pub fn compute_leap_state(
+    sockets: &[SocketJewel],
+    nodes: &[NodePos],
+    allocated: &HashSet<i64>,
+    keystones_by_name: &HashMap<String, i64>,
+) -> (HashSet<i64>, Vec<LeapRing>) {
+    let by_id: HashMap<i64, &NodePos> = nodes.iter().map(|n| (n.id, n)).collect();
+    let mut leap = HashSet::new();
+    let mut rings = Vec::new();
+
+    for sock in sockets {
+        if !allocated.contains(&sock.node_id) {
+            continue;
+        }
+        let Some(item) = &sock.item else {
+            continue;
+        };
+        let parsed = parse_leap_mods(&item.mods);
+        if parsed.from_nothing_keystone.is_none() && !parsed.intuitive_leap {
+            continue;
+        }
+
+        // Raio: label do mod → tabela; senão jewel_data/socket.radius (disco).
+        let (inner, outer) = parsed
+            .radius_label
+            .as_deref()
+            .and_then(jewel_radius_by_label)
+            .or_else(|| {
+                // From Nothing Diamond default = Small (PoB Generated.lua).
+                if parsed.from_nothing_keystone.is_some() {
+                    jewel_radius_by_label("Small")
+                } else {
+                    None
+                }
+            })
+            .or_else(|| sock.radius.map(|r| (0.0, r)))
+            .unwrap_or((0.0, 1800.0));
+
+        if let Some(ks_name) = &parsed.from_nothing_keystone {
+            // Raio à volta do KEYSTONE, não do socket.
+            let ks_id = keystones_by_name
+                .get(ks_name)
+                .copied()
+                .or_else(|| {
+                    // match case-insensitive
+                    let lower = ks_name.to_ascii_lowercase();
+                    keystones_by_name
+                        .iter()
+                        .find(|(n, _)| n.to_ascii_lowercase() == lower)
+                        .map(|(_, id)| *id)
+                });
+            let Some(ks_id) = ks_id else {
+                continue;
+            };
+            let Some(kp) = by_id.get(&ks_id) else {
+                continue;
+            };
+            let hit = if inner > 0.0 {
+                nodes_in_annulus(kp.x, kp.y, inner, outer, nodes)
+            } else {
+                nodes_in_radius(kp.x, kp.y, outer, nodes)
+            };
+            for nid in hit {
+                if nid == ks_id || nid == sock.node_id {
+                    continue;
+                }
+                if by_id.get(&nid).is_some_and(|n| leap_eligible(n.kind)) {
+                    leap.insert(nid);
+                }
+            }
+            rings.push(LeapRing {
+                center_id: ks_id,
+                x: kp.x,
+                y: kp.y,
+                inner,
+                outer,
+                label: "From Nothing".into(),
+                keystone_name: Some(ks_name.clone()),
+            });
+        } else if parsed.intuitive_leap {
+            let Some(sp) = by_id.get(&sock.node_id) else {
+                continue;
+            };
+            let hit = if inner > 0.0 {
+                nodes_in_annulus(sp.x, sp.y, inner, outer, nodes)
+            } else {
+                nodes_in_radius(sp.x, sp.y, outer, nodes)
+            };
+            for nid in hit {
+                if nid == sock.node_id {
+                    continue;
+                }
+                if by_id.get(&nid).is_some_and(|n| leap_eligible(n.kind)) {
+                    leap.insert(nid);
+                }
+            }
+            rings.push(LeapRing {
+                center_id: sock.node_id,
+                x: sp.x,
+                y: sp.y,
+                inner,
+                outer,
+                label: item.name.clone(),
+                keystone_name: None,
+            });
+        }
+    }
+    (leap, rings)
 }
 
 /// Agrega linhas iguais somando os números (via `template` / `numbers`).
@@ -553,6 +871,30 @@ pub fn compute_tree_jewels(
 
     let (radius_grants, radius_unhandled) = apply_radius_also_grant(&sockets, node_positions);
 
+    // Leap: só sockets presentes em hashes/hashes_ex (alocados).
+    let allocated: HashSet<i64> = character
+        .pointer("/passives/hashes")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_i64())
+        .chain(
+            character
+                .pointer("/passives/hashes_ex")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_i64()),
+        )
+        .collect();
+    let keystones_by_name: HashMap<String, i64> = node_positions
+        .iter()
+        .filter(|n| n.kind == "keystone" && !n.name.is_empty())
+        .map(|n| (n.name.clone(), n.id))
+        .collect();
+    let (leap_nodes, leap_rings) =
+        compute_leap_state(&sockets, node_positions, &allocated, &keystones_by_name);
+
     let mut conquered = HashMap::new();
     for j in &timeless_res.jewels {
         let radius = j.radius.unwrap_or(1800.0);
@@ -659,6 +1001,8 @@ pub fn compute_tree_jewels(
         timeless: timeless_res,
         radius_grants,
         radius_unhandled,
+        leap_nodes,
+        leap_rings,
     })
 }
 
@@ -768,18 +1112,21 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 kind: "jewel_socket",
+                            name: String::new(),
             },
             NodePos {
                 id: 2,
                 x: 3.0,
                 y: 4.0, // dist 5
                 kind: "notable",
+                            name: String::new(),
             },
             NodePos {
                 id: 3,
                 x: 6.0,
                 y: 0.0, // dist 6
                 kind: "normal",
+                            name: String::new(),
             },
         ];
         let hit = nodes_in_radius(0.0, 0.0, 5.0, &nodes);
@@ -919,18 +1266,21 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 kind: "jewel_socket",
+                            name: String::new(),
             },
             NodePos {
                 id: 101,
                 x: 10.0,
                 y: 0.0,
                 kind: "normal",
+                            name: String::new(),
             },
             NodePos {
                 id: 102,
                 x: 10.0,
                 y: 0.0,
                 kind: "notable",
+                            name: String::new(),
             },
         ];
         let sockets = vec![SocketJewel {
@@ -961,5 +1311,149 @@ mod tests {
     #[ignore = "requer LUT Militant Faith na BD (não vem no pacote offline)"]
     fn poe1_militant_faith_lut() {
         // Ver BRIEF: saltar se timeless_luts vazio.
+    }
+
+    #[test]
+    fn parse_from_nothing_plain() {
+        let mods = vec![
+            "Passives in Radius of Elemental Equilibrium can be Allocated without being connected to your tree"
+                .into(),
+        ];
+        let p = parse_leap_mods(&mods);
+        assert_eq!(
+            p.from_nothing_keystone.as_deref(),
+            Some("Elemental Equilibrium")
+        );
+        assert!(!p.intuitive_leap);
+    }
+
+    #[test]
+    fn parse_from_nothing_markup_split() {
+        let mods = vec![
+            "Passives in Radius of [passive_keystone_resonance|Resonance] can be Allocated".into(),
+            "without being connected to your tree".into(),
+        ];
+        let p = parse_leap_mods(&mods);
+        assert_eq!(p.from_nothing_keystone.as_deref(), Some("Resonance"));
+    }
+
+    #[test]
+    fn parse_controlled_metamorphosis() {
+        let mods = vec![
+            "Only affects Passives in Medium Ring".into(),
+            "Passives in Radius can be Allocated without being connected to your tree".into(),
+        ];
+        let p = parse_leap_mods(&mods);
+        assert!(p.intuitive_leap);
+        assert_eq!(p.radius_label.as_deref(), Some("Medium Ring"));
+        assert!(p.from_nothing_keystone.is_none());
+        let (inner, outer) = jewel_radius_by_label("Medium Ring").unwrap();
+        assert!(inner > 0.0 && outer > inner);
+    }
+
+    #[test]
+    fn leap_from_nothing_around_keystone() {
+        // socket(0,0) alocado + keystone EE em (100,0); nó no raio Small do KS.
+        let (inner, outer) = jewel_radius_by_label("Small").unwrap();
+        assert_eq!(inner, 0.0);
+        let nodes = [
+            NodePos::new(1, 0.0, 0.0, "jewel_socket"),
+            NodePos {
+                id: 2,
+                x: 100.0,
+                y: 0.0,
+                kind: "keystone",
+                name: "Elemental Equilibrium".into(),
+            },
+            NodePos::new(3, 100.0 + outer * 0.5, 0.0, "notable"), // dentro
+            NodePos::new(4, 100.0 + outer + 50.0, 0.0, "notable"), // fora
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 0,
+            node_id: 1,
+            radius: Some(outer),
+            item: Some(JewelItem {
+                name: "From Nothing".into(),
+                base_type: "Diamond".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Passives in Radius of Elemental Equilibrium can be Allocated without being connected to your tree".into(),
+                ],
+            }),
+        }];
+        let alloc: HashSet<i64> = [1].into_iter().collect();
+        let ks: HashMap<String, i64> = [("Elemental Equilibrium".into(), 2)].into();
+        let (leap, rings) = compute_leap_state(&socks, &nodes, &alloc, &ks);
+        assert!(leap.contains(&3), "in-radius should leap");
+        assert!(!leap.contains(&4), "out of radius needs path");
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].center_id, 2);
+        assert_eq!(rings[0].label, "From Nothing");
+    }
+
+    #[test]
+    fn leap_controlled_metamorphosis_ring() {
+        let (inner, outer) = jewel_radius_by_label("Medium Ring").unwrap();
+        let mid = (inner + outer) * 0.5;
+        let nodes = [
+            NodePos::new(10, 0.0, 0.0, "jewel_socket"),
+            NodePos::new(11, mid, 0.0, "notable"),          // no anel
+            NodePos::new(12, inner * 0.5, 0.0, "notable"), // buraco interior
+            NodePos::new(13, outer + 100.0, 0.0, "notable"), // fora
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 0,
+            node_id: 10,
+            radius: None,
+            item: Some(JewelItem {
+                name: "Controlled Metamorphosis".into(),
+                base_type: "Diamond".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Only affects Passives in Medium Ring".into(),
+                    "Passives in Radius can be Allocated without being connected to your tree"
+                        .into(),
+                ],
+            }),
+        }];
+        let alloc: HashSet<i64> = [10].into_iter().collect();
+        let (leap, _) = compute_leap_state(&socks, &nodes, &alloc, &HashMap::new());
+        assert!(leap.contains(&11));
+        assert!(!leap.contains(&12));
+        assert!(!leap.contains(&13));
+    }
+
+    #[test]
+    fn leap_requires_allocated_socket() {
+        let nodes = [
+            NodePos::new(1, 0.0, 0.0, "jewel_socket"),
+            NodePos {
+                id: 2,
+                x: 0.0,
+                y: 0.0,
+                kind: "keystone",
+                name: "Resonance".into(),
+            },
+            NodePos::new(3, 10.0, 0.0, "notable"),
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 0,
+            node_id: 1,
+            radius: Some(100.0),
+            item: Some(JewelItem {
+                name: "From Nothing".into(),
+                base_type: "Diamond".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Passives in Radius of Resonance can be Allocated without being connected to your tree".into(),
+                ],
+            }),
+        }];
+        let ks = HashMap::from([("Resonance".into(), 2i64)]);
+        let (leap, _) = compute_leap_state(&socks, &nodes, &HashSet::new(), &ks);
+        assert!(leap.is_empty());
     }
 }

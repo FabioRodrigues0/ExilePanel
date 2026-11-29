@@ -149,6 +149,20 @@ pub struct PassiveTree {
     pub radius_unhandled: Vec<String>,
     /// `jewel_icon:{x}` → URL (lazy load no paint quando a cache disco encher).
     jewel_icon_urls: Arc<HashMap<String, String>>,
+    /// Nós alocáveis sem ligação (From Nothing / Controlled Metamorphosis).
+    pub leap_nodes: HashSet<i64>,
+    /// Anéis leap (centro em coords da árvore).
+    pub leap_rings: Vec<LeapRingDraw>,
+}
+
+/// Anel leap p/ o canvas (From Nothing no keystone, CM no socket).
+#[derive(Clone, Debug)]
+pub struct LeapRingDraw {
+    pub x: f32,
+    pub y: f32,
+    pub inner: f32,
+    pub outer: f32,
+    pub from_nothing: bool,
 }
 
 fn to_arc_key(s: Option<String>) -> Option<Arc<str>> {
@@ -421,6 +435,8 @@ impl PassiveTree {
             stats_summary: Vec::new(),
             radius_unhandled: Vec::new(),
             jewel_icon_urls: Arc::new(HashMap::new()),
+            leap_nodes: HashSet::new(),
+            leap_rings: Vec::new(),
         }
     }
 
@@ -679,6 +695,8 @@ impl PassiveTree {
             stats_summary: Vec::new(),
             radius_unhandled: Vec::new(),
             jewel_icon_urls: Arc::new(HashMap::new()),
+            leap_nodes: HashSet::new(),
+            leap_rings: Vec::new(),
         };
         tree.remember_imported();
         // --- jewels --- sockets / timeless / raio / resumo
@@ -688,6 +706,15 @@ impl PassiveTree {
             }
         }
         Ok(tree)
+    }
+
+    /// URLs de ícones de jewel ainda sem ficheiro em cache (p/ prefetch + notify).
+    pub fn pending_jewel_icon_urls(&self) -> Vec<String> {
+        self.jewel_icon_urls
+            .values()
+            .filter(|u| crate::icons::cached(u).is_none())
+            .cloned()
+            .collect()
     }
 
     /// Carrega jewels da personagem, aplica Timeless e prepinta ícones.
@@ -736,6 +763,7 @@ impl PassiveTree {
                     "class_start" => "class_start",
                     _ => "normal",
                 },
+                name: n.name.clone(),
             })
             .collect();
 
@@ -781,19 +809,8 @@ impl PassiveTree {
         let by_pob: HashMap<i64, usize> =
             self.nodes.iter().map(|n| (n.pob_id, n.id)).collect();
 
-        // Prefetch ícones em background (não bloquear o load/render da árvore).
-        let jewel_urls: Vec<String> = state
-            .sockets
-            .iter()
-            .filter_map(|s| s.item.as_ref()?.icon.as_ref())
-            .filter_map(|raw| crate::icons::resolve(raw))
-            .collect();
-        if !jewel_urls.is_empty() {
-            let urls = jewel_urls.clone();
-            std::thread::spawn(move || {
-                let _ = crate::icons::download_all(&urls);
-            });
-        }
+        // Prefetch: o caller (main) faz download + cx.notify(); aqui só
+        // regista URLs. Se já estiverem em disco, carregamos já.
 
         let mut jewel_icon_urls: HashMap<String, String> = HashMap::new();
         for sock in &state.sockets {
@@ -924,7 +941,86 @@ impl PassiveTree {
         self.png_bytes = Arc::new(png_bytes);
         self.sprite_sizes = Arc::new(sprite_sizes);
         self.jewel_icon_urls = Arc::new(jewel_icon_urls);
+        // Leap: recalcular com alocação real (hashes do load + sockets).
+        self.recompute_leap_from_sockets(&state.sockets);
         Ok(())
+    }
+
+    /// Recalcula leap_nodes/rings a partir dos sockets (após alloc/desalloc).
+    fn recompute_leap_from_sockets(&mut self, sockets: &[core::tree_jewels::SocketJewel]) {
+        let positions: Vec<core::tree_jewels::NodePos> = self
+            .nodes
+            .iter()
+            .map(|n| core::tree_jewels::NodePos {
+                id: n.pob_id,
+                x: n.x as f64,
+                y: n.y as f64,
+                kind: match n.raw_type.as_str() {
+                    "notable" => "notable",
+                    "keystone" => "keystone",
+                    "jewel_socket" => "jewel_socket",
+                    "mastery" => "mastery",
+                    "attribute" => "attribute",
+                    "class_start" => "class_start",
+                    _ => "normal",
+                },
+                name: n.name.clone(),
+            })
+            .collect();
+        let keystones: HashMap<String, i64> = self
+            .nodes
+            .iter()
+            .filter(|n| n.node_type == NodeType::Keystone)
+            .map(|n| (n.name.clone(), n.pob_id))
+            .collect();
+        let alloc = self.allocated_set();
+        let (leap, rings) =
+            core::tree_jewels::compute_leap_state(sockets, &positions, &alloc, &keystones);
+        self.leap_nodes = leap;
+        self.leap_rings = rings
+            .into_iter()
+            .map(|r| LeapRingDraw {
+                x: r.x as f32,
+                y: r.y as f32,
+                inner: r.inner as f32,
+                outer: r.outer as f32,
+                from_nothing: r.label == "From Nothing",
+            })
+            .collect();
+    }
+
+    /// Reconstroi sockets a partir do estado nos nós e recalcula leap.
+    pub fn refresh_leap(&mut self) {
+        let mut sockets = Vec::new();
+        for n in &self.nodes {
+            let Some(sj) = &n.socket_jewel else {
+                continue;
+            };
+            // socket_index no icon_key «jewel_icon:{x}»
+            let socket_index = sj
+                .icon_key
+                .as_ref()
+                .and_then(|k| k.strip_prefix("jewel_icon:"))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(-1);
+            sockets.push(core::tree_jewels::SocketJewel {
+                socket_index,
+                node_id: n.pob_id,
+                radius: sj.radius.map(|r| r as f64),
+                item: if sj.empty {
+                    None
+                } else {
+                    Some(core::tree_jewels::JewelItem {
+                        name: sj.name.clone(),
+                        base_type: sj.base_type.clone(),
+                        rarity: sj.rarity.clone(),
+                        icon: sj.icon_url.clone(),
+                        mods: sj.mods.clone(),
+                    })
+                },
+            });
+        }
+        self.recompute_leap_from_sockets(&sockets);
     }
 
     pub fn allocated_set(&self) -> HashSet<i64> {
@@ -943,9 +1039,15 @@ impl PassiveTree {
             core::passive_path::find_start(&self.graph, &alloc, self.class_index);
         let is_add = !n.allocated;
         let pob_ids = if is_add {
-            core::passive_path::add_path(&self.graph, &alloc, n.pob_id)
+            core::passive_path::add_path_ex(&self.graph, &alloc, n.pob_id, &self.leap_nodes)
         } else {
-            core::passive_path::remove_dependents(&self.graph, &alloc, start, n.pob_id)
+            core::passive_path::remove_dependents_ex(
+                &self.graph,
+                &alloc,
+                start,
+                n.pob_id,
+                &self.leap_nodes,
+            )
         };
         let by_pob: HashMap<i64, usize> =
             self.nodes.iter().map(|x| (x.pob_id, x.id)).collect();
@@ -1106,13 +1208,14 @@ impl PassiveTree {
             if Some(n.pob_id) == start {
                 return None;
             }
-            let dep = core::passive_path::remove_dependents(
+            let dep = core::passive_path::remove_dependents_ex(
                 &self.graph,
                 &alloc,
                 start,
                 n.pob_id,
+                &self.leap_nodes,
             );
-            let removed: Vec<i64> = dep
+            let mut removed: Vec<i64> = dep
                 .into_iter()
                 .filter(|id| Some(*id) != start)
                 .collect();
@@ -1123,10 +1226,32 @@ impl PassiveTree {
                     }
                 }
             }
+            // Socket/jewel removido → leap encolhe → órfãos soltos.
+            self.refresh_leap();
+            let start2 =
+                core::passive_path::find_start(&self.graph, &self.allocated_set(), self.class_index);
+            let extra = core::passive_path::prune_unreachable(
+                &self.graph,
+                &self.allocated_set(),
+                start2,
+                &self.leap_nodes,
+            );
+            for id in &extra {
+                if let Some(&li) = by_pob.get(id) {
+                    if let Some(node) = self.nodes.get_mut(li) {
+                        node.allocated = false;
+                    }
+                }
+            }
+            removed.extend(extra);
             Some((Vec::new(), removed))
         } else {
-            let path =
-                core::passive_path::add_path(&self.graph, &alloc, n.pob_id);
+            let path = core::passive_path::add_path_ex(
+                &self.graph,
+                &alloc,
+                n.pob_id,
+                &self.leap_nodes,
+            );
             let mut added = Vec::new();
             for id in path {
                 if alloc.contains(&id) {
@@ -1141,6 +1266,8 @@ impl PassiveTree {
                     }
                 }
             }
+            // Socket alocado pode activar leap.
+            self.refresh_leap();
             Some((added, Vec::new()))
         }
     }
@@ -1234,21 +1361,20 @@ impl PassiveTree {
             }
         }
 
-        // Heatmap: mapa idx→valor; max abs p/ normalizar.
+        // Heatmap: mapa idx→valor; escala = percentil 95 (não o max).
         let heat_map: HashMap<usize, f32> = power_heat
             .map(|rows| rows.iter().copied().collect())
             .unwrap_or_default();
-        let heat_max = heat_map
-            .values()
-            .map(|v| v.abs())
-            .fold(0.0_f32, f32::max);
+        let heat_vals: Vec<f32> = heat_map.values().copied().collect();
+        let heat_scale = core::tree_scan::heat_percentile_scale(&heat_vals, 95.0);
 
-        // (cx, cy, sz, color, icon_key, frame_key, ring, heat)
+        // (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat)
         let mut node_dots: Vec<(
             f32,
             f32,
             f32,
             Hsla,
+            Option<Arc<str>>,
             Option<Arc<str>>,
             Option<Arc<str>>,
             bool,
@@ -1275,21 +1401,26 @@ impl PassiveTree {
             } else {
                 (None, None)
             };
-            // --- jewels --- ícone da jewel no socket
-            if draw_sprites {
-                if let Some(sj) = n.socket_jewel.as_ref().and_then(|s| s.icon_key.clone()) {
-                    ik = Some(sj);
-                }
-            }
+            // Jewel icon fica separado (pinta por cima do frame).
+            let jewel_ik = if draw_sprites {
+                n.socket_jewel
+                    .as_ref()
+                    .filter(|s| !s.empty)
+                    .and_then(|s| s.icon_key.clone())
+            } else {
+                None
+            };
             let ring = preview_set.contains(&n.id);
             // --- power heatmap ---
-            let heat = if heat_max > 0.0 {
+            let heat = if heat_scale > 0.0 {
                 heat_map.get(&n.id).and_then(|&pv| {
                     if pv == 0.0 {
                         return None;
                     }
-                    let k = (pv.abs() / heat_max).min(1.0);
-                    let a = 0.18 + 0.62 * k;
+                    let a = core::tree_scan::heat_alpha(pv.abs(), heat_scale);
+                    if a <= 0.0 {
+                        return None;
+                    }
                     // Alocado: laranja. Não alocado: verde ganho / vermelho perda.
                     Some(if n.allocated {
                         hsla(0.08, 0.95, 0.55, a)
@@ -1302,19 +1433,28 @@ impl PassiveTree {
             } else {
                 None
             };
-            node_dots.push((cx, cy, sz, color, ik, fk, ring, heat));
+            node_dots.push((cx, cy, sz, color, ik, fk, jewel_ik, ring, heat));
         }
 
-        // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado
+        // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado + leap
         let mut radius_rings: Vec<(f32, f32, f32)> = Vec::new();
         let mut conquered_rings: Vec<(f32, f32, f32)> = Vec::new();
         for n in &self.nodes {
             let cx = (n.x - minx) * scale + pad + panx;
             let cy = (n.y - miny) * scale + pad + pany;
             if let Some(sj) = &n.socket_jewel {
-                if let Some(r) = sj.radius {
-                    if r > 0.0 {
-                        radius_rings.push((cx, cy, r * scale));
+                // From Nothing: raio vai no keystone (leap_rings), não no socket.
+                let skip_socket_ring = self
+                    .leap_rings
+                    .iter()
+                    .any(|r| r.from_nothing && sj.mods.iter().any(|m| {
+                        m.to_ascii_lowercase().contains("passives in radius of")
+                    }));
+                if !skip_socket_ring {
+                    if let Some(r) = sj.radius {
+                        if r > 0.0 {
+                            radius_rings.push((cx, cy, r * scale));
+                        }
                     }
                 }
             }
@@ -1323,7 +1463,15 @@ impl PassiveTree {
                 conquered_rings.push((cx, cy, rr));
             }
         }
+        let mut leap_draw: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        for r in &self.leap_rings {
+            let cx = (r.x - minx) * scale + pad + panx;
+            let cy = (r.y - miny) * scale + pad + pany;
+            leap_draw.push((cx, cy, r.inner * scale, r.outer * scale, r.from_nothing));
+        }
         let radius_col = hsla(0.55, 0.35, 0.55, 0.22);
+        let leap_fn_col = hsla(0.78, 0.65, 0.55, 0.55); // violeta distinto
+        let leap_cm_col = hsla(0.45, 0.55, 0.50, 0.50);
         let conquered_col = hsla(0.08, 0.85, 0.55, 0.75);
 
         let line_col = th.line_1;
@@ -1447,7 +1595,7 @@ impl PassiveTree {
                     window.paint_path(p, preview_col);
                 }
 
-                // --- jewels --- anéis de raio (sob os nós)
+                // --- jewels --- anéis de raio (sob os nós) + leap (keystone/CM)
                 for (cx, cy, rr) in &radius_rings {
                     if !vis(*cx, *cy) || *rr < 2.0 {
                         continue;
@@ -1468,25 +1616,44 @@ impl PassiveTree {
                         window.paint_path(p, radius_col);
                     }
                 }
+                for (cx, cy, inner, outer, from_nothing) in &leap_draw {
+                    if !vis(*cx, *cy) || *outer < 2.0 {
+                        continue;
+                    }
+                    let col = if *from_nothing {
+                        leap_fn_col
+                    } else {
+                        leap_cm_col
+                    };
+                    for &(rr, w) in &[(*outer, 2.0_f32), (*inner, 1.5_f32)] {
+                        if rr < 2.0 {
+                            continue;
+                        }
+                        let mut pb = PathBuilder::stroke(px(w));
+                        const SEG: i32 = 56;
+                        for i in 0..=SEG {
+                            let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                            let x = o.x + px(*cx + rr * a.cos());
+                            let y = o.y + px(*cy + rr * a.sin());
+                            if i == 0 {
+                                pb.move_to(point(x, y));
+                            } else {
+                                pb.line_to(point(x, y));
+                            }
+                        }
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, col);
+                        }
+                    }
+                }
 
-                // 3) Ícones + molduras (ou dots se LOD) + anel de preview
-                //    (+ heatmap de power sob o ícone)
-                for (cx, cy, sz, color, icon_key, frame_key, ring, heat) in &node_dots {
+                // 3) Ícones + molduras + jewel por cima + anel heatmap + preview
+                for (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat) in &node_dots {
                     if !vis(*cx, *cy) {
                         continue;
                     }
-                    // --- power heatmap ---
-                    if let Some(hc) = heat {
-                        let rr = (sz * 0.85).max(7.0);
-                        let b = Bounds::new(
-                            point(o.x + px(*cx - rr), o.y + px(*cy - rr)),
-                            size(px(rr * 2.0), px(rr * 2.0)),
-                        );
-                        let mut q = fill(b, *hc);
-                        q.corner_radii = Corners::all(px(rr));
-                        window.paint_quad(q);
-                    }
                     let mut drew = false;
+                    let mut frame_r = sz * 0.7;
                     if let Some(k) = icon_key {
                         if let Some(img) = get_spr(k) {
                             let (hw, _) = half_u(k);
@@ -1509,6 +1676,7 @@ impl PassiveTree {
                                 false,
                             );
                             drew = true;
+                            frame_r = frame_r.max(r);
                         }
                     }
                     if let Some(k) = frame_key {
@@ -1533,6 +1701,28 @@ impl PassiveTree {
                                 false,
                             );
                             drew = true;
+                            frame_r = frame_r.max(fw.max(fh) * 0.5);
+                        }
+                    }
+                    // Jewel: por cima do frame, grande o suficiente dentro do socket.
+                    if let Some(k) = jewel_ik {
+                        if let Some(img) = get_spr(k) {
+                            let diam = (frame_r * 1.55).max(sz * 1.2).max(10.0);
+                            let r = diam * 0.5;
+                            let b = Bounds::new(
+                                point(o.x + px(*cx - r), o.y + px(*cy - r)),
+                                size(px(diam), px(diam)),
+                            );
+                            let _ = window.paint_image(
+                                b,
+                                b,
+                                Corners::all(px(r)),
+                                img,
+                                0,
+                                false,
+                            );
+                            drew = true;
+                            frame_r = frame_r.max(r);
                         }
                     }
                     if !drew {
@@ -1544,6 +1734,26 @@ impl PassiveTree {
                         let mut q = fill(b, *color);
                         q.corner_radii = Corners::all(px(r));
                         window.paint_quad(q);
+                        frame_r = r;
+                    }
+                    // Heatmap: anel (stroke) FORA do ícone — não tapa o sprite.
+                    if let Some(hc) = heat {
+                        let rr = frame_r + 3.0;
+                        let mut pb = PathBuilder::stroke(px(2.5));
+                        const SEG: i32 = 24;
+                        for i in 0..=SEG {
+                            let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                            let x = o.x + px(*cx + rr * a.cos());
+                            let y = o.y + px(*cy + rr * a.sin());
+                            if i == 0 {
+                                pb.move_to(point(x, y));
+                            } else {
+                                pb.line_to(point(x, y));
+                            }
+                        }
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, *hc);
+                        }
                     }
                     if *ring {
                         let rr = (sz * 0.75).max(6.0);

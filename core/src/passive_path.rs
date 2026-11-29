@@ -99,8 +99,23 @@ pub fn find_start(
 
 /// Caminho de nós **não alocados** até ao 1º alocado (inclui `id`).
 /// Se já alocado → `[id]`. Se sem caminho → `[id]`.
+/// Leap nodes (From Nothing / Controlled Metamorphosis): só `[id]` —
+/// PoB2 `AllocNode` não aloca o caminho intermédio.
 pub fn add_path(g: &TreeGraph, allocated: &HashSet<i64>, id: i64) -> Vec<i64> {
+    add_path_ex(g, allocated, id, &HashSet::new())
+}
+
+/// Como [`add_path`], com `leap_nodes` (alocáveis sem ligação).
+pub fn add_path_ex(
+    g: &TreeGraph,
+    allocated: &HashSet<i64>,
+    id: i64,
+    leap_nodes: &HashSet<i64>,
+) -> Vec<i64> {
     if allocated.contains(&id) {
+        return vec![id];
+    }
+    if leap_nodes.contains(&id) {
         return vec![id];
     }
     let mut prev: HashMap<i64, Option<i64>> = HashMap::new();
@@ -149,11 +164,25 @@ pub fn add_path(g: &TreeGraph, allocated: &HashSet<i64>, id: i64) -> Vec<i64> {
 
 /// Nós que ficam desligados se tirares `id` (inclui `id`).
 /// Folha / sem âncora → `[id]`. Não remove o `start`.
+/// Leap nodes alocados são **raízes** (não órfãos). Escolha PoB2: um leap
+/// node NÃO ancora vizinhos — só se mantém a si; nós só ligados a leaps
+/// (sem caminho ao start) são órfãos.
 pub fn remove_dependents(
     g: &TreeGraph,
     allocated: &HashSet<i64>,
     start: Option<i64>,
     id: i64,
+) -> Vec<i64> {
+    remove_dependents_ex(g, allocated, start, id, &HashSet::new())
+}
+
+/// Como [`remove_dependents`], com `leap_nodes` âncora.
+pub fn remove_dependents_ex(
+    g: &TreeGraph,
+    allocated: &HashSet<i64>,
+    start: Option<i64>,
+    id: i64,
+    leap_nodes: &HashSet<i64>,
 ) -> Vec<i64> {
     if Some(id) == start || !allocated.contains(&id) {
         return vec![id];
@@ -215,10 +244,55 @@ pub fn remove_dependents(
     let mut dep = vec![id];
     for (&node, &c) in &comp {
         if c != keep {
+            // Leap nodes são raízes próprias — não órfãos.
+            if leap_nodes.contains(&node) {
+                continue;
+            }
             dep.push(node);
         }
     }
     dep
+}
+
+/// Após o conjunto `leap_nodes` encolher (socket/jewel removido): nós
+/// alocados que já não têm caminho ao `start` e não estão em `leap_nodes`.
+pub fn prune_unreachable(
+    g: &TreeGraph,
+    allocated: &HashSet<i64>,
+    start: Option<i64>,
+    leap_nodes: &HashSet<i64>,
+) -> Vec<i64> {
+    // Reachable from start through allocated edges.
+    let mut reach = HashSet::new();
+    if let Some(s) = start {
+        if allocated.contains(&s) || g.meta.contains_key(&s) {
+            let mut q = VecDeque::new();
+            // Start conta mesmo se não estiver em allocated (class_start).
+            reach.insert(s);
+            q.push_back(s);
+            while let Some(cur) = q.pop_front() {
+                for &nb in g.adj.get(&cur).into_iter().flatten() {
+                    if allocated.contains(&nb) && reach.insert(nb) {
+                        q.push_back(nb);
+                    }
+                }
+            }
+        }
+    }
+    let mut orphan = Vec::new();
+    for &id in allocated {
+        if Some(id) == start {
+            continue;
+        }
+        if leap_nodes.contains(&id) {
+            continue;
+        }
+        if reach.contains(&id) {
+            continue;
+        }
+        orphan.push(id);
+    }
+    orphan
 }
 
 /// Nó que gasta um ponto de passiva (exclui starts / mastery / proxy).
@@ -497,5 +571,57 @@ mod tests {
     fn find_start_by_neighbor() {
         let (g, alloc) = line_graph();
         assert_eq!(find_start(&g, &alloc, None), Some(0));
+    }
+
+    #[test]
+    fn leap_add_path_only_target() {
+        let (g, alloc) = line_graph();
+        let leap: HashSet<i64> = [3].into_iter().collect();
+        // Sem leap: caminho 2+3. Com leap: só 3.
+        let mut normal = add_path(&g, &alloc, 3);
+        normal.sort();
+        assert_eq!(normal, vec![2, 3]);
+        assert_eq!(add_path_ex(&g, &alloc, 3, &leap), vec![3]);
+    }
+
+    #[test]
+    fn leap_node_not_orphan_when_hub_removed() {
+        // start(0)—hub(1)—a(2)
+        //              └—b(3)
+        //              └—leap(9)
+        // Remover hub: a/b órfãos; leap fica (raiz).
+        let mut g = TreeGraph::new();
+        g.add_node(0, meta_start(0));
+        g.add_node(1, meta("normal"));
+        g.add_node(2, meta("notable"));
+        g.add_node(3, meta("notable"));
+        g.add_node(9, meta("notable"));
+        g.add_edge(0, 1);
+        g.add_edge(1, 2);
+        g.add_edge(1, 3);
+        g.add_edge(1, 9);
+        let alloc: HashSet<i64> = [1, 2, 3, 9].into_iter().collect();
+        let leap: HashSet<i64> = [9].into_iter().collect();
+        let start = Some(0);
+        let dep = remove_dependents_ex(&g, &alloc, start, 1, &leap);
+        assert!(dep.contains(&1));
+        assert!(dep.contains(&2) || dep.contains(&3)); // pelo menos um ramo órfão
+        assert!(!dep.contains(&9), "leap node is a root");
+    }
+
+    #[test]
+    fn prune_after_socket_removes_loose_leap() {
+        let mut g = TreeGraph::new();
+        g.add_node(0, meta_start(0));
+        g.add_node(1, meta("normal"));
+        g.add_node(9, meta("notable"));
+        g.add_edge(0, 1);
+        let alloc: HashSet<i64> = [1, 9].into_iter().collect();
+        // Sem leap (socket tirado): 9 órfão.
+        let mut o = prune_unreachable(&g, &alloc, Some(0), &HashSet::new());
+        o.sort();
+        assert_eq!(o, vec![9]);
+        // Com leap: fica.
+        assert!(prune_unreachable(&g, &alloc, Some(0), &[9].into_iter().collect()).is_empty());
     }
 }
