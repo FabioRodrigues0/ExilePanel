@@ -7,8 +7,8 @@
 - `app-gpui/src/main.rs` — hunks: `jewel_selects` / `stash_jewel_cands`, `apply_jewel_edit` (relink + `tree_for_char=None`), recolha de jewels no scan de stash, sync no Items
 
 ## Commits
-- Core + main hunks entraram em `a021a5a` (commit docs do Agente A que apanhou o index)
-- UI Items: este commit
+- Core + main hunks: `a021a5a` (index apanhado pelo docs do Agente A)
+- UI Items: `35fd462`
 
 ## Verificação
 - `cargo test --lib account::jewel_edit` — 6 ok
