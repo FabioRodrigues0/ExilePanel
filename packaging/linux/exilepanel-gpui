@@ -1,0 +1,22 @@
+#!/bin/sh
+# Launcher local do binário GPUI. Preferência: build release, senão debug.
+# As variáveis de display só são preenchidas se ainda não existirem (ex. atalho
+# do ambiente de trabalho).
+
+export DISPLAY="${DISPLAY:-:0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
+
+BIN_RELEASE="${EXILEPANEL_BIN:-$HOME/.cache/exilepanel-target/release/app-gpui}"
+BIN_DEBUG="$HOME/.cache/exilepanel-target/debug/app-gpui"
+
+if [ -x "$BIN_RELEASE" ]; then
+  exec "$BIN_RELEASE" "$@"
+elif [ -x "$BIN_DEBUG" ]; then
+  exec "$BIN_DEBUG" "$@"
+fi
+
+echo "app-gpui não encontrado. Compila primeiro:" >&2
+echo "  distrobox enter exilepanel-dev -- bash -lc 'export PATH=\$HOME/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin:\$PATH; export CARGO_TARGET_DIR=\$HOME/.cache/exilepanel-target; cd /var/home/fabio/Documents/ExilePanel/ExilePanel/app-gpui && cargo build --release'" >&2
+exit 1
