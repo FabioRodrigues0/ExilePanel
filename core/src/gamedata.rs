@@ -44,6 +44,30 @@ pub struct BaseCache(
     pub Mutex<std::collections::HashMap<(String, String, i64), std::sync::Arc<crate::calc::CalcResult>>>,
 );
 
+/// Cache de overrides Timeless/GGG/manual por personagem (p/ node power).
+/// Invalidar no recalc / edit / troca de jewel (junto com `BaseCache`).
+#[derive(Default)]
+pub struct NodeOverrideCache(
+    pub Mutex<
+        std::collections::HashMap<
+            (String, String),
+            std::sync::Arc<std::collections::HashMap<i64, crate::timeless::NodeOverride>>,
+        >,
+    >,
+);
+
+impl NodeOverrideCache {
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+impl BaseCache {
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
 pub fn base_calc(
     cache: &BaseCache,
     conn: &Connection,
@@ -59,6 +83,40 @@ pub fn base_calc(
     let b = std::sync::Arc::new(crate::calc::calculate(conn, game_db, game, name, ws)?);
     cache.0.lock().unwrap().insert(key, b.clone());
     Ok(b)
+}
+
+/// Overrides merged por personagem (GGG > manual > Timeless). Uma vez por
+/// `(game, name)` até `NodeOverrideCache::clear`.
+pub fn character_node_overrides(
+    cache: &NodeOverrideCache,
+    user_conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    name: &str,
+) -> Result<
+    std::sync::Arc<std::collections::HashMap<i64, crate::timeless::NodeOverride>>,
+    String,
+> {
+    let key = (game.to_string(), name.to_string());
+    if let Some(o) = cache.0.lock().unwrap().get(&key) {
+        return Ok(o.clone());
+    }
+    let saved = crate::account::character::load_character(user_conn, game, name)?
+        .ok_or_else(|| format!("build '{name}' não importada"))?;
+    let ruthless = saved.data["ruthless"].as_bool().unwrap_or(false);
+    let (version, _) = pick_version(game_db, game, ruthless)?;
+    let lut = crate::timeless::LutCache::default();
+    let map = crate::tree_jewels::merged_overrides_for_character(
+        game_db,
+        user_conn,
+        &lut,
+        game,
+        &version,
+        &saved.data,
+    )?;
+    let arc = std::sync::Arc::new(map);
+    cache.0.lock().unwrap().insert(key, arc.clone());
+    Ok(arc)
 }
 
 #[derive(Serialize)]
@@ -1174,6 +1232,7 @@ pub type SkillRef = (Option<i64>, Option<String>, Option<String>);
 
 pub fn node_power_compute(
     cache: &BaseCache,
+    overrides: &NodeOverrideCache,
     conn: &Connection,
     game_db: &Connection,
     game: &str,
@@ -1189,11 +1248,27 @@ pub fn node_power_compute(
     }
     let base = base_calc(cache, conn, game_db, game, name, ws)?;
     let tv = tree_version_of(conn, game, name);
+    // Remoção: exclude usa character_mod_lines (já com Timeless do link).
+    // Adição: stats ORIGINAIS ignoravam Timeless — usar overrides merged.
+    let ovr = if add.is_empty() {
+        None
+    } else {
+        Some(character_node_overrides(overrides, conn, game_db, game, name)?)
+    };
     let exclude: Vec<(String, String)> = remove.iter().map(|id| ("node".to_string(), id.to_string())).collect();
     let mut added = crate::calc::Extra::default();
     for &node_id in add {
+        let original = node_stat_texts(game_db, game, node_id, tv.as_deref());
+        let Some(texts) = crate::tree_jewels::stats_for_power_add(
+            ovr.as_deref().unwrap_or(&std::collections::HashMap::new()),
+            &original,
+            node_id,
+        ) else {
+            // PoE2 notable seed-dependent: sem delta mensurável.
+            continue;
+        };
         added.nodes.push(node_id);
-        for raw in &node_stat_texts(game_db, game, node_id, tv.as_deref()) {
+        for raw in &texts {
             let text = clean(raw);
             if text.trim().is_empty() {
                 continue;
@@ -1202,6 +1277,10 @@ pub fn node_power_compute(
             let vals = serde_json::to_string(&numbers(&text)).unwrap_or_else(|_| "[]".into());
             added.rows.push(("node".into(), node_id.to_string(), "passive".into(), text, tpl, vals));
         }
+    }
+    // Só adds seed-dependent (filtrados) e sem removes → sem delta.
+    if added.nodes.is_empty() && exclude.is_empty() {
+        return Ok(vec![]);
     }
     let with = crate::calc::calculate_ex_added(conn, game_db, game, name, ws, &exclude, &added)?;
     let (g, n, p) = match skill.0 {
@@ -1915,5 +1994,79 @@ mod contrib_tests {
         assert!(d.iter().any(|x| x.stat == "Life"), "Life global deve aparecer");
         // Não deve haver stats de skill pois a skill não existe.
         assert!(!d.iter().any(|x| x.stat == "CombinedDPS"));
+    }
+}
+
+#[cfg(test)]
+mod timeless_node_power_tests {
+    use super::*;
+    use rusqlite::Connection;
+    use std::path::PathBuf;
+
+    fn user_db() -> Option<Connection> {
+        let home = std::env::var_os("HOME")?;
+        let p = PathBuf::from(home).join(".local/share/com.exilepanel.app/exilepanel.db");
+        Connection::open(p).ok()
+    }
+
+    fn game_db() -> Option<Connection> {
+        let home = std::env::var_os("HOME")?;
+        let p = PathBuf::from(home).join(".local/share/com.exilepanel.admin/exilepanel-admin.db");
+        Connection::open(p).ok()
+    }
+
+    /// ChillieBlock: EE (39085) sob Glorious Vanity → Corrupted Soul.
+    /// Confirma que `character_node_overrides` / `stats_for_power_add` usam
+    /// as linhas convertidas (≠ Elemental Equilibrium / Exposure).
+    #[test]
+    #[ignore = "precisa das DBs locais do utilizador + Admin"]
+    fn chillieblock_ee_override_is_corrupted_soul() {
+        let user = user_db().expect("user db");
+        let game = game_db().expect("game/admin db");
+        let cache = NodeOverrideCache::default();
+        let ovr = character_node_overrides(&cache, &user, &game, "poe1", "ChillieBlock")
+            .expect("overrides");
+        let o = ovr
+            .get(&39085)
+            .expect("node 39085 deve ter override Timeless");
+        assert!(
+            o.name.to_lowercase().contains("corrupted")
+                || o.stats.iter().any(|s| s.to_lowercase().contains("energy shield")),
+            "override deve ser Corrupted Soul, got name={:?} stats={:?}",
+            o.name,
+            o.stats
+        );
+        assert!(
+            !o.stats.iter().any(|s| s.to_lowercase().contains("exposure")),
+            "não deve manter stats de Elemental Equilibrium: {:?}",
+            o.stats
+        );
+        let original = node_stat_texts(&game, "poe1", 39085, None);
+        assert!(
+            original.iter().any(|s| s.to_lowercase().contains("exposure")
+                || s.to_lowercase().contains("elemental")),
+            "sanity: original EE tem Exposure/Elemental"
+        );
+        let for_add = crate::tree_jewels::stats_for_power_add(&ovr, &original, 39085)
+            .expect("não é seed-dependent");
+        assert_eq!(for_add, o.stats);
+        assert_ne!(for_add, original);
+    }
+
+    #[test]
+    fn pending_notable_skips_delta_rows() {
+        let mut ovr = std::collections::HashMap::new();
+        ovr.insert(
+            42,
+            crate::timeless::NodeOverride {
+                name: "pending".into(),
+                stats: vec!["x".into()],
+                added: vec![],
+                replaced: false,
+                icon: None,
+                kind: Some("pending_notable".into()),
+            },
+        );
+        assert!(crate::tree_jewels::stats_for_power_add(&ovr, &["orig".into()], 42).is_none());
     }
 }

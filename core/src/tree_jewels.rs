@@ -1100,6 +1100,106 @@ pub fn summarize_tree_stats(
     aggregate_stat_lines(all)
 }
 
+fn kind_static(s: &str) -> &'static str {
+    match s {
+        "notable" => "notable",
+        "keystone" => "keystone",
+        "jewel_socket" => "jewel_socket",
+        "mastery" => "mastery",
+        "attribute" => "attribute",
+        "class_start" => "class_start",
+        "ascendancy_start" => "ascendancy_start",
+        "proxy" => "proxy",
+        "only_image" => "only_image",
+        _ => "normal",
+    }
+}
+
+/// Posições + tipo dos nós (p/ marcar pending PoE2 sem PassiveTree na UI).
+pub fn load_node_positions(
+    game_conn: &Connection,
+    game: &str,
+    version: &str,
+) -> Result<Vec<NodePos>, String> {
+    let mut stmt = game_conn
+        .prepare(
+            r#"SELECT n.node_id, l.x, l.y, COALESCE(n.node_type, ''), COALESCE(n.name, '')
+               FROM passive_nodes n
+               JOIN tree_layout_nodes l
+                 ON l.game = n.game AND l.tree_version = n.tree_version AND l.node_id = n.node_id
+               WHERE n.game = ?1 AND n.tree_version = ?2"#,
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map((game, version), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, x, y, kind, name) = row.map_err(|e| e.to_string())?;
+        out.push(NodePos {
+            id,
+            x,
+            y,
+            kind: kind_static(&kind),
+            name,
+        });
+    }
+    Ok(out)
+}
+
+/// Overrides merged (GGG `skill_overrides` > user manual > Timeless calculado),
+/// com notables PoE2 seed-dependent marcados `pending_notable`.
+/// Usado pelo node power/delta para nós **não alocados** (os alocados já
+/// entram via `character_mod_lines` do link).
+pub fn merged_overrides_for_character(
+    game_conn: &Connection,
+    user_conn: &Connection,
+    cache: &timeless::LutCache,
+    game: &str,
+    version: &str,
+    character: &JsonValue,
+) -> Result<HashMap<i64, NodeOverride>, String> {
+    let mut timeless_res = timeless::compute(game_conn, cache, game, version, character)?;
+    let manual = load_user_overrides(user_conn, game, &timeless_res.jewels)?;
+    let ggg = ggg_overrides(character);
+    if game == "poe2" {
+        let positions = load_node_positions(game_conn, game, version)?;
+        let sockets = load_sockets(game_conn, game, version, character)?;
+        let pools = notable_pools(game_conn, game).unwrap_or_default();
+        mark_pending_notables(
+            &mut timeless_res,
+            &sockets,
+            &positions,
+            &pools,
+            &ggg,
+            &manual,
+        );
+    }
+    Ok(merge_overrides(ggg, manual, timeless_res.overrides))
+}
+
+/// Stats a usar ao **adicionar** um nó no delta. `None` = depende do seed
+/// (PoE2 notable sem override) → sem delta.
+pub fn stats_for_power_add(
+    overrides: &HashMap<i64, NodeOverride>,
+    original: &[String],
+    node_id: i64,
+) -> Option<Vec<String>> {
+    match overrides.get(&node_id) {
+        Some(o) if o.kind.as_deref() == Some("pending_notable") => None,
+        Some(o) => Some(o.stats.clone()),
+        None => Some(original.to_vec()),
+    }
+}
+
 /// Re-export do parse de conquista p/ testes externos.
 pub fn parse_conquest_line(game: &str, line: &str) -> Option<(i64, String)> {
     timeless::parse_conquest_pub(game, line)
@@ -1182,6 +1282,41 @@ mod tests {
         assert!(o.replaced);
         assert_eq!(o.stats, stats);
         assert_eq!(o.name, "Tribute");
+    }
+
+    #[test]
+    fn stats_for_power_add_precedence_and_seed_dependent() {
+        let mut ovr = HashMap::new();
+        ovr.insert(
+            1,
+            NodeOverride {
+                name: "Corrupted Soul".into(),
+                stats: vec!["Gain 15% of Maximum Life as Extra Maximum Energy Shield".into()],
+                added: vec![],
+                replaced: true,
+                icon: None,
+                kind: Some("keystone".into()),
+            },
+        );
+        ovr.insert(
+            2,
+            NodeOverride {
+                name: "pending".into(),
+                stats: vec!["depends".into()],
+                added: vec![],
+                replaced: false,
+                icon: None,
+                kind: Some("pending_notable".into()),
+            },
+        );
+        let original = vec!["Elemental Equilibrium".into()];
+        let got = stats_for_power_add(&ovr, &original, 1).unwrap();
+        assert!(got[0].contains("Energy Shield"));
+        assert!(stats_for_power_add(&ovr, &original, 2).is_none());
+        assert_eq!(
+            stats_for_power_add(&ovr, &original, 99).unwrap(),
+            original
+        );
     }
 
     #[test]

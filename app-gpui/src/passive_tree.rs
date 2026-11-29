@@ -1233,6 +1233,21 @@ impl PassiveTree {
         self.pan.y = (self.viewport_h - used_h) * 0.5;
     }
 
+    /// Centra a vista num nó (pob_id). Devolve o índice local se encontrado.
+    pub fn center_on_pob_id(&mut self, pob_id: i64) -> Option<usize> {
+        let idx = self.nodes.iter().position(|n| n.pob_id == pob_id)?;
+        let n = &self.nodes[idx];
+        let (minx, miny, scale, pad) = self.fit_params();
+        if scale <= 1e-6 {
+            return Some(idx);
+        }
+        let sx = (n.x - minx) * scale + pad;
+        let sy = (n.y - miny) * scale + pad;
+        self.pan.x = self.viewport_w * 0.5 - sx;
+        self.pan.y = self.viewport_h * 0.5 - sy;
+        Some(idx)
+    }
+
     /// Origem do canvas em coords de janela (p/ tooltip local).
     pub fn canvas_origin(&self) -> (f32, f32) {
         self.layout

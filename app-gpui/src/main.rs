@@ -140,6 +140,8 @@ struct ExileApp {
     tree_power_cache: HashMap<String, ContribLoad>,
     /// Base partilhada entre pedidos de power no hover.
     tree_power_base: Arc<core::gamedata::BaseCache>,
+    /// Overrides Timeless/GGG/manual por personagem (node power).
+    tree_power_overrides: Arc<core::gamedata::NodeOverrideCache>,
     /// Geração do debounce 150 ms (descarta settles antigos).
     tree_hover_settle_gen: u64,
     /// Geração do scan F2 (partilha `gamedata::SCAN_GEN`).
@@ -1186,6 +1188,7 @@ impl ExileApp {
             tree_preview: None,
             tree_power_cache: HashMap::new(),
             tree_power_base: Arc::new(core::gamedata::BaseCache::default()),
+            tree_power_overrides: Arc::new(core::gamedata::NodeOverrideCache::default()),
             tree_hover_settle_gen: 0,
             tree_scan_id: 0,
             tree_scan_done: 0,
@@ -2152,6 +2155,8 @@ impl ExileApp {
         // batem com a build atual).
         self.contrib_cache.clear();
         self.tree_power_cache.clear();
+        self.tree_power_base.clear();
+        self.tree_power_overrides.clear();
         self.invalidate_read_models();
         // Candidatos a support ficam desactualizados com a nova build.
         self.cancel_support_cand();
@@ -2559,6 +2564,7 @@ impl ExileApp {
         let ws = 0i64;
         let skill: gamedata::SkillRef = (None, None, None);
         let base = self.tree_power_base.clone();
+        let overrides = self.tree_power_overrides.clone();
 
         self.tree_power_cache
             .insert(key.clone(), ContribLoad::Calculating);
@@ -2571,7 +2577,7 @@ impl ExileApp {
                 let conn = core::db::open_file(auth::user_db_path())?;
                 let game_db = core::db::open_file(auth::game_db_path())?;
                 gamedata::node_power_compute(
-                    &base, &conn, &game_db, &game, &name, &add, &remove, &skill, ws,
+                    &base, &overrides, &conn, &game_db, &game, &name, &add, &remove, &skill, ws,
                 )
             })();
             if let Ok(mut g) = worker_slot.lock() {
@@ -2731,6 +2737,7 @@ impl ExileApp {
 
         let game = auth::game();
         let base = self.tree_power_base.clone();
+        let overrides = self.tree_power_overrides.clone();
         let batch_size = 16usize;
         // Canal: lotes → UI  (scan, done, total, finished, results)
         type ScanChunk = (
@@ -2800,7 +2807,7 @@ impl ExileApp {
                         format!("rem:{id}")
                     };
                     let res = gamedata::node_power_compute(
-                        &base, &conn, &game_db, &game, &name, &a, &r, &skill, ws,
+                        &base, &overrides, &conn, &game_db, &game, &name, &a, &r, &skill, ws,
                     );
                     if let Err(ref e) = res {
                         eprintln!("[tree_scan] node_power {key}: {e}");
@@ -3600,6 +3607,8 @@ impl ExileApp {
         self.tree_hover_pos = None;
         self.tree_preview = None;
         self.tree_power_cache.clear();
+        self.tree_power_base.clear();
+        self.tree_power_overrides.clear();
         self.tree_scan_id = 0;
         self.tree_scan_done = 0;
         self.tree_scan_total = 0;
@@ -3631,6 +3640,33 @@ impl ExileApp {
         });
         self.start_tree_power_scan(cx);
         self.prefetch_tree_jewel_icons(cx);
+        // Dev: EXILEPANEL_DEBUG_TREE_HOVER=<pob_node_id> → simula hover + centra.
+        self.apply_debug_tree_hover(cx);
+    }
+
+    /// Gancho de captura: `EXILEPANEL_DEBUG_TREE_HOVER=<pob_node_id>`.
+    fn apply_debug_tree_hover(&mut self, cx: &mut Context<Self>) {
+        let Ok(raw) = std::env::var("EXILEPANEL_DEBUG_TREE_HOVER") else {
+            return;
+        };
+        let Ok(pob_id) = raw.trim().parse::<i64>() else {
+            eprintln!("[debug] EXILEPANEL_DEBUG_TREE_HOVER inválido: {raw}");
+            return;
+        };
+        // Fit primeiro se viewport já conhecido; senão centre_on após paint.
+        self.passive_tree.apply_fit_if_pending();
+        let Some(idx) = self.passive_tree.center_on_pob_id(pob_id) else {
+            eprintln!("[debug] nó {pob_id} não encontrado na árvore");
+            return;
+        };
+        self.hovered_node = Some(idx);
+        let (vw, vh) = self
+            .passive_tree
+            .painted_viewport()
+            .unwrap_or((800.0, 600.0));
+        self.tree_hover_pos = Some((vw.max(100.0) * 0.55, vh.max(100.0) * 0.35));
+        self.schedule_tree_power_for(idx, cx);
+        cx.notify();
     }
 
     fn start_tree_load(&mut self, ch: Option<String>, cx: &mut Context<Self>) {
@@ -4625,6 +4661,7 @@ impl ExileApp {
 
         // --- jewels --- nó conquistado (Timeless)
         if let Some(c) = &n.conquered {
+            let allocated = n.allocated;
             let mut panel = div()
                 .absolute()
                 .left(px(lx))
@@ -4674,6 +4711,14 @@ impl ExileApp {
                             .child(format!("• {name}")),
                     );
                 }
+                panel = panel.child(
+                    div()
+                        .mt_2()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .text_size(px(11.0))
+                        .child("Delta: — (depende do seed)"),
+                );
             } else {
                 for s in n.stats.iter().take(12) {
                     panel = panel.child(
@@ -4684,6 +4729,44 @@ impl ExileApp {
                             .text_size(px(11.0))
                             .child(s.clone()),
                     );
+                }
+                // Delta com stats convertidas (mesmo caminho que nós normais).
+                if let Some((pob_ids, _, is_add)) = self.passive_tree.hover_path(idx) {
+                    let single_key = if is_add {
+                        Self::tree_power_key(true, &[n.pob_id])
+                    } else {
+                        Self::tree_power_key(false, &[n.pob_id])
+                    };
+                    let single_state = self.tree_power_state(&single_key);
+                    let single_header = if allocated {
+                        "Tirar só este nó:"
+                    } else {
+                        "Alocar só este nó:"
+                    };
+                    panel = panel.child(
+                        div()
+                            .mt_2()
+                            .child(contrib_block(th, single_header, &single_state)),
+                    );
+                    let count = pob_ids.len();
+                    if count > 1 {
+                        let path_key = if is_add {
+                            Self::tree_power_key(true, &pob_ids)
+                        } else {
+                            Self::tree_power_key(false, &pob_ids)
+                        };
+                        let path_state = self.tree_power_state(&path_key);
+                        let path_header = if allocated {
+                            format!("Ao clicar: remove {count} nós:")
+                        } else {
+                            format!("Ao clicar: aloca o caminho ({count} pontos):")
+                        };
+                        panel = panel.child(
+                            div()
+                                .mt_2()
+                                .child(contrib_block(th, &path_header, &path_state)),
+                        );
+                    }
                 }
             }
             return Some(panel);
@@ -5348,6 +5431,8 @@ impl Render for ExileApp {
                                         this.passive_tree.click_allocate(idx)
                                     {
                                         this.tree_power_cache.clear();
+                                        this.tree_power_base.clear();
+                                        this.tree_power_overrides.clear();
                                         this.persist_tree_alloc(&added, &removed, cx);
                                         this.hovered_node = Some(idx);
                                         let (ox, oy) = this.passive_tree.canvas_origin();
@@ -5421,6 +5506,8 @@ impl Render for ExileApp {
                                             let (added, removed) =
                                                 this.passive_tree.reset_to_imported();
                                             this.tree_power_cache.clear();
+                                            this.tree_power_base.clear();
+                                            this.tree_power_overrides.clear();
                                             this.persist_tree_alloc(&added, &removed, cx);
                                             this.start_tree_power_scan(cx);
                                             cx.notify();
