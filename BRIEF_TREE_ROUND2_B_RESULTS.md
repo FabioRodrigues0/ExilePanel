@@ -6,6 +6,10 @@
 - `app-gpui/src/items_screen.rs` — secção «Jewels da árvore» (Select por socket, Vazio, ItemTip, cinzento se não alocado)
 - `app-gpui/src/main.rs` — hunks: `jewel_selects` / `stash_jewel_cands`, `apply_jewel_edit` (relink + `tree_for_char=None`), recolha de jewels no scan de stash, sync no Items
 
+## Commits
+- Core + main hunks entraram em `a021a5a` (commit docs do Agente A que apanhou o index)
+- UI Items: este commit
+
 ## Verificação
 - `cargo test --lib account::jewel_edit` — 6 ok
 - `cargo build` (app-gpui) — ok

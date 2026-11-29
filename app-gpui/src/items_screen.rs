@@ -1155,7 +1155,9 @@ fn render_equipar_tab(
     th: &Theme,
     game: &str,
     slot_selects: &HashMap<String, Entity<Select>>,
-    _cx: &mut Context<ExileApp>,
+    jewel_rows: &[core::account::jewel_edit::JewelSocketRow],
+    jewel_selects: &HashMap<String, Entity<Select>>,
+    cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let mut col = div().flex().flex_col().gap_0p5();
 
@@ -1205,6 +1207,234 @@ fn render_equipar_tab(
         }
 
         col = col.child(row);
+    }
+
+    col = col.child(render_tree_jewels_section(th, jewel_rows, jewel_selects, cx));
+    col.into_any_element()
+}
+
+/// ItemView mínimo a partir duma candidata (p/ ItemTip).
+fn item_view_from_cand(c: &core::account::jewel_edit::JewelCand) -> ItemView {
+    ItemView {
+        item_id: c.id.clone(),
+        slot: Some("PassiveJewels".into()),
+        rarity: Some(c.rarity.clone()),
+        name: Some(c.name.clone()),
+        base_type: Some(c.base_type.clone()),
+        ilvl: c.raw.get("ilvl").and_then(|v| v.as_i64()),
+        quality: None,
+        corrupted: c.raw.get("corrupted").and_then(|v| v.as_bool()).unwrap_or(false),
+        icon: c.icon.clone(),
+        properties: Vec::new(),
+        requirements: Vec::new(),
+        mods: c
+            .mods
+            .iter()
+            .enumerate()
+            .map(|(i, t)| ModLineView {
+                line_index: i as i64,
+                kind: "explicit".into(),
+                text: t.clone(),
+                template: t.clone(),
+                values: "[]".into(),
+                active: true,
+            })
+            .collect(),
+        container: "jewels".into(),
+        x: c.raw.get("x").and_then(|v| v.as_i64()),
+    }
+}
+
+/// Fingerprint dos sockets/candidatas de jewel — evita re-sync a cada frame.
+fn jewel_selects_fingerprint(
+    rows: &[core::account::jewel_edit::JewelSocketRow],
+    cands: &[core::account::jewel_edit::JewelCand],
+) -> String {
+    let mut s = String::new();
+    for r in rows {
+        s.push_str(&format!(
+            "{}:{}:{};",
+            r.socket_index,
+            r.allocated as u8,
+            r.jewel.as_ref().map(|j| j.id.as_str()).unwrap_or("")
+        ));
+    }
+    s.push('|');
+    let mut ids: Vec<&str> = cands.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    for id in ids {
+        s.push_str(id);
+        s.push(',');
+    }
+    s
+}
+
+/// Cria / actualiza os `Select` por socket de jewel.
+pub(crate) fn sync_jewel_selects(
+    app: &mut ExileApp,
+    rows: &[core::account::jewel_edit::JewelSocketRow],
+    cands: &[core::account::jewel_edit::JewelCand],
+    cx: &mut Context<ExileApp>,
+) {
+    let fp = jewel_selects_fingerprint(rows, cands);
+    if fp == app.jewel_selects_fp && !app.jewel_selects.is_empty() {
+        return;
+    }
+    app.jewel_selects_fp = fp;
+    let theme = app.theme.clone();
+
+    let mut opts: Vec<SelectOption> = vec![SelectOption::new(
+        core::account::jewel_edit::EMPTY_JEWEL_ID,
+        "Vazio",
+    )];
+    // Dedup por id (socketed + stash).
+    let mut seen = std::collections::HashSet::new();
+    for c in cands {
+        if seen.insert(c.id.clone()) {
+            let mut opt = SelectOption::new(c.id.clone(), c.name.clone());
+            opt = opt.with_rarity(c.rarity.clone());
+            opts.push(opt);
+        }
+    }
+
+    for row in rows {
+        let key = format!("Jewel#{}", row.socket_index);
+        let selected = row
+            .jewel
+            .as_ref()
+            .map(|j| j.id.clone())
+            .unwrap_or_else(|| core::account::jewel_edit::EMPTY_JEWEL_ID.to_string());
+        let socket_index = row.socket_index;
+        let allocated = row.allocated;
+
+        if let Some(sel) = app.jewel_selects.get(&key).cloned() {
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_options(opts.clone(), cx);
+                s.set_selected(selected, cx);
+            });
+        } else {
+            let sel = Select::new(cx);
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme.clone());
+                s.set_placeholder("Vazio");
+                s.set_options(opts.clone(), cx);
+                s.set_selected(selected, cx);
+            });
+            let _ = allocated; // UI cinzenta; edição de draft continua permitida.
+            cx.subscribe(&sel, move |app, _sel, ev, cx| {
+                let SelectEvent::Changed(item_id) = ev;
+                let iid = item_id.trim().to_string();
+                app.jewel_selects_fp.clear();
+                app.apply_jewel_edit(socket_index, Some(iid), cx);
+            })
+            .detach();
+            app.jewel_selects.insert(key, sel);
+        }
+    }
+}
+
+/// Secção «Jewels da árvore»: uma linha por socket.
+fn render_tree_jewels_section(
+    th: &Theme,
+    rows: &[core::account::jewel_edit::JewelSocketRow],
+    jewel_selects: &HashMap<String, Entity<Select>>,
+    cx: &mut Context<ExileApp>,
+) -> AnyElement {
+    let mut col = div().flex().flex_col().gap_0p5().mt_3();
+    col = col.child(
+        div()
+            .text_color(th.ramp_3)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .pb_1()
+            .child("JEWELS DA ÁRVORE"),
+    );
+
+    if rows.is_empty() {
+        return col
+            .child(
+                div()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child("Sem sockets de jewel nesta árvore."),
+            )
+            .into_any_element();
+    }
+
+    let host = cx.entity();
+    for row in rows {
+        let key = format!("Jewel#{}", row.socket_index);
+        let muted = !row.allocated;
+        let label = format!("Socket {}", row.socket_index + 1);
+        let tip_cand = row.jewel.clone();
+
+        let mut row_el = div()
+            .id(SharedString::from(format!("jewel-sock-{}", row.socket_index)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_xs()
+            .bg(if muted { th.bg_0 } else { th.bg_1 })
+            .border_1()
+            .border_color(th.line_0)
+            .opacity(if muted { 0.55 } else { 1.0 });
+
+        // Ícone da jewel actual (ou placeholder).
+        let ico = item_ico(th, tip_cand.as_ref().and_then(|c| c.icon.as_deref()), 28.0, 28.0);
+        row_el = row_el.child(ico);
+
+        row_el = row_el.child(
+            div()
+                .w(px(72.0))
+                .flex_shrink_0()
+                .text_color(if muted { th.ramp_3 } else { th.ramp_2 })
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(SharedString::from(label)),
+        );
+
+        if let Some(sel) = jewel_selects.get(&key) {
+            let sock = row.socket_index;
+            let mut sel_wrap = div()
+                .id(SharedString::from(format!("jewel-sel-{sock}")))
+                .flex_1()
+                .min_w(px(140.0))
+                .child(sel.clone());
+            if let Some(c) = tip_cand {
+                let tip_it = item_view_from_cand(&c);
+                let tip_th = th.clone();
+                let host_obs = host.clone();
+                sel_wrap = sel_wrap.tooltip(move |_w, app| {
+                    app.new(|cx| {
+                        ItemTip::new(
+                            tip_it.clone(),
+                            tip_th.clone(),
+                            None,
+                            "",
+                            Some(host_obs.clone()),
+                            cx,
+                        )
+                    })
+                    .into()
+                });
+            }
+            row_el = row_el.child(sel_wrap);
+        } else {
+            row_el = row_el.child(
+                div()
+                    .flex_1()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(12.0))
+                    .child("…"),
+            );
+        }
+
+        col = col.child(row_el);
     }
 
     col.into_any_element()
@@ -1396,6 +1626,8 @@ pub fn render(
     selected: Option<String>,
     items_subtab: u8,
     slot_selects: &HashMap<String, Entity<Select>>,
+    jewel_selects: &HashMap<String, Entity<Select>>,
+    jewel_rows: &[core::account::jewel_edit::JewelSocketRow],
     sel_contrib: Option<ContribState>,
     upgrades: &crate::stash_screen::UpgradesLoad,
     stash_tabs: &crate::stash_screen::TabsLoad,
@@ -1497,8 +1729,15 @@ pub fn render(
 
     // Conteúdo da aba ativa
     if items_subtab == 0 {
-        // ABA "Equipar": ui::Select por slot
-        listcol = listcol.child(render_equipar_tab(th, game, slot_selects, cx));
+        // ABA "Equipar": ui::Select por slot + jewels da árvore
+        listcol = listcol.child(render_equipar_tab(
+            th,
+            game,
+            slot_selects,
+            jewel_rows,
+            jewel_selects,
+            cx,
+        ));
     } else {
         // ABA "Disponíveis": lista legível do pool (movida daqui)
         listcol = listcol.child(render_disponiveis_tab(th, &items, &selected, cx));
