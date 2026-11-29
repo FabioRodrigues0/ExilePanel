@@ -54,7 +54,7 @@
 - `cargo build` (app-gpui) verde — app **não** lançada
 
 ## Commit
-`(preencher após commit)`
+`d01363401de46a8e618b856ab8fcc15074669d76`
 
 ## Limitações
 - Personagens PoE2 **já importadas** antes deste fix ainda têm activas
