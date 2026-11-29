@@ -152,6 +152,44 @@ fn item_by_id<'a>(items: &'a [ItemView], id: &str) -> Option<&'a ItemView> {
     items.iter().find(|it| it.item_id == id)
 }
 
+/// Jewel actual **neste socket** (fonte de verdade), não a opção hovered.
+fn jewel_current_in_socket(
+    app: &ExileApp,
+    socket_index: i64,
+) -> (String, String, Vec<String>) {
+    let empty = core::account::jewel_edit::EMPTY_JEWEL_ID;
+    if let Some(j) = app
+        .vc_jewel_rows
+        .as_ref()
+        .and_then(|rows| rows.iter().find(|r| r.socket_index == socket_index))
+        .and_then(|r| r.jewel.as_ref())
+    {
+        return (j.id.clone(), j.name.clone(), j.mods.clone());
+    }
+    (empty.to_string(), "Vazio".into(), Vec::new())
+}
+
+fn jewel_label_mods_by_id(app: &ExileApp, id: &str) -> (String, Vec<String>) {
+    let empty = core::account::jewel_edit::EMPTY_JEWEL_ID;
+    if id.is_empty() || id == empty {
+        return ("Vazio".into(), Vec::new());
+    }
+    if let Some(j) = app
+        .vc_jewel_rows
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.jewel.as_ref())
+        .find(|j| j.id == id)
+    {
+        return (j.name.clone(), j.mods.clone());
+    }
+    if let Some(c) = app.stash_jewel_cands.iter().find(|c| c.id == id) {
+        return (c.name.clone(), c.mods.clone());
+    }
+    (id.to_string(), Vec::new())
+}
+
 /// Cores FIXAS do jogo p/ o tooltip de item (NÃO vêm do theme — o tooltip
 /// replica a caixa de item do PoE, como o price-check; não devem mudar com o
 /// tema, nota do user).
@@ -1176,7 +1214,7 @@ pub(crate) fn sync_slot_selects(
                 scope.clone(),
                 cx,
             );
-            cx.subscribe(&sel, move |app, _sel, ev, cx| {
+            cx.subscribe(&sel, move |app, sel, ev, cx| {
                 match ev {
                     SelectEvent::Changed(item_id) => {
                         let item_id = item_id.trim().to_string();
@@ -1195,9 +1233,24 @@ pub(crate) fn sync_slot_selects(
                     }
                     SelectEvent::Hovered(Some(option_id)) => {
                         let items = app.vc_items.clone().unwrap_or_default();
+                        // Actual = o que ocupa o slot (nunca a opção hovered).
+                        // Cruza com selected() do Select como fallback de id.
                         let cur = items.iter().find(|it| item_occupies(it, &def_for_occ));
-                        let cur_label = cur.map(|it| it.label()).unwrap_or_else(|| "—".into());
-                        let cur_mods = cur.map(item_mod_texts).unwrap_or_default();
+                        let selected_id = sel.read(cx).selected().to_string();
+                        let current_id = cur
+                            .map(|it| it.item_id.clone())
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or(selected_id);
+                        let cur_label = cur
+                            .map(|it| it.label())
+                            .or_else(|| {
+                                item_by_id(&items, &current_id).map(|it| it.label())
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        let cur_mods = cur
+                            .map(item_mod_texts)
+                            .or_else(|| item_by_id(&items, &current_id).map(item_mod_texts))
+                            .unwrap_or_default();
                         let opt = item_by_id(&items, option_id);
                         let opt_label = opt
                             .map(|it| it.label())
@@ -1206,6 +1259,7 @@ pub(crate) fn sync_slot_selects(
                         app.schedule_select_preview(
                             core::select_preview::PreviewContext::Slot,
                             scope_sub.clone(),
+                            current_id,
                             option_id.clone(),
                             cur_label,
                             opt_label,
@@ -1411,7 +1465,7 @@ pub(crate) fn sync_jewel_selects(
                 cx,
             );
             let _ = allocated; // UI cinzenta; edição de draft continua permitida.
-            cx.subscribe(&sel, move |app, _sel, ev, cx| {
+            cx.subscribe(&sel, move |app, sel, ev, cx| {
                 match ev {
                     SelectEvent::Changed(item_id) => {
                         let iid = item_id.trim().to_string();
@@ -1419,37 +1473,19 @@ pub(crate) fn sync_jewel_selects(
                         app.apply_jewel_edit(socket_index, Some(iid), cx);
                     }
                     SelectEvent::Hovered(Some(option_id)) => {
-                        let rows = app.vc_jewel_rows.clone().unwrap_or_default();
-                        let cur = rows
-                            .iter()
-                            .find(|r| r.socket_index == socket_index)
-                            .and_then(|r| r.jewel.as_ref());
-                        let cur_label = cur
-                            .map(|j| j.name.clone())
-                            .unwrap_or_else(|| "Vazio".into());
-                        let cur_mods = cur.map(|j| j.mods.clone()).unwrap_or_default();
+                        // Actual = jewel no socket (vc_jewel_rows), NUNCA a opção.
+                        // selected() só confirma; se divergir, manda o socket.
+                        let (current_id, cur_label, cur_mods) =
+                            jewel_current_in_socket(app, socket_index);
+                        // selected() deve bater com o socket; se o select ainda
+                        // não sincronizou, manda sempre o socket (não a opção).
+                        let _ = sel.read(cx).selected();
                         let (opt_label, opt_mods) =
-                            if option_id == core::account::jewel_edit::EMPTY_JEWEL_ID {
-                                ("Vazio".into(), Vec::new())
-                            } else {
-                                let cand = app
-                                    .stash_jewel_cands
-                                    .iter()
-                                    .find(|c| c.id == *option_id)
-                                    .or_else(|| {
-                                        rows.iter()
-                                            .filter_map(|r| r.jewel.as_ref())
-                                            .find(|j| j.id == *option_id)
-                                    });
-                                (
-                                    cand.map(|c| c.name.clone())
-                                        .unwrap_or_else(|| option_id.clone()),
-                                    cand.map(|c| c.mods.clone()).unwrap_or_default(),
-                                )
-                            };
+                            jewel_label_mods_by_id(app, option_id);
                         app.schedule_select_preview(
                             core::select_preview::PreviewContext::Jewel,
                             scope.clone(),
+                            current_id,
                             option_id.clone(),
                             cur_label,
                             opt_label,

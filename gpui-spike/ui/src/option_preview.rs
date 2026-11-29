@@ -3,6 +3,9 @@
 //! Mostra cabeçalho «Se trocares A por B», linhas de delta verde/vermelho, e
 //! comparação lado-a-lado de mods (estilo `ItemTip`). Dados puros vêm do
 //! caller (`core::select_preview`); este ficheiro só renderiza.
+//!
+//! Texto com wrap (`whitespace_normal`) e largura mínima generosa para não
+//! cortar mods à direita.
 
 use gpui::{div, prelude::*, px, IntoElement, SharedString};
 
@@ -34,9 +37,10 @@ pub fn option_preview(theme: &Theme, data: &OptionPreviewData) -> impl IntoEleme
         .flex()
         .flex_col()
         .gap_1()
-        .min_w(px(260.0))
-        .max_w(px(420.0))
-        .max_h(px(360.0))
+        .w(px(380.0))
+        .min_w(px(300.0))
+        .max_w(px(460.0))
+        .max_h(px(400.0))
         .overflow_y_scroll()
         .px_2()
         .py_1p5()
@@ -52,6 +56,7 @@ pub fn option_preview(theme: &Theme, data: &OptionPreviewData) -> impl IntoEleme
         div()
             .text_color(th.fg_0)
             .text_size(px(12.0))
+            .whitespace_normal()
             .child(SharedString::from(data.header.clone())),
     );
 
@@ -95,16 +100,20 @@ fn mod_compare_block(theme: &Theme, data: &OptionPreviewData) -> impl IntoElemen
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .text_color(th.ramp_3)
                     .text_size(px(10.5))
-                    .child(SharedString::from(truncate_label(&data.current_label))),
+                    .whitespace_normal()
+                    .child(SharedString::from(data.current_label.clone())),
             )
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .text_color(th.ramp_3)
                     .text_size(px(10.5))
-                    .child(SharedString::from(truncate_label(&data.option_label))),
+                    .whitespace_normal()
+                    .child(SharedString::from(data.option_label.clone())),
             ),
     );
 
@@ -121,8 +130,10 @@ fn mod_compare_block(theme: &Theme, data: &OptionPreviewData) -> impl IntoElemen
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .text_color(cur_color)
                         .text_size(px(11.0))
+                        .whitespace_normal()
                         .child(SharedString::from(
                             row.current.clone().unwrap_or_default(),
                         )),
@@ -130,8 +141,10 @@ fn mod_compare_block(theme: &Theme, data: &OptionPreviewData) -> impl IntoElemen
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .text_color(opt_color)
                         .text_size(px(11.0))
+                        .whitespace_normal()
                         .child(SharedString::from(
                             row.option.clone().unwrap_or_default(),
                         )),
@@ -140,17 +153,6 @@ fn mod_compare_block(theme: &Theme, data: &OptionPreviewData) -> impl IntoElemen
     }
 
     block
-}
-
-fn truncate_label(s: &str) -> String {
-    let t = s.trim();
-    if t.chars().count() <= 28 {
-        t.to_string()
-    } else {
-        let mut out: String = t.chars().take(27).collect();
-        out.push('…');
-        out
-    }
 }
 
 /// Atalho: estado Pending com cabeçalho já conhecido.
@@ -178,19 +180,5 @@ pub fn ready_from_entries(
         current_label: current.to_string(),
         option_label: option.to_string(),
         mod_rows,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncate_short_and_long() {
-        assert_eq!(truncate_label("abc"), "abc");
-        let long = "abcdefghijklmnopqrstuvwxyz0123456789";
-        let t = truncate_label(long);
-        assert!(t.ends_with('…'));
-        assert!(t.chars().count() <= 28);
     }
 }

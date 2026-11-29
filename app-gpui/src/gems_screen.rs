@@ -1056,6 +1056,27 @@ pub(crate) fn sync_support_swap_selects(
                         app.support_swap_selects_fp.clear();
                     }
                     SelectEvent::Hovered(Some(option_id)) => {
+                        // Actual = support neste (group, position), capturado na
+                        // criação do select — NÃO o candidato hovered.
+                        // current_id = geid do support actual (se conhecido).
+                        let current_geid = app
+                            .vc_gem_groups
+                            .as_ref()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|g| g.supports())
+                            .find(|s| s.group == group && s.position == position)
+                            .and_then(|s| s.granted_effect_id.clone())
+                            .unwrap_or_else(|| format!("cur:{group}:{position}"));
+                        let cur_label = app
+                            .vc_gem_groups
+                            .as_ref()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|g| g.supports())
+                            .find(|s| s.group == group && s.position == position)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| cur_name_sub.clone());
                         let c = match &app.support_cand {
                             SupportCandState::Ready { mode, list }
                                 if swap_mode_matches(mode, group, position) =>
@@ -1075,10 +1096,11 @@ pub(crate) fn sync_support_swap_selects(
                         app.schedule_select_preview(
                             core::select_preview::PreviewContext::GemSwap,
                             scope.clone(),
+                            current_geid,
                             option_id.clone(),
-                            cur_name_sub.clone(),
+                            cur_label.clone(),
                             opt_label,
-                            vec![cur_name_sub.clone()],
+                            vec![cur_label],
                             vec![c.map(|x| x.name.clone()).unwrap_or_default()],
                             cx,
                         );

@@ -135,10 +135,14 @@ impl ExileApp {
     }
 
     /// Debounce ~120 ms no hover → cálculo em background.
+    ///
+    /// `current_id` = o que está **realmente** no slot/socket (nunca o id da
+    /// opção hovered). Se `current_id == option_id`, não calcula (já seleccionado).
     pub(crate) fn schedule_select_preview(
         &mut self,
         ctx: core::select_preview::PreviewContext,
         scope: String,
+        current_id: String,
         option_id: String,
         current_label: String,
         option_label: String,
@@ -146,16 +150,27 @@ impl ExileApp {
         option_mods: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        let empty = core::account::jewel_edit::EMPTY_JEWEL_ID;
         let version = self.select_preview_version;
         let key = core::select_preview::cache_key(ctx, &scope, &option_id, version);
         if self.select_preview_cache.contains_key(&key) {
             cx.notify();
             return;
         }
-        let header = core::select_preview::preview_header(
+        let same = core::select_preview::is_same_choice(&current_id, &option_id, empty);
+        let (current_label, option_label) = core::select_preview::disambiguate_labels(
+            &current_id,
+            &current_label,
+            &option_id,
+            &option_label,
+            empty,
+        );
+        let removing = core::select_preview::normalize_choice_id(&option_id, empty).is_empty();
+        let header = core::select_preview::preview_header_ex(
             &current_label,
             &option_label,
-            option_id == core::account::jewel_edit::EMPTY_JEWEL_ID,
+            removing,
+            same,
         );
         let mod_rows: Vec<PreviewModRow> =
             core::select_preview::compare_mod_lines(&current_mods, &option_mods)
@@ -165,6 +180,22 @@ impl ExileApp {
                     option: r.option,
                 })
                 .collect();
+
+        // Já seleccionado: mostra cabeçalho sem disparar calc (delta seria 0).
+        if same {
+            self.select_preview_cache.insert(
+                key,
+                SelectPreviewLoad::Empty {
+                    header,
+                    current_label,
+                    option_label,
+                    mod_rows,
+                },
+            );
+            cx.notify();
+            return;
+        }
+
         self.select_preview_cache.insert(
             key.clone(),
             SelectPreviewLoad::Calculating {
@@ -348,6 +379,10 @@ impl ExileApp {
     }
 
     /// Gancho `EXILEPANEL_DEBUG_SELECT_PREVIEW=<contexto>:<option_index>`.
+    ///
+    /// Select estável: primeira chave ordenada (`Jewel#0`, `Jewel#1`, … /
+    /// slots / gem keys). O índice N é a opção N **desse** select (0 = primeira
+    /// linha do menu, tipicamente «Vazio» nos jewels).
     pub(crate) fn apply_select_preview_debug(&mut self, cx: &mut Context<Self>) {
         if self.select_preview_debug_done {
             return;
@@ -366,21 +401,27 @@ impl ExileApp {
         };
         self.select_preview_debug_done = true;
         let sel = match ctx {
-            core::select_preview::PreviewContext::Slot => {
-                self.slot_selects.values().next().cloned()
-            }
+            core::select_preview::PreviewContext::Slot => first_select_by_key(&self.slot_selects),
             core::select_preview::PreviewContext::Jewel => {
-                self.jewel_selects.values().next().cloned()
+                first_select_by_key(&self.jewel_selects)
             }
             core::select_preview::PreviewContext::GemSwap
             | core::select_preview::PreviewContext::GemAdd => {
-                self.support_swap_selects.values().next().cloned()
+                first_select_by_key(&self.support_swap_selects)
             }
         };
         if let Some(sel) = sel {
             sel.update(cx, |s, cx| s.debug_open_preview(idx, cx));
         }
     }
+}
+
+fn first_select_by_key(
+    map: &std::collections::HashMap<String, gpui::Entity<ui::Select>>,
+) -> Option<gpui::Entity<ui::Select>> {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    keys.first().and_then(|k| map.get(*k).cloned())
 }
 
 /// Liga o callback de preview num Select acabado de criar / já existente.

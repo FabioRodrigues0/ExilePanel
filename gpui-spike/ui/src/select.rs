@@ -395,7 +395,8 @@ impl Render for Select {
                 }
             }
 
-            // Preview ao lado do menu (direita). Não altera o layout do trigger.
+            // Preview ao lado do menu. `snap_to_window` garante que menu+preview
+            // cabem na janela (desloca se necessário).
             let preview_el = if has_preview {
                 hovered_id.as_ref().and_then(|hid| {
                     self.option_preview
@@ -406,16 +407,21 @@ impl Render for Select {
                 None
             };
 
-            let mut floating = div().flex().flex_row().items_start().gap_1().child(menu);
+            let mut floating = div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .child(menu);
             if let Some(prev) = preview_el {
-                floating = floating.child(div().mt(px(2.0)).child(prev));
+                floating = floating.child(div().mt(px(2.0)).flex_shrink_0().child(prev));
             }
 
             root = root.child(
                 deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(px(12.))
                         .child(floating),
                 )
                 .with_priority(1),
