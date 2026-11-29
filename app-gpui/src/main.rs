@@ -185,6 +185,8 @@ struct ExileApp {
     league_input: Option<Entity<TextEdit>>,
     /// Settings: dropdown de ligas oficiais (API trade).
     league_select: Option<Entity<Select>>,
+    /// Settings: dropdown de idioma (en/pt).
+    language_select: Option<Entity<Select>>,
     /// Cache em memória das ligas por jogo (poe1 / poe2).
     leagues_cache_poe1: Option<Vec<LeagueInfo>>,
     leagues_cache_poe2: Option<Vec<LeagueInfo>>,
@@ -1221,6 +1223,7 @@ impl ExileApp {
             api_list_open: false,
             league_input: None,
             league_select: None,
+            language_select: None,
             leagues_cache_poe1: None,
             leagues_cache_poe2: None,
             leagues_load: LeaguesLoad::Idle,
@@ -4186,6 +4189,53 @@ impl ExileApp {
         self.save_settings();
     }
 
+    fn language_select_options(current: &str) -> Vec<SelectOption> {
+        let mut opts = vec![
+            SelectOption::new("en", "English"),
+            SelectOption::new("pt", "Português"),
+        ];
+        if !current.is_empty() && !opts.iter().any(|o| o.id == current) {
+            opts.push(SelectOption::new(current.to_string(), current.to_string()));
+        }
+        opts
+    }
+
+    /// Cria o Select de idioma uma vez; nas entradas seguintes só actualiza
+    /// tema e selecção (set_selected com o mesmo id não fecha o menu).
+    fn sync_language_select(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme.clone();
+        let lang = self.settings.language.clone();
+        if let Some(sel) = self.language_select.clone() {
+            sel.update(cx, |s, cx| {
+                s.set_theme(theme);
+                s.set_selected(lang, cx);
+            });
+            return;
+        }
+        let opts = Self::language_select_options(&lang);
+        let sel = Select::new(cx);
+        sel.update(cx, |s, cx| {
+            s.set_theme(theme);
+            s.set_placeholder("Idioma…");
+            s.set_options(opts, cx);
+            s.set_selected(lang, cx);
+        });
+        cx.subscribe(&sel, |app, _sel, ev, cx| {
+            let SelectEvent::Changed(id) = ev else {
+                return;
+            };
+            let lang = id.trim().to_string();
+            if lang.is_empty() || app.settings.language == lang {
+                return;
+            }
+            app.settings.language = lang;
+            app.save_settings();
+            cx.notify();
+        })
+        .detach();
+        self.language_select = Some(sel);
+    }
+
     fn leagues_cache_for(&self, game: &str) -> Option<&Vec<LeagueInfo>> {
         if game == "poe1" {
             self.leagues_cache_poe1.as_ref()
@@ -4507,16 +4557,31 @@ impl ExileApp {
                 cx,
                 |app| app.settings.price_check_enabled = !app.settings.price_check_enabled,
             ))
-            .child(toggle_row(
-                "set-lang",
-                "Idioma",
-                self.settings.language.clone(),
-                cx,
-                |app| {
-                    app.settings.language =
-                        if app.settings.language == "en" { "pt".into() } else { "en".into() };
-                },
-            ))
+            .child({
+                let lang_control: AnyElement = match &self.language_select {
+                    Some(sel) => sel.clone().into_any_element(),
+                    None => div()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .child(self.settings.language.clone())
+                        .into_any_element(),
+                };
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px_2()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(th.line_0)
+                    .child(
+                        div()
+                            .text_color(th.ramp_2)
+                            .font_family(FONT)
+                            .child("Idioma"),
+                    )
+                    .child(div().w(px(240.0)).child(lang_control))
+            })
             .child({
                 let league_control: AnyElement = match &self.leagues_load {
                     LeaguesLoad::Loading | LeaguesLoad::Idle => {
@@ -4581,7 +4646,7 @@ impl ExileApp {
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child("Clica Jogo/Price-check/Idioma p/ alternar (grava já). Liga: dropdown das ligas oficiais (fallback texto se o fetch falhar). Hotkey: só leitura."),
+                    .child("Clica Jogo/Price-check p/ alternar (grava já). Idioma e liga: dropdown (liga: fallback texto se o fetch falhar). Hotkey: só leitura."),
             )
     }
 
@@ -5183,6 +5248,7 @@ impl Render for ExileApp {
                 self.league_input = Some(input);
             }
             self.ensure_leagues_loaded(cx);
+            self.sync_language_select(cx);
         }
         // Caixa de pesquisa da lista de personagens da conta (quando carregada).
         if cur == "Builds"
