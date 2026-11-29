@@ -227,6 +227,9 @@ pub struct ParsedLeap {
 }
 
 /// Parse das 3 variantes do brief (+ radius label).
+///
+/// Aceita PoE2 («Passives in Radius of X…») e PoE1 («Passive Skills in Radius of X…»),
+/// ignora linhas sobrantes (ex. «Passage») e markup `[id|Nome]`.
 pub fn parse_leap_mods(mods: &[String]) -> ParsedLeap {
     let text = normalize_jewel_mod_text(mods);
     let lower = text.to_ascii_lowercase();
@@ -236,13 +239,16 @@ pub fn parse_leap_mods(mods: &[String]) -> ParsedLeap {
         radius_label: None,
     };
 
-    // "Passives in radius of X can be allocated without being connected…"
-    // (às vezes partido em 2 linhas — `normalize` já juntou).
-    if let Some(rest) = lower
-        .split("passives in radius of ")
+    // PoE1: "Passive Skills in Radius of X…" — tentar antes de "Passives…"
+    // para não confundir com substring parcial.
+    // PoE2: "Passives in Radius of X can be allocated without being connected…"
+    // (às vezes partido em 2 linhas — `normalize` já juntou; linhas extra tipo
+    // «Passage» ficam depois de «can be allocated» e são ignoradas).
+    let rest = lower
+        .split("passive skills in radius of ")
         .nth(1)
-        .or_else(|| lower.split("passives in radius of\n").nth(1))
-    {
+        .or_else(|| lower.split("passives in radius of ").nth(1));
+    if let Some(rest) = rest {
         let name_part = rest
             .split(" can be allocated")
             .next()
@@ -259,8 +265,14 @@ pub fn parse_leap_mods(mods: &[String]) -> ParsedLeap {
         }
     }
 
-    if lower.contains("passives in radius can be allocated without being connected") {
-        out.intuitive_leap = true;
+    if lower.contains("passives in radius can be allocated without being connected")
+        || lower.contains("passive skills in radius can be allocated without being connected")
+    {
+        // Intuitive Leap / Controlled Metamorphosis — sem keystone nomeado.
+        // Se já captámos From Nothing / Impossible Escape, não marcar como IL.
+        if out.from_nothing_keystone.is_none() {
+            out.intuitive_leap = true;
+        }
     }
 
     for label in [
@@ -318,20 +330,24 @@ pub fn compute_leap_state(
             continue;
         }
 
-        // Raio: label do mod → tabela; senão jewel_data/socket.radius (disco).
+        // Raio:
+        // 1) label do mod (Controlled Metamorphosis) → tabela PoB2 + mult 1.2
+        // 2) `jewel_data[x].radius` da GGG (PoE1 Impossible Escape = 960; sem mult)
+        // 3) From Nothing PoE2 sem radius → Small × 1.2
+        // NÃO aplicar o mult 1.2 do PoE2 sobre o radius GGG do PoE1.
         let (inner, outer) = parsed
             .radius_label
             .as_deref()
             .and_then(jewel_radius_by_label)
+            .or_else(|| sock.radius.map(|r| (0.0, r)))
             .or_else(|| {
-                // From Nothing Diamond default = Small (PoB Generated.lua).
+                // From Nothing Diamond default = Small (PoB2 Generated.lua).
                 if parsed.from_nothing_keystone.is_some() {
                     jewel_radius_by_label("Small")
                 } else {
                     None
                 }
             })
-            .or_else(|| sock.radius.map(|r| (0.0, r)))
             .unwrap_or((0.0, 1800.0));
 
         if let Some(ks_name) = &parsed.from_nothing_keystone {
@@ -1103,6 +1119,8 @@ pub fn apply_poe2_abyss_small(is_attribute: bool, abyss_small_stats: &[String]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+    use std::path::PathBuf;
 
     #[test]
     fn radius_includes_border() {
@@ -1455,5 +1473,174 @@ mod tests {
         let ks = HashMap::from([("Resonance".into(), 2i64)]);
         let (leap, _) = compute_leap_state(&socks, &nodes, &HashSet::new(), &ks);
         assert!(leap.is_empty());
+    }
+
+    /// String real da Impossible Escape do Fábio (ChillieBlock, PoE1).
+    #[test]
+    fn parse_poe1_impossible_escape_real_mod() {
+        let mods = vec![
+            "Passive Skills in Radius of [elemental_equilibrium1177|Elemental Equilibrium] can be Allocated"
+                .into(),
+            "without being connected to your tree".into(),
+            "Passage".into(),
+        ];
+        // Também aceita a forma single-string com \\n (como vem do explicitMods).
+        let mods_joined = vec![
+            "Passive Skills in Radius of [elemental_equilibrium1177|Elemental Equilibrium] can be Allocated\nwithout being connected to your tree\nPassage"
+                .into(),
+        ];
+        for mods in [&mods, &mods_joined] {
+            let p = parse_leap_mods(mods);
+            assert_eq!(
+                p.from_nothing_keystone.as_deref(),
+                Some("Elemental Equilibrium"),
+                "PoE1 Impossible Escape deve extrair o keystone"
+            );
+            assert!(!p.intuitive_leap);
+        }
+    }
+
+    #[test]
+    fn leap_poe1_impossible_escape_uses_jewel_data_radius_no_poe2_mult() {
+        // radius GGG = 960 (PoE1); PoE2 Small×1.2 = 1200 — NÃO deve usar 1200.
+        let radius = 960.0;
+        let poe2_small = jewel_radius_by_label("Small").unwrap().1;
+        assert!((poe2_small - 1200.0).abs() < 1e-6);
+        assert!(poe2_small > radius);
+
+        let nodes = [
+            NodePos::new(60735, 0.0, 0.0, "jewel_socket"),
+            NodePos {
+                id: 39085,
+                x: 100.0,
+                y: 0.0,
+                kind: "keystone",
+                name: "Elemental Equilibrium".into(),
+            },
+            NodePos::new(3, 100.0 + radius * 0.5, 0.0, "notable"), // dentro 960
+            NodePos::new(4, 100.0 + radius + 50.0, 0.0, "notable"), // fora 960, dentro 1200
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 4,
+            node_id: 60735,
+            radius: Some(radius),
+            item: Some(JewelItem {
+                name: "Impossible Escape".into(),
+                base_type: "Viridian Jewel".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Passive Skills in Radius of [elemental_equilibrium1177|Elemental Equilibrium] can be Allocated\nwithout being connected to your tree\nPassage"
+                        .into(),
+                ],
+            }),
+        }];
+        let alloc: HashSet<i64> = [60735].into_iter().collect();
+        let ks: HashMap<String, i64> = [("Elemental Equilibrium".into(), 39085)].into();
+        let (leap, rings) = compute_leap_state(&socks, &nodes, &alloc, &ks);
+        assert!(leap.contains(&3), "nó no raio 960 deve ser leap");
+        assert!(
+            !leap.contains(&4),
+            "nó além de 960 não deve saltar (mesmo que caiba no Small×1.2 PoE2)"
+        );
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].center_id, 39085);
+        assert!((rings[0].outer - radius).abs() < 1e-6);
+        assert_eq!(rings[0].keystone_name.as_deref(), Some("Elemental Equilibrium"));
+    }
+
+    #[test]
+    fn leap_poe1_case_insensitive_keystone_lookup() {
+        let nodes = [
+            NodePos::new(1, 0.0, 0.0, "jewel_socket"),
+            NodePos {
+                id: 39085,
+                x: 0.0,
+                y: 0.0,
+                kind: "keystone",
+                name: "Elemental Equilibrium".into(),
+            },
+            NodePos::new(3, 10.0, 0.0, "notable"),
+        ];
+        let socks = vec![SocketJewel {
+            socket_index: 0,
+            node_id: 1,
+            radius: Some(100.0),
+            item: Some(JewelItem {
+                name: "Impossible Escape".into(),
+                base_type: "Viridian Jewel".into(),
+                rarity: "Unique".into(),
+                icon: None,
+                mods: vec![
+                    "Passive Skills in Radius of elemental equilibrium can be Allocated without being connected to your tree"
+                        .into(),
+                ],
+            }),
+        }];
+        let alloc: HashSet<i64> = [1].into_iter().collect();
+        // Mapa com casing diferente do parse.
+        let ks: HashMap<String, i64> = [("Elemental Equilibrium".into(), 39085)].into();
+        let (leap, rings) = compute_leap_state(&socks, &nodes, &alloc, &ks);
+        assert!(leap.contains(&3));
+        assert_eq!(rings[0].center_id, 39085);
+    }
+
+    /// Integração opcional: ChillieBlock na user DB + gamedata.db no disco.
+    #[test]
+    #[ignore = "requer user DB (~/.local/share/...) + gamedata.db no disco"]
+    fn chillieblock_impossible_escape_integration() {
+        let user_path = dirs_next_home()
+            .join(".local/share/com.exilepanel.app/exilepanel.db");
+        let game_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../src-tauri/resources/gamedata.db");
+        if !user_path.exists() || !game_path.exists() {
+            return;
+        }
+        let user = Connection::open(&user_path).unwrap();
+        let game = Connection::open(&game_path).unwrap();
+        let data: JsonValue = {
+            let raw: String = user
+                .query_row(
+                    "SELECT data FROM characters WHERE game='poe1' AND name='ChillieBlock'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("ChillieBlock");
+            serde_json::from_str(&raw).unwrap()
+        };
+        let version = game
+            .query_row(
+                "SELECT tree_version FROM passive_tree_versions WHERE game='poe1' AND is_latest=1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap();
+        let sockets = load_sockets(&game, "poe1", &version, &data).unwrap();
+        let sock = sockets
+            .iter()
+            .find(|s| s.socket_index == 4)
+            .expect("socket 4");
+        assert!(sock.item.as_ref().unwrap().name.contains("Impossible Escape"));
+        assert_eq!(sock.radius, Some(960.0));
+        let parsed = parse_leap_mods(&sock.item.as_ref().unwrap().mods);
+        assert_eq!(
+            parsed.from_nothing_keystone.as_deref(),
+            Some("Elemental Equilibrium")
+        );
+        // Keystone id na game DB.
+        let ee_id: i64 = game
+            .query_row(
+                "SELECT node_id FROM passive_nodes WHERE game='poe1' AND name='Elemental Equilibrium' AND node_type='keystone' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ee_id, 39085);
+    }
+
+    fn dirs_next_home() -> PathBuf {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 }

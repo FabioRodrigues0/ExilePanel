@@ -68,8 +68,10 @@ pub fn list_jewel_sockets(
         .unwrap_or_else(|| if game == "poe2" { "0_5".into() } else { "3_29".into() });
     let sockets = crate::tree_jewels::load_sockets(game_conn, game, &version, &saved.data)?;
     let allocated = allocated_node_ids(&saved.data);
+    // Só sockets alocados na árvore (sem linhas cinzentas dos vazios/não alocados).
     Ok(sockets
         .into_iter()
+        .filter(|s| allocated.contains(&s.node_id))
         .map(|s| {
             let jewel = s.item.map(|it| {
                 // raw completo a partir do array jewels[]
@@ -102,7 +104,7 @@ pub fn list_jewel_sockets(
             JewelSocketRow {
                 socket_index: s.socket_index,
                 node_id: s.node_id,
-                allocated: allocated.contains(&s.node_id),
+                allocated: true,
                 jewel,
             }
         })
@@ -527,17 +529,39 @@ mod tests {
         crate::account::character::save_character(&user, "poe2", &saved.data).unwrap();
 
         let rows = list_jewel_sockets(&user, &game, "poe2", "Hero").unwrap();
-        assert_eq!(rows.len(), 3);
-        assert!(rows[0].allocated);
+        // hashes = [100, 200] → sockets 0 e 1; socket 2 (300) omitido.
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.allocated));
         assert_eq!(rows[0].jewel.as_ref().unwrap().name, "Bramble");
-        assert!(!rows[2].allocated);
-        assert!(rows[2].jewel.is_none());
+        assert!(rows[1].jewel.is_none());
 
         // Remover.
         apply_jewel_to_data(&mut saved.data, 0, None).unwrap();
         crate::account::character::save_character(&user, "poe2", &saved.data).unwrap();
         let rows = list_jewel_sockets(&user, &game, "poe2", "Hero").unwrap();
         assert!(rows[0].jewel.is_none());
+    }
+
+    #[test]
+    fn list_jewel_sockets_only_allocated() {
+        let user = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&user).unwrap();
+        let game = Connection::open_in_memory().unwrap();
+        seed_tree(&game);
+        // Só socket 1 (node 200) alocado.
+        let data = char_json(
+            json!([{
+                "id": "j1", "name": "OnlyOne", "baseType": "Ruby", "rarity": "Normal",
+                "x": 1, "inventoryId": "PassiveJewels"
+            }]),
+            vec![200],
+        );
+        crate::account::character::save_character(&user, "poe2", &data).unwrap();
+        let rows = list_jewel_sockets(&user, &game, "poe2", "Hero").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].socket_index, 1);
+        assert!(rows[0].allocated);
+        assert_eq!(rows[0].jewel.as_ref().unwrap().name, "OnlyOne");
     }
 
     #[test]

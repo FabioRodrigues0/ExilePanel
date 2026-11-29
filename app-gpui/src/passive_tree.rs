@@ -1443,13 +1443,14 @@ impl PassiveTree {
             let cx = (n.x - minx) * scale + pad + panx;
             let cy = (n.y - miny) * scale + pad + pany;
             if let Some(sj) = &n.socket_jewel {
-                // From Nothing: raio vai no keystone (leap_rings), não no socket.
-                let skip_socket_ring = self
-                    .leap_rings
-                    .iter()
-                    .any(|r| r.from_nothing && sj.mods.iter().any(|m| {
-                        m.to_ascii_lowercase().contains("passives in radius of")
-                    }));
+                // From Nothing / Impossible Escape: raio vai no keystone
+                // (leap_rings), não no socket. PoE1 = «Passive Skills in Radius of».
+                let skip_socket_ring = self.leap_rings.iter().any(|r| {
+                    r.from_nothing
+                        && core::tree_jewels::parse_leap_mods(&sj.mods)
+                            .from_nothing_keystone
+                            .is_some()
+                });
                 if !skip_socket_ring {
                     if let Some(r) = sj.radius {
                         if r > 0.0 {

@@ -1351,6 +1351,8 @@ fn render_tree_jewels_section(
             .child("JEWELS DA ÁRVORE"),
     );
 
+    // `list_jewel_sockets` já devolve só alocados; filtro defensivo na UI.
+    let rows: Vec<_> = rows.iter().filter(|r| r.allocated).collect();
     if rows.is_empty() {
         return col
             .child(
@@ -1358,7 +1360,7 @@ fn render_tree_jewels_section(
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child("Sem sockets de jewel nesta árvore."),
+                    .child("Sem sockets de jewel alocados nesta árvore."),
             )
             .into_any_element();
     }
@@ -1366,7 +1368,6 @@ fn render_tree_jewels_section(
     let host = cx.entity();
     for row in rows {
         let key = format!("Jewel#{}", row.socket_index);
-        let muted = !row.allocated;
         let label = format!("Socket {}", row.socket_index + 1);
         let tip_cand = row.jewel.clone();
 
@@ -1378,10 +1379,9 @@ fn render_tree_jewels_section(
             .px_2()
             .py_1()
             .rounded_xs()
-            .bg(if muted { th.bg_0 } else { th.bg_1 })
+            .bg(th.bg_1)
             .border_1()
-            .border_color(th.line_0)
-            .opacity(if muted { 0.55 } else { 1.0 });
+            .border_color(th.line_0);
 
         // Ícone da jewel actual (ou placeholder).
         let ico = item_ico(th, tip_cand.as_ref().and_then(|c| c.icon.as_deref()), 28.0, 28.0);
@@ -1391,7 +1391,7 @@ fn render_tree_jewels_section(
             div()
                 .w(px(72.0))
                 .flex_shrink_0()
-                .text_color(if muted { th.ramp_3 } else { th.ramp_2 })
+                .text_color(th.ramp_2)
                 .font_family(FONT)
                 .text_size(px(11.0))
                 .child(SharedString::from(label)),
