@@ -240,6 +240,8 @@ pub struct GameIndex {
     // Nodes `isSwitchable` (PoE2): (node, classe base) -> linhas da versão
     // dessa classe (Admin `passive_node_choices` kind "class:<Classe>").
     class_option: HashMap<(i64, String), Vec<String>>,
+    // Cluster jewels (PoE1): dados p/ gerar os subgraphs como o PoB.
+    cluster: Option<std::sync::Arc<crate::cluster_jewels::ClusterData>>,
 }
 
 fn q<T>(
@@ -662,6 +664,7 @@ impl GameIndex {
                 }
                 _ => vec![],
             };
+            ix.cluster = crate::cluster_jewels::ClusterData::cached(conn, game, v);
         }
         Ok(ix)
     }
@@ -1810,14 +1813,19 @@ pub fn link_character(
         .flatten()
         .filter_map(as_i64)
     {
-        w.passive(n, "tree", None, None)?;
+        // Export do PoB: nodes de cluster já vêm com ids gerados (bit 16).
+        let kind = if n >= crate::cluster_jewels::CLUSTER_ID_BASE { "cluster" } else { "tree" };
+        w.passive(n, kind, None, None)?;
     }
-    for n in p["hashes_ex"]
+    // GGG: `hashes_ex` usa ids próprios do subgraph (colidem com a árvore,
+    // ex. 89) → traduzidos p/ os ids gerados à PoB.
+    let hashes_ex: Vec<i64> = p["hashes_ex"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(as_i64)
-    {
+        .collect();
+    for n in crate::cluster_jewels::translate_hashes_ex(ix.cluster.as_deref(), data, &hashes_ex) {
         w.passive(n, "cluster", None, None)?;
     }
     // PoE2: nodes por weapon set ({"set1": [...], "set2": [...]}).
@@ -1893,11 +1901,26 @@ pub fn link_character(
     // mastery escolhida no PoE1); nodes de cluster vêm do subgraph da jewel
     // no próprio JSON da GGG.
     let mut cluster: HashMap<i64, Vec<String>> = HashMap::new();
+    // Efeito dos small passives das clusters ("Added Small Passive Skills
+    // have X% increased Effect") → `flags.node_effect` como as Time-Lost.
+    let mut cluster_effect: HashMap<i64, f64> = HashMap::new();
+    if let Some(cd) = ix.cluster.as_deref() {
+        let graph = crate::cluster_jewels::build_subgraphs(cd, data, None);
+        for n in &graph.nodes {
+            if let Some(e) = n.inc_effect {
+                cluster_effect.insert(n.id, e);
+            }
+        }
+        cluster = crate::cluster_jewels::character_cluster_stats(cd, data);
+    }
     for jd in p["jewel_data"]
         .as_object()
         .into_iter()
         .flat_map(|o| o.values())
     {
+        if ix.cluster.is_some() {
+            break; // já gerado acima (ids à PoB)
+        }
         for (id, n) in jd["subgraph"]["nodes"].as_object().into_iter().flatten() {
             if let Ok(id) = id.parse::<i64>() {
                 cluster.insert(
@@ -1977,7 +2000,11 @@ pub fn link_character(
     let effect_re = EFFECT.get_or_init(|| {
         Regex::new(r"(?i)^(\d+)% increased Effect of (Small|Notable) Passive Skills in Radius$").unwrap()
     });
-    let mut node_effect: HashMap<i64, f64> = HashMap::new();
+    let mut node_effect: HashMap<i64, f64> = cluster_effect
+        .iter()
+        .filter(|(n, _)| allocated.contains(n))
+        .map(|(n, e)| (*n, *e))
+        .collect();
     // CalcSetup `buildModListForNode`: cada node só recebe da PRIMEIRA
     // Time-Lost/Timeless que o cobre (`break`), pela ordem dos sockets
     // (ItemsTab: id do node do socket, crescente).

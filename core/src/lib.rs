@@ -12,6 +12,7 @@ pub mod account;
 pub mod build_edit;
 pub mod build_view;
 pub mod calc;
+pub mod cluster_jewels;
 pub mod db;
 pub mod gem_edit;
 pub mod gamedata;
