@@ -25,3 +25,6 @@ oauth_tokens.json
 Thumbs.db
 *~
 *.swp
+
+# Briefs e resultados dos agentes (locais, não versionar)
+/briefs/
