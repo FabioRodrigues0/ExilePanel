@@ -697,7 +697,18 @@ pub fn apply_radius_also_grant(
         let in_r = nodes_in_radius(sp.x, sp.y, radius, nodes);
         for mod_line in &item.mods {
             let lower = mod_line.to_lowercase();
-            if lower.contains("transformed") || lower.contains("are conquered") {
+            if lower.contains("are conquered") {
+                continue;
+            }
+            // «Transformed…» / condicionais: aplicados por `radius_transform`
+            // (via `timeless::compute`); só os que ele não percebe ficam aqui.
+            if !crate::radius_transform::parse_radius_mods(std::slice::from_ref(mod_line))
+                .rules
+                .is_empty()
+            {
+                continue;
+            }
+            if lower.contains("transformed") {
                 unhandled.push(mod_line.clone());
                 continue;
             }
@@ -902,7 +913,14 @@ pub fn compute_tree_jewels(
     let calculated = timeless_res.overrides.clone();
     timeless_res.overrides = merge_overrides(ggg.clone(), manual.clone(), calculated);
 
-    let (radius_grants, radius_unhandled) = apply_radius_also_grant(&sockets, node_positions);
+    let (radius_grants, mut radius_unhandled) = apply_radius_also_grant(&sockets, node_positions);
+    for j in &timeless_res.radius_jewels {
+        for u in &j.unhandled {
+            if !radius_unhandled.contains(u) {
+                radius_unhandled.push(u.clone());
+            }
+        }
+    }
 
     // Leap: só sockets presentes em hashes/hashes_ex (alocados).
     let allocated: HashSet<i64> = character
@@ -999,6 +1017,37 @@ pub fn compute_tree_jewels(
         }
     }
 
+    // Nós transformados por mods de raio «Transformed…» (`radius_transform`).
+    // Se o nó também foi conquistado por Timeless, junta o nome da jewel.
+    let mut radius_ids: Vec<(&i64, &String)> = timeless_res.radius_nodes.iter().collect();
+    radius_ids.sort();
+    for (&nid, jewel) in radius_ids {
+        let overlay = timeless_res.overrides.get(&nid).cloned();
+        match conquered.get_mut(&nid) {
+            Some(c) => {
+                if !c.jewel_name.split(" + ").any(|n| n == jewel) {
+                    c.jewel_name = format!("{} + {jewel}", c.jewel_name);
+                }
+                c.overlay = overlay;
+            }
+            None => {
+                conquered.insert(
+                    nid,
+                    ConqueredInfo {
+                        node_id: nid,
+                        jewel_name: jewel.clone(),
+                        conqueror: String::new(),
+                        seed: 0,
+                        jewel_type: "radius".into(),
+                        overlay,
+                        pending_notable: false,
+                        notable_pool: vec![],
+                    },
+                );
+            }
+        }
+    }
+
     // Inclui nós só no mapa de overrides (fora do loop de raio, ex. abyss path).
     for (&nid, o) in &timeless_res.overrides {
         conquered.entry(nid).or_insert_with(|| ConqueredInfo {
@@ -1062,8 +1111,13 @@ fn mark_pending_notables(
         let pool = pools.get(pool_key).cloned().unwrap_or_default();
         let pool_lines: Vec<String> = pool.iter().map(|p| format!("• {}", p.name)).collect();
         for nid in nodes_in_radius(sp.x, sp.y, radius, nodes) {
-            if ggg.contains_key(&nid) || manual.contains_key(&nid) || result.overrides.contains_key(&nid)
-            {
+            // Override só de raio («Transformed…» sobre stats originais) não
+            // conta: o notable continua a depender do seed.
+            let calc_override = result
+                .overrides
+                .get(&nid)
+                .is_some_and(|o| o.kind.as_deref() != Some("radius"));
+            if ggg.contains_key(&nid) || manual.contains_key(&nid) || calc_override {
                 continue;
             }
             let Some(n) = nodes.iter().find(|n| n.id == nid) else {

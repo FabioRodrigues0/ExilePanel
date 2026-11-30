@@ -913,7 +913,8 @@ impl PassiveTree {
                         if !o.name.is_empty() {
                             n.name = o.name.clone();
                         }
-                        if !o.stats.is_empty() {
+                        // Jewel de raio pode deixar o nó sem nada («grant nothing»).
+                        if !o.stats.is_empty() || o.kind.as_deref() == Some("radius") {
                             n.stats = o.stats.clone();
                         }
                     } else if !o.added.is_empty() {
@@ -1243,8 +1244,15 @@ impl PassiveTree {
         }
         let sx = (n.x - minx) * scale + pad;
         let sy = (n.y - miny) * scale + pad;
-        self.pan.x = self.viewport_w * 0.5 - sx;
-        self.pan.y = self.viewport_h * 0.5 - sy;
+        // `viewport_w` pode ainda ser 0 (nunca definido): usar o tamanho da
+        // última pintura, senão o nó ia parar ao canto (0,0) do canvas.
+        let (vw, vh) = if self.viewport_w > 1.0 && self.viewport_h > 1.0 {
+            (self.viewport_w, self.viewport_h)
+        } else {
+            self.painted_viewport().unwrap_or((1600.0, 1600.0))
+        };
+        self.pan.x = vw * 0.5 - sx;
+        self.pan.y = vh * 0.5 - sy;
         Some(idx)
     }
 
