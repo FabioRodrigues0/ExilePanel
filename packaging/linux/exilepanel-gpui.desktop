@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ExilePanel
+Comment=Painel e overlay para Path of Exile 1 e 2
+Exec=exilepanel-gpui
+Icon=exilepanel-gpui
+Terminal=false
+Categories=Game;
+StartupWMClass=exilepanel-gpui
+StartupNotify=true
+Keywords=poe;path of exile;exilepanel;

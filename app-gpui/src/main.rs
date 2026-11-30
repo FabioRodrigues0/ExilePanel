@@ -5,6 +5,7 @@
 //! Price Check renderiza um item REAL parseado por `core::price_check::parser`.
 
 mod auth;
+mod brand_icon;
 mod gems_screen;
 mod icons;
 mod items_screen;
@@ -7865,6 +7866,7 @@ fn main() {
                     show: true,
                     is_resizable: true,
                     app_id: Some("exilepanel-gpui".into()),
+                    icon: crate::brand_icon::window_icon(),
                     ..Default::default()
                 },
                 |_, cx| {
