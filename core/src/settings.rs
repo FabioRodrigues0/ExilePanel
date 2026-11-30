@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
 pub const DEFAULT_HOTKEY: &str = "Alt+D";
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -21,9 +21,37 @@ pub struct AppSettings {
     pub league_poe1: String,
     #[serde(default)]
     pub league_poe2: String,
+    /// Skill principal escolhida pelo user, por personagem (chave
+    /// `"{game}:{personagem}"`). Fica fora da DB de personagens para um
+    /// re-import/refresh não a apagar.
+    #[serde(default)]
+    pub main_skills: HashMap<String, MainSkillPref>,
+}
+
+/// Skill principal gravada: o grupo de socket + o nome (o grupo pode mudar
+/// entre imports se as gems forem reordenadas; o nome desambigua).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MainSkillPref {
+    pub group: i64,
+    #[serde(default)]
+    pub name: String,
 }
 
 impl AppSettings {
+    fn main_skill_key(game: &str, character: &str) -> String {
+        format!("{game}:{character}")
+    }
+
+    /// Skill principal gravada para a personagem (se houver).
+    pub fn main_skill_for(&self, game: &str, character: &str) -> Option<&MainSkillPref> {
+        self.main_skills.get(&Self::main_skill_key(game, character))
+    }
+
+    /// Grava a skill principal da personagem (chamar `save_to_path` a seguir).
+    pub fn set_main_skill(&mut self, game: &str, character: &str, pref: MainSkillPref) {
+        self.main_skills.insert(Self::main_skill_key(game, character), pref);
+    }
+
     /// Liga guardada do jogo dado.
     fn league_for(&self, game: &str) -> &str {
         if game == "poe1" {
@@ -84,6 +112,7 @@ impl Default for AppSettings {
             language: default_language(),
             league_poe1: String::new(),
             league_poe2: String::new(),
+            main_skills: HashMap::new(),
         }
     }
 }
@@ -104,4 +133,30 @@ pub fn save_to_path(path: impl AsRef<Path>, settings: &AppSettings) -> Result<()
     }
     let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_skill_roundtrip_and_old_files() {
+        // settings.json antigo (sem main_skills) continua a carregar.
+        let old = r#"{"league":"Covens","hotkey":"Alt+D","game":"poe1"}"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert!(s.main_skills.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("ep-settings-{}", std::process::id()));
+        let path = dir.join(SETTINGS_FILE);
+        let mut s = AppSettings::default();
+        s.set_main_skill("poe1", "ChillieBlock", MainSkillPref { group: 6, name: "Shield Shatter".into() });
+        save_to_path(&path, &s).unwrap();
+        let back = load_from_path(&path);
+        assert_eq!(
+            back.main_skill_for("poe1", "ChillieBlock"),
+            Some(&MainSkillPref { group: 6, name: "Shield Shatter".into() })
+        );
+        assert!(back.main_skill_for("poe2", "ChillieBlock").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
 }
