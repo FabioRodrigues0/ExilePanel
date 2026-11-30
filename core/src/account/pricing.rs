@@ -605,7 +605,7 @@ pub struct UnpricedItem {
 // exatamente que items entraram na conta e com que preço unitário, em vez
 // de só confiar num total opaco (pedido do user, pra auditar diferenças
 // contra outras apps).
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PricedItem {
     pub name: String,
     pub icon: Option<String>,
