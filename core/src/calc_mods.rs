@@ -56,6 +56,9 @@ pub struct SkillCtx {
     pub conds: HashSet<String>,
     // Parte em cálculo (1 = primeira), pras tags SkillPart.
     pub part: i64,
+    // `skillDist` (CalcActiveSkill): distância ao inimigo da Configuração —
+    // meleeDistance (melee) ou projectileDistance; p/ DistanceRamp.
+    pub dist: f64,
 }
 
 // Dados da gem pra `gemIsType`: nome (minúsculas), tags e requisitos.
@@ -160,7 +163,7 @@ struct ModIndex {
 const SUPPORTED: &[&str] = &[
     "Global", "GlobalEffect", "IgnoreCond", "Condition", "ActorCondition", "Multiplier", "MultiplierThreshold",
     "PerStat", "PercentStat", "StatThreshold", "Limit", "SkillName", "SkillId", "SkillPart",
-    "SkillType", "GemTag", "BaseFlag", "SocketedIn", "ModFlagOr", "KeywordFlagAnd",
+    "SkillType", "GemTag", "BaseFlag", "SocketedIn", "ModFlagOr", "KeywordFlagAnd", "DistanceRamp",
 ];
 
 // `ModStore:ScaleAddMod`: valor escalado como o PoB arredonda — mods de
@@ -387,6 +390,28 @@ impl ModDb {
                     if let Some(l) = lim_neg {
                         value = value.max(l);
                     }
+                }
+                // ModStore `DistanceRamp`: valor × rampa linear na distância
+                    // da skill (`ramp = {{d0,f0},{d1,f1},…}`); sem skill → não conta.
+                "DistanceRamp" => {
+                    let dist = self.skill.as_ref().map(|s| s.dist).filter(|d| *d > 0.)?;
+                    let ramp: Vec<(f64, f64)> = t["ramp"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
+                        .collect();
+                    let (first, last) = (*ramp.first()?, *ramp.last()?);
+                    let f = if dist <= first.0 {
+                        first.1
+                    } else if dist >= last.0 {
+                        last.1
+                    } else {
+                        ramp.windows(2)
+                            .find(|w| dist <= w[1].0)
+                            .map(|w| w[0].1 + (w[1].1 - w[0].1) * (dist - w[0].0) / (w[1].0 - w[0].0))
+                            .unwrap_or(last.1)
+                    };
+                    value *= f;
                 }
                 "MultiplierThreshold" => {
                     let db = target(t)?;

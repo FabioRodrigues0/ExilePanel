@@ -8,6 +8,11 @@ fn main() {
     let ws = a.get(2).and_then(|w| w.parse().ok()).unwrap_or(1);
     let r = core::calc::calculate(&u, &g, &a[0], &a[1], ws).unwrap();
     let f = a.get(3).map(|s| s.to_lowercase()).unwrap_or_default();
+    if std::env::var("BUFFS").is_ok() {
+        for b in &r.buffs {
+            println!("BUFF g{} {} {} prio={} mods={:?}", b.group, b.kind, b.name, b.priority, b.mods.iter().map(|m| format!("{} {} {}", m.0, m.1, m.2)).collect::<Vec<_>>());
+        }
+    }
     for i in r.ignored.iter().filter(|i| i.text.to_lowercase().contains(&f)) {
         println!("IGN {} | {} | {}", i.source, i.text, i.reason);
     }

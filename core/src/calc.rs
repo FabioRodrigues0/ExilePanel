@@ -1218,6 +1218,14 @@ fn calculate_with(
     let cfg = config::values(&cfg_opts, config::load_input(conn, game, name), auto, level as f64, c.max_enemy_level);
     c.enemy_level = cfg.enemy_level;
     c.config_num = cfg.user.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect();
+    // Distâncias (input ou placeholder) p/ o skillDist das skills.
+    for k in ["meleeDistance", "projectileDistance"] {
+        if !c.config_num.contains_key(k) {
+            if let Some(v) = cfg.input.get(k).or_else(|| cfg.placeholder.get(k)).and_then(|v| v.as_f64()) {
+                c.config_num.insert(k.into(), v);
+            }
+        }
+    }
     c.phys_mode = cfg.input.get("physMode").and_then(|v| v.as_str()).unwrap_or("AVERAGE").to_string();
     if let Some(p) = cfg.input.get("resistancePenalty").and_then(|v| v.as_f64()) {
         c.res_penalty = p;

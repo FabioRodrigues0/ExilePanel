@@ -83,6 +83,24 @@ fn main() {
                 println!("   EP: skill não encontrada");
                 continue;
             };
+            // SECTIONS=filtro: secções do ecrã Calcs do PoB (texto compacto).
+            if let Ok(f) = std::env::var("SECTIONS") {
+                let _ = eng.call("calc_skill", &json!({ "group": gi, "activeSkill": si }));
+                let secs = eng.call("calc_sections", &Value::Null).unwrap_or(Value::Null);
+                for sec in secs["sections"].as_array().into_iter().flatten() {
+                    for sub in sec["subSections"].as_array().into_iter().flatten() {
+                        let label = sub["label"].as_str().unwrap_or("");
+                        if !label.to_lowercase().contains(&f.to_lowercase()) {
+                            continue;
+                        }
+                        println!("   [Calcs: {label}] {}", sub["extra"].as_str().unwrap_or(""));
+                        for row in sub["rows"].as_array().into_iter().flatten() {
+                            let cells: Vec<&str> = row["cells"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+                            println!("      {:<24} {}", row["label"].as_str().unwrap_or(""), cells.join(" | "));
+                        }
+                    }
+                }
+            }
             // BD=Stat1,Stat2: breakdown do PoB e do EP lado a lado.
             for k in std::env::var("BD").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
                 let pbd = eng.call("stat_breakdown", &json!({ "stat": k })).unwrap_or(Value::Null);

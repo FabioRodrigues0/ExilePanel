@@ -1764,6 +1764,12 @@ fn skill(
         || has_type("Damage")
         || has_type("Projectile");
 
+    // CalcActiveSkill `effectiveRange`: meleeDistance (melee) ou
+    // projectileDistance da Configuração (input ou placeholder 15/40).
+    let skill_dist = {
+        let k = if base_flags.contains("melee") { "meleeDistance" } else { "projectileDistance" };
+        c.config_num.get(k).copied().unwrap_or(if k == "meleeDistance" { 15. } else { 40. })
+    };
     // ---- Flags da skill (CalcActiveSkill.lua) ----
     let mut flags = 0;
     if hit {
@@ -1946,6 +1952,7 @@ fn skill(
             host: active.host.clone(),
             conds,
             part: part.part,
+            dist: skill_dist,
         });
     }
 
