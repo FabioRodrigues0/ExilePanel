@@ -2901,12 +2901,17 @@ fn calculate_with(
             [("Weapon", 1), ("Offhand", 2)]
         };
         for (slot, i) in slots {
-            if let Ok((ar, ev, wd)) = conn.query_row_c(
-                "SELECT COALESCE(armour, 0), COALESCE(evasion, 0), COALESCE(ward, 0) FROM character_items
+            if let Ok((ar, ev, wd, q)) = conn.query_row_c(
+                "SELECT COALESCE(armour, 0), COALESCE(evasion, 0), COALESCE(ward, 0), COALESCE(quality, 0) FROM character_items
                  WHERE game = ?1 AND character = ?2 AND slot = ?3",
                 (game, name, slot),
-                |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)),
+                |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?)),
             ) {
+                // CalcSetup: `QualityOn{slot}` / `QualityOnWeapon {i}` (ex. Shield
+                // Shatter: dano por ponto de qualidade do escudo).
+                if q > 0. {
+                    db.multipliers.insert(format!("QualityOnWeapon {i}"), q);
+                }
                 if ar > 0. {
                     db.set_stat(&format!("ArmourOnWeapon {i}"), ar);
                 }

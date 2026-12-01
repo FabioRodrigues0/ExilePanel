@@ -1552,6 +1552,15 @@ fn skill(
                         flags_set.insert(m.name);
                     }
                     ModValue::SkillData(k, v) => {
+                        // Tags `Multiplier` no SkillData (ex. "por ponto de
+                        // qualidade do escudo"): o valor escala pelo
+                        // multiplicador, como o EvalMod do PoB.
+                        let mut v = v;
+                        for t in m.tags.iter().filter(|t| t["type"] == "Multiplier") {
+                            if let Some(var) = t["var"].as_str() {
+                                v *= db.multiplier(var, GLOBAL);
+                            }
+                        }
                         skill_data.insert(k, v);
                     }
                 }
