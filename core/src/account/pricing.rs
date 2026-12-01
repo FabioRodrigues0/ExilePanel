@@ -254,7 +254,7 @@ pub async fn fetch_prices(
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("poe.ninja request falhou ({category}): {e}"))?;
+            .map_err(|e| format!("poe.ninja request failed ({category}): {e}"))?;
 
         if !resp.status().is_success() {
             // Uma categoria sem dados pra esta liga (ex.: liga nova sem

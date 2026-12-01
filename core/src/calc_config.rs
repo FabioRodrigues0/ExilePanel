@@ -96,7 +96,7 @@ pub fn choices_auto(conn: &rusqlite::Connection, game: &str, name: &str, opts: &
             o["var"] == var && o["list"].as_array().is_some_and(|l| l.iter().any(|x| x["val"] == value.as_str()))
         });
         if known && !auto.contains_key(var) {
-            auto.insert(var.into(), (JsonValue::String(value), "importado da personagem (API)".into()));
+            auto.insert(var.into(), (JsonValue::String(value), "imported from the character (API)".into()));
         }
     }
 }
@@ -250,7 +250,7 @@ pub fn apply(opts: &Options, v: &Values, db: &mut ModDb) -> Applied {
                     if !v.user.contains_key(var) {
                         continue;
                     }
-                    notes.push(format!("Configuração \"{label}\" ainda não aplicada (cálculo especial)."));
+                    notes.push(format!("Configuration \"{label}\" not applied yet (special calculation)."));
                     continue;
                 }
                 (apply, Some(n))
@@ -265,7 +265,7 @@ pub fn apply(opts: &Options, v: &Values, db: &mut ModDb) -> Applied {
             }
         }
         if v.user.contains_key(var) {
-            notes.extend(skipped.into_iter().map(|n| format!("Configuração \"{label}\": mod {n} ainda não suportado.")));
+            notes.extend(skipped.into_iter().map(|n| format!("Configuration \"{label}\": mod {n} not supported yet.")));
         }
     }
     Applied { notes }
@@ -513,8 +513,8 @@ pub fn detect_auto(
     // "while not at maximum Rage") fica máximo − 1, pra contar também.
     if let Some(r) = max_rage.filter(|r| *r > 0. && used.flags.contains("Condition:CanGainRage")) {
         let (v, why) = match used.neg_conditions.get("HaveMaximumRage") {
-            Some(src) => (r - 1., format!("a build ganha Rage — máximo − 1 ({}) pra {src} contar (só abaixo do máximo)", r - 1.)),
-            None => (r, format!("a build ganha Rage — no máximo ({r})")),
+            Some(src) => (r - 1., format!("the build gains Rage — maximum − 1 ({}) so {src} counts (only below maximum)", r - 1.)),
+            None => (r, format!("the build gains Rage — at maximum ({r})")),
         };
         out.insert("multiplierRage".into(), (json!(v), why));
     }

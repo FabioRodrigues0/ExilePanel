@@ -33,7 +33,7 @@ pub fn check_format(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("formato desconhecido ({e})"))?;
     if format != PACK_FORMAT {
         return Err(format!(
-            "formato {format}, esta versão do ExilePanel lê o {PACK_FORMAT}"
+            "format {format}, this ExilePanel version reads {PACK_FORMAT}"
         ));
     }
     Ok(())
@@ -102,7 +102,7 @@ pub fn character_node_overrides(
         return Ok(o.clone());
     }
     let saved = crate::account::character::load_character(user_conn, game, name)?
-        .ok_or_else(|| format!("build '{name}' não importada"))?;
+        .ok_or_else(|| format!("build '{name}' not imported"))?;
     let ruthless = saved.data["ruthless"].as_bool().unwrap_or(false);
     let (version, _) = pick_version(game_db, game, ruthless)?;
     let lut = crate::timeless::LutCache::default();
@@ -194,7 +194,7 @@ pub fn pick_version(
         .find(|(v, _)| wanted(v))
         .or_else(|| versions.first())
         .cloned()
-        .ok_or_else(|| format!("passive tree de {game} não importada"))
+        .ok_or_else(|| format!("{game} passive tree not imported"))
 }
 
 pub fn base_version(version: &str) -> String {
@@ -255,7 +255,7 @@ pub fn load_tree(
         .map_err(|e| e.to_string())?;
     if nodes.is_empty() {
         return Err(format!(
-            "passive tree de {game} sem desenho (reimporta-a no Admin)"
+            "{game} passive tree without layout (reimport it in the Admin)"
         ));
     }
 
@@ -615,7 +615,7 @@ pub fn item_delta_from_parsed(
         options.push(SlotOption {
             slot_label: format!(
                 "{}{label_extra}",
-                slot.as_deref().map(slot_label).unwrap_or("Slot vazio")
+                slot.as_deref().map(slot_label).unwrap_or("Empty slot")
             ),
             slot,
             replaced_item: rid,
@@ -911,7 +911,7 @@ pub fn link_saved_character(
     use crate::account::character_link::{link_character, GameIndex};
 
     let saved = crate::account::character::load_character(user_conn, game, name)?
-        .ok_or_else(|| format!("build '{name}' não importada"))?;
+        .ok_or_else(|| format!("build '{name}' not imported"))?;
     let ruthless = saved.data["ruthless"].as_bool().unwrap_or(false);
     let (version, _) = pick_version(game_db, game, ruthless)?;
     let ix = GameIndex::load(game_db, game, Some(version.clone()))?;
@@ -1151,7 +1151,7 @@ pub fn saved_item(conn: &Connection, game: &str, name: &str, item_id: &str) -> R
         .flat_map(|k| data[*k].as_array().into_iter().flatten())
         .find(|it| it["id"].as_str() == Some(item_id))
         .cloned()
-        .ok_or_else(|| format!("item {item_id} não encontrado"))
+        .ok_or_else(|| format!("item {item_id} not found"))
 }
 
 pub fn rune_lines_for(game_db: &Connection, game: &str, item: &JsonValue, rune: &str) -> Vec<(String, bool)> {
@@ -1300,8 +1300,8 @@ pub fn node_power_compute(
 /// Faz parse do `owner_id` de uma runa/idol: `"<item_id>|<socket>"`.
 /// Devolve `Err` se faltar `|` ou o socket não for número inteiro.
 pub fn parse_rune_owner(owner_id: &str) -> Result<(&str, i64), String> {
-    let (item_id, socket_str) = owner_id.split_once('|').ok_or("runa sem item")?;
-    let socket: i64 = socket_str.parse().map_err(|_| "socket inválido".to_string())?;
+    let (item_id, socket_str) = owner_id.split_once('|').ok_or("rune without item")?;
+    let socket: i64 = socket_str.parse().map_err(|_| "invalid socket".to_string())?;
     Ok((item_id, socket))
 }
 

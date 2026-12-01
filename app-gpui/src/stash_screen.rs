@@ -615,7 +615,7 @@ fn priced_items_list(th: &Theme, items: &[PricedItem], currency: &str) -> AnyEle
     if items.len() > 40 {
         col = col.child(muted_hint(
             th,
-            format!("… +{} items", items.len() - 40),
+            ui::tf("… +{} items", &[&(items.len() - 40)]),
         ));
     }
     col.into_any_element()

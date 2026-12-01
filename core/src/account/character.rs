@@ -35,7 +35,7 @@ async fn get_json(
         .header("Authorization", format!("Bearer {access_token}"))
         .send()
         .await
-        .map_err(|e| format!("{what} falhou: {e}"))?;
+        .map_err(|e| format!("{what} failed: {e}"))?;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let wait = resp
@@ -45,16 +45,16 @@ async fn get_json(
             .unwrap_or("?")
             .to_string();
         return Err(format!(
-            "{what}: limite de pedidos da GGG atingido, tenta daqui a {wait}s"
+            "{what}: GGG rate limit reached, try again in {wait}s"
         ));
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("{what} falhou ({status}): {body}"));
+        return Err(format!("{what} failed ({status}): {body}"));
     }
     resp.json()
         .await
-        .map_err(|e| format!("resposta de {what} inválida: {e}"))
+        .map_err(|e| format!("invalid {what} response: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -87,7 +87,7 @@ pub async fn list_characters(
     game: &str,
 ) -> Result<Vec<CharacterSummary>, String> {
     let url = format!("{API_BASE}/character{}", realm_segment(game));
-    let body = get_json(client, access_token, &url, "lista de personagens").await?;
+    let body = get_json(client, access_token, &url, "character list").await?;
     let list = body["characters"].as_array().cloned().unwrap_or_default();
     Ok(list.iter().map(summary_from).collect())
 }
@@ -106,7 +106,7 @@ pub async fn fetch_character(
     let body = get_json(client, access_token, &url, "personagem").await?;
     match body.get("character") {
         Some(c) if !c.is_null() => Ok(c.clone()),
-        _ => Err(format!("personagem '{name}' não encontrada nesta conta")),
+        _ => Err(format!("character '{name}' not found in this account")),
     }
 }
 
@@ -128,7 +128,7 @@ pub fn save_character(conn: &Connection, game: &str, character: &JsonValue) -> R
             character.to_string()
         ],
     )
-    .map_err(|e| format!("erro a guardar personagem: {e}"))?;
+    .map_err(|e| format!("error saving character: {e}"))?;
     Ok(())
 }
 
@@ -168,7 +168,7 @@ pub fn load_character(
         .map_err(|e| e.to_string())?;
     row.map(|(imported_at, data)| {
         let data =
-            serde_json::from_str(&data).map_err(|e| format!("snapshot guardado inválido: {e}"))?;
+            serde_json::from_str(&data).map_err(|e| format!("invalid saved snapshot: {e}"))?;
         Ok(SavedCharacter {
             imported_at,
             data,

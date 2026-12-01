@@ -23,7 +23,7 @@ static MATCHERS_POE1: OnceLock<HashMap<String, MatcherEntry>> = OnceLock::new();
 
 fn parse_matchers(json: &str, what: &str) -> HashMap<String, MatcherEntry> {
     let raw: Vec<RawMatcher> =
-        serde_json::from_str(json).unwrap_or_else(|e| panic!("{what} embutido é inválido: {e}"));
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("embedded {what} is invalid: {e}"));
     raw.into_iter()
         .map(|m| {
             (

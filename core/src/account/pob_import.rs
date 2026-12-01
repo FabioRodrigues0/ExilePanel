@@ -36,11 +36,11 @@ pub fn decode(code: &str) -> Result<String, String> {
     let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(clean.trim_end_matches('='))
-        .map_err(|e| format!("o código não é um código de build do PoB (base64: {e})"))?;
+        .map_err(|e| format!("the code is not a PoB build code (base64: {e})"))?;
     let mut xml = String::new();
     flate2::read::ZlibDecoder::new(&raw[..])
         .read_to_string(&mut xml)
-        .map_err(|e| format!("o código não é um código de build do PoB (zlib: {e})"))?;
+        .map_err(|e| format!("the code is not a PoB build code (zlib: {e})"))?;
     Ok(xml)
 }
 
@@ -60,15 +60,15 @@ fn id_list(s: Option<&str>) -> Vec<i64> {
 }
 
 pub fn convert(xml: &str, game_db: &Connection, name: &str) -> Result<PobBuild, String> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("XML da build inválido: {e}"))?;
+    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Invalid build XML: {e}"))?;
     let root = doc.root_element();
-    let build = child(root, "Build").ok_or("XML sem <Build>")?;
-    let tree = child(root, "Tree").ok_or("XML sem <Tree>")?;
+    let build = child(root, "Build").ok_or("XML without <Build>")?;
+    let tree = child(root, "Tree").ok_or("XML without <Tree>")?;
     let active_spec = tree.attribute("activeSpec").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
     let spec = children(tree, "Spec")
         .nth(active_spec.saturating_sub(1))
         .or_else(|| child(tree, "Spec"))
-        .ok_or("XML sem <Spec> na árvore")?;
+        .ok_or("XML without <Spec> in the tree")?;
     let tree_version = spec.attribute("treeVersion").unwrap_or_default();
     // PoB2 numera as árvores 0_x; o PoB1 usa a versão do jogo (3_xx).
     let game = if tree_version.starts_with("0_") { "poe2" } else { "poe1" };
@@ -128,7 +128,7 @@ pub fn convert(xml: &str, game_db: &Connection, name: &str) -> Result<PobBuild, 
     }
 
     // ---- Items ----
-    let items_el = child(root, "Items").ok_or("XML sem <Items>")?;
+    let items_el = child(root, "Items").ok_or("XML without <Items>")?;
     let mut raw_items: HashMap<String, (String, HashMap<usize, f64>)> = HashMap::new();
     for it in children(items_el, "Item") {
         let ranges = children(it, "ModRange")
@@ -260,7 +260,7 @@ pub fn convert(xml: &str, game_db: &Connection, name: &str) -> Result<PobBuild, 
         }
         let Some((text, ranges)) = raw_items.get(&id) else { continue };
         let Some(x) = jewel_slots.iter().position(|n| *n == node) else {
-            notes.push(format!("jewel no node {node}: socket desconhecido na árvore"));
+            notes.push(format!("jewel on node {node}: socket unknown in the tree"));
             continue;
         };
         match item_json(text, ranges, game_db, game, &format!("pob-{id}")) {
@@ -759,7 +759,7 @@ fn item_json(
     let rarity = lines
         .first()
         .and_then(|l| l.strip_prefix("Rarity: "))
-        .ok_or("item sem 'Rarity:'")?
+        .ok_or("item without 'Rarity:'")?
         .to_uppercase();
     let mut i = 1;
     let (name, base_line) = match rarity.as_str() {

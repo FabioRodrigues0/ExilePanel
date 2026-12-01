@@ -1129,9 +1129,9 @@ fn mark_pending_notables(
             result.overrides.insert(
                 nid,
                 NodeOverride {
-                    name: "Conquistado — notable depende do seed (ver no jogo)".into(),
+                    name: "Conquered — notable depends on the seed (check in game)".into(),
                     stats: vec![
-                        "Conquistado — notable depende do seed (ver no jogo)".into(),
+                        "Conquered — notable depends on the seed (check in game)".into(),
                     ],
                     added: pool_lines.clone(),
                     replaced: false,

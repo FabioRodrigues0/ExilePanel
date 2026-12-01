@@ -62,7 +62,7 @@ pub fn list_jewel_sockets(
     character: &str,
 ) -> Result<Vec<JewelSocketRow>, String> {
     let saved = crate::account::character::load_character(user_conn, game, character)?
-        .ok_or_else(|| format!("personagem '{character}' não encontrada"))?;
+        .ok_or_else(|| format!("character '{character}' not found"))?;
     let version = crate::gamedata::tree_version_of(user_conn, game, character)
         .or_else(|| latest_tree_version(game_conn, game))
         .unwrap_or_else(|| if game == "poe2" { "0_5".into() } else { "3_29".into() });
@@ -118,7 +118,7 @@ pub fn list_socketed_jewels(
     character: &str,
 ) -> Result<Vec<JewelCand>, String> {
     let saved = crate::account::character::load_character(user_conn, game, character)?
-        .ok_or_else(|| format!("personagem '{character}' não encontrada"))?;
+        .ok_or_else(|| format!("character '{character}' not found"))?;
     Ok(jewels_array(&saved.data)
         .iter()
         .filter_map(|j| cand_from_raw(j.clone()))
@@ -182,7 +182,7 @@ pub fn set_tree_jewel(
     jewel: Option<JsonValue>,
 ) -> Result<(), String> {
     let mut saved = crate::account::character::load_character(user_conn, game, character)?
-        .ok_or_else(|| format!("personagem '{character}' não encontrada"))?;
+        .ok_or_else(|| format!("character '{character}' not found"))?;
     apply_jewel_to_data(&mut saved.data, socket_index, jewel)?;
     // Garante o nome no JSON bate com a chave da BD.
     if saved.data.get("name").and_then(|v| v.as_str()) != Some(character) {
@@ -211,7 +211,7 @@ pub fn set_tree_jewel_by_id(
         None => None,
         Some(id) => {
             let saved = crate::account::character::load_character(user_conn, game, character)?
-                .ok_or_else(|| format!("personagem '{character}' não encontrada"))?;
+                .ok_or_else(|| format!("character '{character}' not found"))?;
             let from_char = jewels_array(&saved.data)
                 .iter()
                 .find(|j| j.get("id").and_then(|v| v.as_str()) == Some(id))
@@ -220,7 +220,7 @@ pub fn set_tree_jewel_by_id(
             Some(
                 from_char
                     .or(from_extra)
-                    .ok_or_else(|| format!("jewel '{id}' não encontrada"))?,
+                    .ok_or_else(|| format!("jewel '{id}' not found"))?,
             )
         }
     };
@@ -278,10 +278,10 @@ pub fn apply_jewel_to_data(
 ) -> Result<(), String> {
     let arr = data
         .as_object_mut()
-        .ok_or("character data não é object")?
+        .ok_or("character data is not an object")?
         .entry("jewels")
         .or_insert_with(|| JsonValue::Array(vec![]));
-    let list = arr.as_array_mut().ok_or("jewels não é array")?;
+    let list = arr.as_array_mut().ok_or("jewels is not an array")?;
 
     // Tira o ocupante actual do socket.
     list.retain(|j| j.get("x").and_then(|v| v.as_i64()) != Some(socket_index));

@@ -116,7 +116,7 @@ fn delete_rows(conn: &Connection, table: &str, id_col: &str, game: &str, charact
 /// Tudo numa transação: ou o rascunho fica completo, ou nada muda.
 pub fn fork_draft(conn: &Connection, game: &str, source: &str) -> Result<String, String> {
     if is_draft(source) {
-        return Err("fork de um rascunho não é permitido".into());
+        return Err("forking a draft is not allowed".into());
     }
     let draft = draft_name(source);
     copy_character(conn, game, source, &draft)?;
@@ -371,7 +371,7 @@ pub fn switch_set(conn: &Connection, game: &str, ch: &str, target: &str) -> Resu
             params![game, ch, target],
             |r| r.get(0),
         )
-        .map_err(|_| format!("set '{target}' não existe"))?;
+        .map_err(|_| format!("set '{target}' doesn't exist"))?;
     conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
     let r = (|| {
         let cur_data = export_set(conn, game, ch)?;
@@ -401,10 +401,10 @@ pub fn switch_set(conn: &Connection, game: &str, ch: &str, target: &str) -> Resu
 pub fn delete_set(conn: &Connection, game: &str, ch: &str, name: &str) -> Result<(), String> {
     let sets = list_sets(conn, game, ch)?;
     if sets.len() <= 1 {
-        return Err("não dá para apagar o único set".into());
+        return Err("can't delete the only set".into());
     }
     if sets.iter().any(|(n, active)| n == name && *active) {
-        return Err("troca de set antes de apagar o ativo".into());
+        return Err("switch sets before deleting the active one".into());
     }
     conn.execute(
         "DELETE FROM character_item_sets WHERE game = ?1 AND character = ?2 AND set_name = ?3",
@@ -635,7 +635,7 @@ pub fn add_pool_item(
     parsed: &crate::price_check::parser::ParsedItem,
 ) -> Result<String, String> {
     let slot = slot_for_class(&parsed.item_class)
-        .ok_or_else(|| format!("Não reconheci o slot do item ({})", parsed.item_class))?;
+        .ok_or_else(|| format!("Couldn't recognise the item slot ({})", parsed.item_class))?;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -852,7 +852,7 @@ pub fn swap_support(
         )
         .map_err(|e| e.to_string())?;
     if exists == 0 {
-        return Err(format!("posição {position} inexistente no grupo {group_index}"));
+        return Err(format!("position {position} doesn't exist in group {group_index}"));
     }
     let item_id = synthetic_item_id();
     conn.execute(

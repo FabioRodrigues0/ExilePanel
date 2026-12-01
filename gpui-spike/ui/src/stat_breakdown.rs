@@ -195,7 +195,7 @@ pub fn stat_breakdown(
                         .text_color(th.ramp_1)
                         .font_family(FONT)
                         .text_size(px(11.5))
-                        .child(r.source.clone()),
+                        .child(crate::i18n::tr(&r.source)),
                 )
                 .child(
                     div()

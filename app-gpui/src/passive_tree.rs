@@ -464,9 +464,9 @@ impl PassiveTree {
 
     pub fn load_from_core(game: &str, character: Option<&str>) -> Result<Self, String> {
         let gconn = core::db::open_file(crate::auth::game_db_path())
-            .map_err(|e| ui::tf("Game DB unavailable: {}", &[&e]))?;
+            .map_err(|e| ui::tf("Game DB unavailable: {}", &[&ui::i18n::tr(&e.to_string())]))?;
         let (tree_version, _, tree) = core::gamedata::load_tree(&gconn, game, false)
-            .map_err(|e| ui::tf("Error loading tree: {}", &[&e]))?;
+            .map_err(|e| ui::tf("Error loading tree: {}", &[&ui::i18n::tr(&e.to_string())]))?;
 
         // Ascendancy da personagem (e alternativa, se houver) — esconde as outras.
         let mut visible_asc: HashSet<String> = HashSet::new();

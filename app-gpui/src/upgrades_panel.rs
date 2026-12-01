@@ -399,7 +399,7 @@ fn list_state_from_load(
                 .map(|(i, u)| card_data_at(u, i, Some(host)))
                 .collect(),
         },
-        UpgradesLoad::Err(e) => UpgradeListState::Error(SharedString::from(e.clone())),
+        UpgradesLoad::Err(e) => UpgradeListState::Error(SharedString::from(ui::i18n::tr(e))),
         UpgradesLoad::Done(items) if items.is_empty() => UpgradeListState::Empty,
         UpgradesLoad::Done(items) => {
             let cards: Vec<UpgradeCardData> = items

@@ -202,7 +202,7 @@ pub fn unsupported_tag(tags: &[JsonValue]) -> Option<String> {
         }
         // Cor/nº de sockets e distância: sem dados ainda.
         if ty == "SocketedIn" && (t.get("socketColor").is_some() || t.get("sockets").is_some() || t.get("slotType").is_some()) {
-            return Some("SocketedIn (cor do socket)".into());
+            return Some("SocketedIn (socket colour)".into());
         }
         if ty == "SkillName" && t.get("summonSkill").is_some() {
             return Some("SkillName (minion)".into());
@@ -263,17 +263,17 @@ pub fn describe_tags(tags: &[JsonValue]) -> String {
     let mut out: Vec<String> = vec![];
     for t in tags {
         let ty = t["type"].as_str().unwrap_or("");
-        let neg = if t["neg"].as_bool() == Some(true) { "não " } else { "" };
+        let neg = if t["neg"].as_bool() == Some(true) { "not " } else { "" };
         let v = vars(t, "var", "varList").join("/");
         let s = match ty {
             "Condition" => format!("{neg}{v}"),
-            "ActorCondition" => format!("inimigo {neg}{v}"),
-            "Multiplier" | "MultiplierThreshold" => format!("por {v}"),
+            "ActorCondition" => format!("enemy {neg}{v}"),
+            "Multiplier" | "MultiplierThreshold" => format!("per {v}"),
             "PerStat" | "PercentStat" | "StatThreshold" => {
                 format!("{} {}", ty, vars(t, "stat", "statList").join("/"))
             }
             "SkillName" => format!("skill {}", vars(t, "skillName", "skillNameList").join("/")),
-            "SkillType" | "SkillId" | "GemTag" | "BaseFlag" | "SocketedIn" => "só certas skills".into(),
+            "SkillType" | "SkillId" | "GemTag" | "BaseFlag" | "SocketedIn" => "only certain skills".into(),
             _ => continue,
         };
         out.push(s);

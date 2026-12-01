@@ -166,12 +166,12 @@ impl ExileApp {
             empty,
         );
         let removing = core::select_preview::normalize_choice_id(&option_id, empty).is_empty();
-        let header = core::select_preview::preview_header_ex(
+        let header = ui::i18n::tr(&core::select_preview::preview_header_ex(
             &current_label,
             &option_label,
             removing,
             same,
-        );
+        ));
         let mod_rows: Vec<PreviewModRow> =
             core::select_preview::compare_mod_lines(&current_mods, &option_mods)
                 .into_iter()

@@ -29,7 +29,7 @@ pub fn error_text(theme: &Theme, text: impl Into<SharedString>) -> impl IntoElem
         .text_color(theme.bad)
         .font_family(FONT)
         .text_size(px(12.0))
-        .child(text.into())
+        .child(crate::i18n::tr(&text.into()))
 }
 
 /// Totais de wealth: primary grande + secondary ≈ + caption opcional

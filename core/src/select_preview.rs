@@ -218,6 +218,11 @@ pub fn preview_header(
 }
 
 /// Como [`preview_header`], com flag `same_choice`.
+/// Rótulo de "sem item" vindo da UI (em qualquer língua do i18n).
+fn is_empty_label(s: &str) -> bool {
+    s.is_empty() || s == "—" || s.eq_ignore_ascii_case("vazio") || s.eq_ignore_ascii_case("empty")
+}
+
 pub fn preview_header_ex(
     current_label: &str,
     option_label: &str,
@@ -227,21 +232,21 @@ pub fn preview_header_ex(
     let cur = current_label.trim();
     let opt = option_label.trim();
     if same_choice {
-        if cur.is_empty() || cur == "—" || cur.eq_ignore_ascii_case("vazio") {
-            return "Já está vazio".into();
+        if is_empty_label(cur) {
+            return "Already empty".into();
         }
-        return format!("Já está neste slot: {cur}");
+        return format!("Already in this slot: {cur}");
     }
-    if removing || opt.is_empty() || opt.eq_ignore_ascii_case("vazio") {
-        if cur.is_empty() || cur == "—" || cur.eq_ignore_ascii_case("vazio") {
-            return "Sem item neste slot".into();
+    if removing || is_empty_label(opt) {
+        if is_empty_label(cur) {
+            return "No item in this slot".into();
         }
-        return format!("Se removeres {cur} perdes:");
+        return format!("If you remove {cur} you lose:");
     }
-    if cur.is_empty() || cur == "—" || cur.eq_ignore_ascii_case("vazio") {
-        return format!("Se equipares {opt}:");
+    if is_empty_label(cur) {
+        return format!("If you equip {opt}:");
     }
-    format!("Se trocares {cur} por {opt}:")
+    format!("If you swap {cur} for {opt}:")
 }
 
 #[cfg(test)]
@@ -330,23 +335,23 @@ mod tests {
     fn preview_header_variants() {
         assert_eq!(
             preview_header("Ring A", "Ring B", false),
-            "Se trocares Ring A por Ring B:"
+            "If you swap Ring A for Ring B:"
         );
         assert_eq!(
             preview_header("Jewel X", "Vazio", false),
-            "Se removeres Jewel X perdes:"
+            "If you remove Jewel X you lose:"
         );
         assert_eq!(
             preview_header("—", "New Item", false),
-            "Se equipares New Item:"
+            "If you equip New Item:"
         );
         assert_eq!(
             preview_header("", "", true),
-            "Sem item neste slot"
+            "No item in this slot"
         );
         assert_eq!(
             preview_header_ex("Ancient Prism", "Ancient Prism", false, true),
-            "Já está neste slot: Ancient Prism"
+            "Already in this slot: Ancient Prism"
         );
     }
 

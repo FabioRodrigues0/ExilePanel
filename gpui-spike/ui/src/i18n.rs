@@ -70,6 +70,98 @@ pub fn t(key: &'static str) -> &'static str {
     en.get(key).copied().unwrap_or(key)
 }
 
+/// Template compilado: os pedaços literais entre `{}`/`{n}` (n = índice do
+/// argumento no texto inglês, por ordem).
+struct Tpl {
+    parts: Vec<&'static str>,
+    key: &'static str,
+}
+
+fn split_tpl(key: &'static str) -> Option<Tpl> {
+    let mut parts = vec![];
+    let mut rest = key;
+    let mut n = 0;
+    while let Some(i) = rest.find('{') {
+        let after = &rest[i + 1..];
+        let j = after.find('}')?;
+        if !after[..j].chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(&rest[..i]);
+        rest = &after[j + 1..];
+        n += 1;
+    }
+    parts.push(rest);
+    // Só vale a pena com algum texto fixo (senão "{}" bate em tudo).
+    (n > 0 && parts.iter().map(|p| p.trim().len()).sum::<usize>() >= 3).then_some(Tpl { parts, key })
+}
+
+/// Templates (chaves com `{}`) por língua, os mais específicos (mais texto
+/// fixo) primeiro.
+fn templates() -> &'static [Vec<Tpl>; 2] {
+    static T: OnceLock<[Vec<Tpl>; 2]> = OnceLock::new();
+    T.get_or_init(|| {
+        let build = |t: &Table| {
+            let mut v: Vec<Tpl> = t.keys().filter_map(|k| split_tpl(k)).collect();
+            v.sort_by_key(|t| std::cmp::Reverse(t.parts.iter().map(|p| p.len()).sum::<usize>()));
+            v
+        };
+        let [en, pt] = tables();
+        [build(en), build(pt)]
+    })
+}
+
+fn match_tpl<'a>(t: &Tpl, s: &'a str) -> Option<Vec<&'a str>> {
+    let first = t.parts[0];
+    let last = *t.parts.last()?;
+    if !s.starts_with(first) || !s.ends_with(last) || s.len() < first.len() + last.len() {
+        return None;
+    }
+    let body = &s[first.len()..s.len() - last.len()];
+    let mid = &t.parts[1..t.parts.len() - 1];
+    let mut caps = vec![];
+    let mut rest = body;
+    for p in mid {
+        if p.is_empty() {
+            return None; // "{}{}" ambíguo
+        }
+        let i = rest.find(p)?;
+        caps.push(&rest[..i]);
+        rest = &rest[i + p.len()..];
+    }
+    caps.push(rest);
+    Some(caps)
+}
+
+fn tr_depth(s: &str, depth: u8) -> String {
+    let lang = LANG.load(Ordering::Relaxed) as usize;
+    let [en, pt] = tables();
+    let table = if lang == 1 { pt } else { en };
+    if let Some(v) = table.get(s) {
+        return v.to_string();
+    }
+    if depth > 0 || s.is_empty() {
+        return s.to_string();
+    }
+    for tpl in templates()[lang].iter() {
+        if let Some(caps) = match_tpl(tpl, s) {
+            // As partes variáveis são nomes do jogo (nós, items, tipos) e números:
+            // ficam como estão (traduzi-las trocava "Passive: Life" por "Vida").
+            let refs: Vec<&dyn Display> = caps.iter().map(|a| a as &dyn Display).collect();
+            return tf(tpl.key, &refs);
+        }
+    }
+    s.to_string()
+}
+
+/// Traduz texto DINÂMICO já montado em inglês (vindo do `core`: fontes de
+/// breakdown, notas, erros): igual a uma chave → tradução; senão o primeiro
+/// template (`"Base {} duration"`) que bate (as partes variáveis ficam como
+/// estão); senão o próprio texto. O core fica sem dependência de i18n.
+pub fn tr(s: &str) -> String {
+    tr_depth(s, 0)
+}
+
 /// `t` + substituição de `{}` (por ordem) ou `{0}`, `{1}`… pelos argumentos.
 pub fn tf(key: &'static str, args: &[&dyn Display]) -> String {
     let tpl = t(key);
@@ -107,8 +199,12 @@ pub fn tf(key: &'static str, args: &[&dyn Display]) -> String {
 mod tests {
     use super::*;
 
+    // A língua é global: os testes que a mudam não podem correr em paralelo.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn fallback_and_format() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_language("en");
         assert_eq!(t("__missing__"), "__missing__");
         assert_eq!(tf("{} of {}", &[&1, &"x"]), "1 of x");
@@ -118,6 +214,7 @@ mod tests {
 
     #[test]
     fn locales_parse() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let [en, pt] = tables();
         assert!(en.len() > 100 && pt.len() == en.len());
         assert!(pt.values().all(|v| !v.is_empty()));
@@ -126,5 +223,29 @@ mod tests {
         assert_eq!(tf("Build '{}' deleted.", &[&"X"]), "Build 'X' apagada.");
         set_language("en");
         assert_eq!(t("Calculating…"), "Calculating…");
+    }
+
+    #[test]
+    fn dynamic_templates() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let k: &'static str = "Base {} duration";
+        let tpl = split_tpl(k).unwrap();
+        assert_eq!(match_tpl(&tpl, "Base Ignite duration"), Some(vec!["Ignite"]));
+        assert!(match_tpl(&tpl, "Something else").is_none());
+        set_language("en");
+        assert_eq!(tr("unknown text 123"), "unknown text 123");
+    }
+
+    #[test]
+    fn core_strings_pt() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_language("pt-PT");
+        assert_eq!(tr("Base Ignite duration"), "Duração base de Ignite");
+        assert_eq!(tr("Fire: enemy defence (resist 21%, ×0.790)"), "Fire: defesa do inimigo (resist 21%, ×0.790)");
+        assert_eq!(tr("Passive: Life"), "Passiva: Life");
+        assert_eq!(tr("Level"), "Nível");
+        assert_eq!(tr("Needs Bow — not in the active weapon set."), "Precisa de Bow — não há no weapon set ativo.");
+        set_language("en");
+        assert_eq!(tr("Base Ignite duration"), "Base Ignite duration");
     }
 }

@@ -91,12 +91,12 @@ impl Rule {
             Rule::ReplaceWith { filter, stats } => {
                 format!("{filter:?} → {}", if stats.is_empty() { "nada".into() } else { stats.join(", ") })
             }
-            Rule::AllocatedSmallNothing => "small alocados não dão nada".into(),
-            Rule::UnallocatedSmallGrant => "dá os small não alocados".into(),
-            Rule::ConditionalGrant { needles, grant } => format!("se {} → +{grant}", needles.join("/")),
+            Rule::AllocatedSmallNothing => "allocated smalls give nothing".into(),
+            Rule::UnallocatedSmallGrant => "grants the unallocated smalls".into(),
+            Rule::ConditionalGrant { needles, grant } => format!("if {} → +{grant}", needles.join("/")),
             Rule::PerAttribute { line, per, attr, allocated } => format!(
-                "{line} por {per} {attr} ({})",
-                if *allocated { "alocados" } else { "não alocados" }
+                "{line} per {per} {attr} ({})",
+                if *allocated { "allocated" } else { "unallocated" }
             ),
         }
     }
@@ -737,7 +737,7 @@ pub fn apply(
                 item_name: name.to_string(),
                 rules: vec![],
                 nodes_changed: 0,
-                unhandled: vec!["raio desconhecido (sem jewel_data / Radius)".into()],
+                unhandled: vec!["unknown radius (no jewel_data / Radius)".into()],
             });
             continue;
         };

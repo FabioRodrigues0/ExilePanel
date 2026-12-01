@@ -311,11 +311,11 @@ impl GameIndex {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .map_err(|e| {
-            format!("stat lines em falta na BD de jogo (no Admin: tab Stat lines → Gerar) — {e}")
+            format!("stat lines missing in the game DB (in the Admin: Stat lines tab → Gerar) — {e}")
         })?;
         if stats.is_empty() {
             return Err(format!(
-                "stat lines de {game} ainda não geradas (no Admin: tab Stat lines → Gerar)"
+                "{game} stat lines not generated yet (in the Admin: Stat lines tab → Gerar)"
             ));
         }
         ix.stat_templates = stats.into_iter().collect();
@@ -1661,7 +1661,7 @@ pub fn link_character(
     timeless: Option<&crate::timeless::TimelessResult>,
     source: &str,
 ) -> Result<LinkReport, String> {
-    let character = data["name"].as_str().ok_or("personagem sem nome")?;
+    let character = data["name"].as_str().ok_or("character without a name")?;
     clear(conn, game, character)?;
     // Armas equipadas → tipo (PoB: Shield com tag buckler = "Buckler").
     let hands = {

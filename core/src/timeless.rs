@@ -351,7 +351,7 @@ impl Data {
         let mut by_id = HashMap::new();
         let mut stmt = conn
             .prepare("SELECT kind, legion_id, data FROM timeless_legion WHERE game = ?1 ORDER BY kind, idx")
-            .map_err(|e| format!("dados Timeless em falta (importa-os no Admin): {e}"))?;
+            .map_err(|e| format!("Timeless data missing (import it in the Admin): {e}"))?;
         let rows = stmt
             .query_map([game], |r| {
                 Ok((
@@ -374,7 +374,7 @@ impl Data {
             }
         }
         if nodes.is_empty() {
-            return Err("dados Timeless em falta — importa-os no Admin (tab Passive Tree, \"Importar Timeless\")".into());
+            return Err("Timeless data missing — import it in the Admin (Passive Tree tab, \"Importar Timeless\")".into());
         }
         let mut node_index = HashMap::new();
         let mut stmt = conn
@@ -1163,7 +1163,7 @@ fn compute_conquest(
             POE1_TYPES[jt - 1].name.to_string()
         };
         let Some(sock) = tree.get(&socket) else {
-            jewel.warning = Some("socket não encontrado na árvore".into());
+            jewel.warning = Some("socket not found in the tree".into());
             result.jewels.push(jewel);
             continue;
         };
@@ -1174,10 +1174,10 @@ fn compute_conquest(
             None
         };
         if game == "poe1" && lut_bytes.is_none() {
-            jewel.warning = Some("tabela desta jewel indisponível (dados offline ou não importados) — só keystones/smalls convertidos".into());
+            jewel.warning = Some("this jewel's table is unavailable (offline data or not imported) — only keystones/smalls converted".into());
         } else if game == "poe2" {
             jewel.warning =
-                Some("PoE2: o PoB2 ainda não tem dados por seed — notables por converter".into());
+                Some("PoE2: PoB2 doesn't have per-seed data yet — notables not converted".into());
         }
 
         let mut changed = 0;
@@ -1187,7 +1187,7 @@ fn compute_conquest(
                 continue;
             };
             let Some(abyss) = parse_abyss(bytes) else {
-                jewel.warning = Some("tabela Abyss inválida".into());
+                jewel.warning = Some("invalid Abyss table".into());
                 result.jewels.push(jewel);
                 continue;
             };

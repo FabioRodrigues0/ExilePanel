@@ -211,7 +211,7 @@ pub async fn list_tabs(
     let resp = auth_headers(client.get(&url), access_token)
         .send()
         .await
-        .map_err(|e| format!("lista de stash falhou: {e}"))?;
+        .map_err(|e| format!("stash list failed: {e}"))?;
 
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let wait = resp
@@ -221,19 +221,19 @@ pub async fn list_tabs(
             .unwrap_or("?")
             .to_string();
         return Err(format!(
-            "lista de stash: limite de pedidos da GGG atingido, tenta daqui a {wait}s"
+            "stash list: GGG rate limit reached, try again in {wait}s"
         ));
     }
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("lista de stash falhou ({status}): {body}"));
+        return Err(format!("stash list failed ({status}): {body}"));
     }
 
     let parsed: StashListResponse = resp
         .json()
         .await
-        .map_err(|e| format!("resposta da lista de stash inválida: {e}"))?;
+        .map_err(|e| format!("invalid stash list response: {e}"))?;
 
     let mut out = Vec::new();
     flatten(parsed.stashes, &mut out);
@@ -254,7 +254,7 @@ pub async fn get_tab(
     let resp = auth_headers(client.get(&url), access_token)
         .send()
         .await
-        .map_err(|e| format!("detalhe da stash falhou: {e}"))?;
+        .map_err(|e| format!("stash detail failed: {e}"))?;
 
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let wait = resp
@@ -264,19 +264,19 @@ pub async fn get_tab(
             .unwrap_or("?")
             .to_string();
         return Err(format!(
-            "detalhe da stash: limite de pedidos da GGG atingido, tenta daqui a {wait}s"
+            "stash detail: GGG rate limit reached, try again in {wait}s"
         ));
     }
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("detalhe da stash falhou ({status}): {body}"));
+        return Err(format!("stash detail failed ({status}): {body}"));
     }
 
     let parsed: StashDetailResponse = resp
         .json()
         .await
-        .map_err(|e| format!("resposta do detalhe da stash inválida: {e}"))?;
+        .map_err(|e| format!("invalid stash detail response: {e}"))?;
     Ok(parsed.stash)
 }
 

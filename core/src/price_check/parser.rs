@@ -230,7 +230,7 @@ pub fn parse_item_text(text: &str, game: &str) -> Result<ParsedItem, String> {
 
     let name = lines
         .next()
-        .ok_or("item.parse_error: falta nome do item")?
+        .ok_or("item.parse_error: item name missing")?
         .trim()
         .to_string();
 

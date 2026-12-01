@@ -1360,7 +1360,7 @@ impl ExileApp {
         if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
             match core::account::character::delete_character(&conn, &game, &name) {
                 Ok(_) => self.builds_status = Some(ui::tf("Build '{}' deleted.", &[&name])),
-                Err(e) => self.builds_status = Some(ui::tf("Error deleting: {}", &[&e])),
+                Err(e) => self.builds_status = Some(ui::tf("Error deleting: {}", &[&ui::i18n::tr(&e.to_string())])),
             }
         }
         self.pending_delete = None;
@@ -1424,7 +1424,7 @@ impl ExileApp {
                             app.reset_game_state(cx);
                             app.builds_status = Some(ui::t("Account linked.").into());
                         }
-                        Err(e) => app.builds_status = Some(ui::tf("Login failed: {}", &[&e])),
+                        Err(e) => app.builds_status = Some(ui::tf("Login failed: {}", &[&ui::i18n::tr(&e.to_string())])),
                     }
                     cx.notify();
                 });
@@ -1495,7 +1495,7 @@ impl ExileApp {
                 match link {
                     Ok(_) => Ok(name.clone()),
                     // A build fica guardada mesmo sem ligar (relink depois).
-                    Err(e) => Err(ui::tf("build '{}' imported but not linked: {}", &[&name, &e])),
+                    Err(e) => Err(ui::tf("build '{}' imported but not linked: {}", &[&name, &ui::i18n::tr(&e.to_string())])),
                 }
             })();
             if let Ok(mut g) = worker.lock() {
@@ -1558,7 +1558,7 @@ impl ExileApp {
                 let _ = touch_last_opened(&conn, &game, &name);
                 match link {
                     Ok(_) => Ok(name.clone()),
-                    Err(e) => Err(ui::tf("'{}' imported but not linked: {}", &[&name, &e])),
+                    Err(e) => Err(ui::tf("'{}' imported but not linked: {}", &[&name, &ui::i18n::tr(&e.to_string())])),
                 }
             })();
             if let Ok(mut g) = worker.lock() {
@@ -1658,7 +1658,7 @@ impl ExileApp {
                 .p_3()
                 .text_color(th.bad)
                 .font_family(FONT)
-                .child(e.clone())
+                .child(ui::i18n::tr(e))
                 .into_any_element(),
             CharLoad::Done(chars) => {
                 let mut col = div().flex().flex_col().gap_1().p_3().child(
@@ -1792,7 +1792,7 @@ impl ExileApp {
                     CharLoad::Idle | CharLoad::Loading => {
                         div().child(spinner(th, Some(ui::t("Loading characters…"))))
                     }
-                    CharLoad::Err(e) => div().text_color(th.bad).font_family(FONT).child(e.clone()),
+                    CharLoad::Err(e) => div().text_color(th.bad).font_family(FONT).child(ui::i18n::tr(e)),
                     CharLoad::Done(chars) => {
                         // Muitas personagens → pesquisa + lista scrollável.
                         let f = self.api_filter.trim().to_lowercase();
@@ -1900,7 +1900,7 @@ impl ExileApp {
                     } else {
                         th.ramp_3
                     })
-                    .child(msg.clone()),
+                    .child(ui::i18n::tr(msg)),
             );
         }
 
@@ -2316,7 +2316,7 @@ impl ExileApp {
                         if matches!(app.calc_load, CalcLoad::Done(_)) {
                             app.start_tree_power_scan(cx);
                         } else if let Some(e) = err {
-                            app.tree_scan_status = Some(ui::tf("no calculation — {}", &[&e]));
+                            app.tree_scan_status = Some(ui::tf("no calculation — {}", &[&ui::i18n::tr(&e.to_string())]));
                         }
                     }
                     cx.notify();
@@ -4034,7 +4034,7 @@ impl ExileApp {
         let parsed = match core::price_check::parser::parse_item_text(&text, &game) {
             Ok(p) => p,
             Err(e) => {
-                self.calc_load = CalcLoad::Err(ui::tf("Doesn't look like a game item: {}", &[&e]));
+                self.calc_load = CalcLoad::Err(ui::tf("Doesn't look like a game item: {}", &[&ui::i18n::tr(&e.to_string())]));
                 cx.notify();
                 return;
             }
@@ -4097,7 +4097,7 @@ impl ExileApp {
                 .p_3()
                 .text_color(th.bad)
                 .font_family(FONT)
-                .child(e.clone())
+                .child(ui::i18n::tr(e))
                 .into_any_element(),
             CalcLoad::Calculating(name) => div()
                 .flex()
@@ -4267,7 +4267,7 @@ impl ExileApp {
                 .p_3()
                 .text_color(th.bad)
                 .font_family(FONT)
-                .child(e.clone())
+                .child(ui::i18n::tr(e))
                 .into_any_element(),
             _ => div()
                 .flex()
@@ -4660,7 +4660,14 @@ impl ExileApp {
                                 auth::save_theme_name(&nm);
                                 cx.notify();
                             }))
-                            .child(name.to_string()),
+                            .child(ui::t(match name {
+                                // O nome é a chave guardada nas settings; só se traduz ao mostrar.
+                                "Escuro" => "Dark",
+                                "Meia-noite" => "Midnight",
+                                "Âmbar" => "Amber",
+                                "Contraste" => "Contrast",
+                                n => n,
+                            })),
                     );
                 }
                 row = row.child(chips);
@@ -4793,7 +4800,7 @@ impl ExileApp {
                             .text_color(th.warn)
                             .font_family(FONT)
                             .text_size(px(11.0))
-                            .child(ui::tf("Dropdown unavailable ({}). Type the league by hand.", &[&msg])),
+                            .child(ui::tf("Dropdown unavailable ({}). Type the league by hand.", &[&ui::i18n::tr(&msg.to_string())])),
                     );
                 }
                 col
@@ -5586,7 +5593,7 @@ impl Render for ExileApp {
                     core::passive_path::ASCENDANCY_POINT_CAP
                 );
                 let scan_label = if let Some(ref st) = self.tree_scan_status {
-                    Some(st.clone())
+                    Some(ui::i18n::tr(st))
                 } else if !self.tree_scan_finished {
                     Some(format!(
                         "node power: {}/{}",
@@ -6583,7 +6590,7 @@ fn item_hover_body(
             .p_3()
             .text_color(th.bad)
             .font_family(FONT)
-            .child(ui::tf("Failed to parse item: {}", &[&err]))
+            .child(ui::tf("Failed to parse item: {}", &[&ui::i18n::tr(&err.to_string())]))
             .into_any_element(),
         (None, None) => div()
             .p_3()
@@ -7432,7 +7439,7 @@ fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
             .text_color(th.bad)
             .font_family(FONT)
             .text_size(px(11.0))
-            .child(e.clone())
+            .child(ui::i18n::tr(e))
             .into_any_element(),
         TradeLoad::Done(ts) => {
             let listings = &ts.listings;
@@ -7533,7 +7540,7 @@ fn delta_extra(th: &Theme, delta: &DeltaLoad, item: &Option<ParsedItem>) -> Opti
                 .text_color(th.bad)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child(format!("delta: {e}"))
+                .child(format!("delta: {}", ui::i18n::tr(e)))
                 .into_any_element(),
         ),
         DeltaLoad::Done(d) => {

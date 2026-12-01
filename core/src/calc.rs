@@ -613,7 +613,7 @@ fn load_effects(
             "SELECT s.template, s.status, e.name, e.type, e.value, e.flags, e.keyword_flags, e.tags
              FROM stat_lines s LEFT JOIN stat_line_effects e ON e.stat_line_id = s.id WHERE s.game = ?1 ORDER BY s.id, e.idx",
         )
-        .map_err(|e| format!("stat lines em falta na BD de jogo — {e}"))?;
+        .map_err(|e| format!("stat lines missing in the game DB — {e}"))?;
     let mut out: HashMap<String, (String, Vec<Effect>)> = HashMap::new();
     let rows = stmt
         .query_map([game], |r| {
@@ -847,11 +847,11 @@ pub fn gem_tip_for(game_db: &rusqlite::Connection, game: &str, name: &str, level
         }
     }
     if !costs.is_empty() {
-        tip.props.push(["Custo".into(), costs.join(" · ")]);
+        tip.props.push(["Cost".into(), costs.join(" · ")]);
     } else if is_support {
         // Multiplicador de custo/reserva do support.
         if let Some(m) = extras.get("manaMultiplier") {
-            tip.props.push(["Multiplicador de custo".into(), format!("{}%", round1(m + 100.))]);
+            tip.props.push(["Cost multiplier".into(), format!("{}%", round1(m + 100.))]);
         }
     }
 
@@ -863,12 +863,12 @@ pub fn gem_tip_for(game_db: &rusqlite::Connection, game: &str, name: &str, level
 
     if is_attack {
         if let Some(at) = extras.get("attackTime") {
-            tip.props.push(["Tempo de ataque".into(), format!("{:.2}s", at / 1000.)]);
+            tip.props.push(["Attack time".into(), format!("{:.2}s", at / 1000.)]);
         } else if let Some(asm) = extras.get("attackSpeedMultiplier") {
-            tip.props.push(["Vel. de ataque".into(), format!("{}% do base", round1(asm + 100.))]);
+            tip.props.push(["Attack speed".into(), format!("{}% of base", round1(asm + 100.))]);
         }
     } else if !is_support {
-        tip.props.push(["Tempo de cast".into(), if cast_time > 0. { format!("{cast_time:.2}s") } else { "Instantâneo".into() }]);
+        tip.props.push(["Cast time".into(), if cast_time > 0. { format!("{cast_time:.2}s") } else { "Instant".into() }]);
     }
 
     // Crítico (extras critChance, senão gem_levels.crit_chance).
@@ -883,7 +883,7 @@ pub fn gem_tip_for(game_db: &rusqlite::Connection, game: &str, name: &str, level
             .flatten()
     });
     if let Some(c) = crit.filter(|c| *c > 0.) {
-        tip.props.push(["Crítico".into(), format!("{c:.2}%")]);
+        tip.props.push(["Critical".into(), format!("{c:.2}%")]);
     }
 
     // Linhas descritivas (azuis) de todos os stat_sets.
@@ -1092,13 +1092,13 @@ pub fn calculate_ex_added(
                 if let Some(i) = o.skills.iter().position(|x| !x.wrong_set && x.group == s.group && x.name == s.name && x.part == s.part && x.types == s.types) {
                     let mut x = o.skills.swap_remove(i);
                     x.weapon_set = Some(other);
-                    x.notes.insert(0, format!("Calculada com o weapon set {other} (a arma que a skill precisa está lá)."));
+                    x.notes.insert(0, format!("Calculated with weapon set {other} (the weapon the skill needs is there)."));
                     *s = x;
                 }
             }
             for mut x in o.skills.into_iter().filter(|x| x.bound_set == Some(other) && !x.wrong_set) {
                 x.weapon_set = Some(other);
-                x.notes.insert(0, format!("Gem presa ao weapon set {other} (calculada com ele)."));
+                x.notes.insert(0, format!("Gem bound to weapon set {other} (calculated with it)."));
                 r.skills.push(x);
             }
             r.skills.sort_by_key(|s| s.group);
@@ -1170,7 +1170,7 @@ fn calculate_with(
         )
         .optional()
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("personagem '{name}' não importada"))?;
+        .ok_or_else(|| format!("character '{name}' not imported"))?;
     let linked_at: Option<String> = conn
         .query_row_c(
             "SELECT linked_at FROM character_link_status WHERE game = ?1 AND character = ?2",
@@ -1180,7 +1180,7 @@ fn calculate_with(
         .optional()
         .map_err(|e| e.to_string())?;
     if linked_at.is_none() {
-        return Err("personagem ainda não ligada aos dados de jogo — carrega em \"Religar\" na tab Personagens".into());
+        return Err("character not yet linked to the game data — click \"Religar\" in the Characters tab".into());
     }
 
     let mut c = with_game_data_cached(game_db, game);
@@ -1255,13 +1255,13 @@ fn calculate_with(
         "Life",
         "BASE",
         c.life_base + c.life_per_level * lvl,
-        "Nível",
+        "Level",
     );
     db.add(
         "Mana",
         "BASE",
         c.mana_base + c.mana_per_level * lvl,
-        "Nível",
+        "Level",
     );
     db.add("Evasion", "BASE", c.evasion_base, "Base");
     for r in ["FireResist", "ColdResist", "LightningResist"] {
@@ -1629,7 +1629,7 @@ fn calculate_with(
             ignored.push(Ignored {
                 source: items.get(&owner_id).map_or(owner_id.clone(), |i| i.label.clone()),
                 text,
-                reason: "Bonded: só conta com o nó \"Gain the benefits of Bonded modifiers\" na árvore".into(),
+                reason: "Bonded: only counts with the \"Gain the benefits of Bonded modifiers\" node in the tree".into(),
             });
             continue;
         }
@@ -1666,7 +1666,7 @@ fn calculate_with(
                     .unwrap_or(owner_id.clone());
                 (format!("Passive: {n}"), false)
             }
-            "quest" => ("Recompensas de quest".to_string(), false),
+            "quest" => ("Quest rewards".to_string(), false),
             // Jewel de raio: "Passive Skills in Radius also grant" (expandido no link).
             // "<jewel>@set<N>": nodes dum weapon set — só contam nesse set.
             "radius" => {
@@ -1686,7 +1686,7 @@ fn calculate_with(
             ignored.push(Ignored {
                 source,
                 text,
-                reason: "sem stat line na BD de jogo".into(),
+                reason: "no stat line in the game DB".into(),
             });
             continue;
         };
@@ -1717,7 +1717,7 @@ fn calculate_with(
                         item_supports.push(skills::ItemSupport { item: if socketed { item } else { None }, skill_id: id.to_string(), level: level as i64, source: source.clone() });
                         used = true;
                     }
-                    _ => skipped.push("condição ainda não suportada".into()),
+                    _ => skipped.push("condition not supported yet".into()),
                 }
                 continue;
             }
@@ -1728,7 +1728,7 @@ fn calculate_with(
                         gem_props.push(p);
                         used = true;
                     }
-                    None => skipped.push("condição ainda não suportada".into()),
+                    None => skipped.push("condition not supported yet".into()),
                 }
                 continue;
             }
@@ -1765,7 +1765,7 @@ fn calculate_with(
                         }
                         used = true;
                     }
-                    None => skipped.push("aura só pra aliados ou condição ainda não suportada".into()),
+                    None => skipped.push("ally-only aura or condition not supported yet".into()),
                 }
                 continue;
             }
@@ -1808,7 +1808,7 @@ fn calculate_with(
                 }
             }
             if !matches!(e.kind.as_str(), "BASE" | "INC" | "MORE" | "FLAG" | "OVERRIDE" | "MAX") {
-                skipped.push("tipo ainda não suportado".into());
+                skipped.push("type not supported yet".into());
                 continue;
             }
             let item = (owner_type == "item").then_some(owner_id.as_str());
@@ -1816,14 +1816,14 @@ fn calculate_with(
                 mods::resolve_tags(&e.tags, &values, item, item_hand),
                 eval(&e.value, &values),
             ) else {
-                skipped.push("valor não numérico".into());
+                skipped.push("non-numeric value".into());
                 continue;
             };
             if let (true, Some(eff)) = (owner_type == "node" && e.kind != "FLAG", node_effect.get(&owner_id)) {
                 v = mods::scale_mod_value(&e.name, &e.kind, v, 1. + eff / 100.);
             }
             if let Some(t) = mods::unsupported_tag(&tags) {
-                skipped.push(format!("condição ainda não suportada: {t}"));
+                skipped.push(format!("condition not supported yet: {t}"));
                 continue;
             }
             let conditional = tags
@@ -1858,9 +1858,9 @@ fn calculate_with(
                     source,
                     text,
                     reason: match conds.iter().find(|c| !c.is_empty()) {
-                        Some(c) => format!("condição: {c}"),
-                        None if !names.is_empty() => format!("nenhum cálculo usa ainda: {}", names.join(", ")),
-                        None => "só pra certas skills".into(),
+                        Some(c) => format!("condition: {c}"),
+                        None if !names.is_empty() => format!("no calculation uses it yet: {}", names.join(", ")),
+                        None => "only for certain skills".into(),
                     },
                 },
             ));
@@ -1897,7 +1897,7 @@ fn calculate_with(
             continue;
         }
         let label = if bs == "Amulet" { "amuleto" } else { "anel" };
-        let source = format!("{}% bónus de {label} ({bs})", round1(eff * 100.));
+        let source = format!("{}% {label} bonus ({bs})", round1(eff * 100.));
         let mut extra: Vec<mods::Mod> = vec![];
         for (_, i) in slot_mods.iter().filter(|(s, _)| *s == bs) {
             let m = &db.mods[*i];
@@ -2139,7 +2139,7 @@ fn calculate_with(
         "Accuracy",
         "BASE",
         c.accuracy_per_level * (lvl - 1.),
-        "Nível",
+        "Level",
     );
     db.add("Accuracy", "BASE", dex * c.accuracy_per_dex, "Destreza");
     db.add("CritMultiplier", "BASE", c.crit_multi_base, "Base");
@@ -2159,22 +2159,22 @@ fn calculate_with(
                 serde_json::json!({"type": "Condition", "var": "NoExtraBleedDamageToMovingEnemy", "neg": true}),
             ],
         );
-        db.add("Life", "BASE", str_ * 2., "Força");
-        db.add("Mana", "BASE", int * 2., "Inteligência");
+        db.add("Life", "BASE", str_ * 2., "Strength");
+        db.add("Mana", "BASE", int * 2., "Intelligence");
     } else {
         db.add_full(
             "PhysicalDamage",
             "INC",
             (str_ / 5.).floor(),
-            "Força",
+            "Strength",
             mf::MELEE,
             0,
             0,
         );
-        db.add("Life", "BASE", (str_ / 2.).floor(), "Força");
-        db.add("Mana", "BASE", (int / 2.).floor(), "Inteligência");
+        db.add("Life", "BASE", (str_ / 2.).floor(), "Strength");
+        db.add("Mana", "BASE", (int / 2.).floor(), "Intelligence");
         db.add("Evasion", "INC", (dex / 5.).floor(), "Destreza");
-        db.add("EnergyShield", "INC", (int / 10.).floor(), "Inteligência");
+        db.add("EnergyShield", "INC", (int / 10.).floor(), "Intelligence");
     }
 
     // ---- Formas (CalcPerform.lua: mainSkill Bear/Wolf/Wyvern) ----
@@ -2259,7 +2259,7 @@ fn calculate_with(
             }
             counts.insert(ch, (n, max));
             if n > 0. {
-                stats.insert(format!("{ch}Charges"), Stat { value: n, breakdown: vec![Contribution { source: format!("Configuração (máx. {max})"), mod_type: "BASE".into(), value: n }] });
+                stats.insert(format!("{ch}Charges"), Stat { value: n, breakdown: vec![Contribution { source: format!("Configuration (max. {max})"), mod_type: "BASE".into(), value: n }] });
             }
         }
         let total: f64 = counts.values().map(|v| v.0).sum();
@@ -2304,7 +2304,7 @@ fn calculate_with(
         if stacks > 0. && stacks >= max {
             db.conditions.insert("HaveMaximumRage".into(), true);
         }
-        stats.insert("Rage".into(), Stat { value: stacks, breakdown: vec![Contribution { source: format!("Configuração (máx. {max})"), mod_type: "BASE".into(), value: stacks }] });
+        stats.insert("Rage".into(), Stat { value: stacks, breakdown: vec![Contribution { source: format!("Configuration (max. {max})"), mod_type: "BASE".into(), value: stacks }] });
     }
 
     // ---- Conversões entre defesas/recursos (CalcDefence `resourceList`:
@@ -2339,7 +2339,7 @@ fn calculate_with(
             if matches!(src, "Life" | "Mana") {
                 v = v.round();
             }
-            db.add(&format!("Extra{dst}"), "BASE", v, &format!("Conversão de {src}"));
+            db.add(&format!("Extra{dst}"), "BASE", v, &format!("Conversion from {src}"));
         }
         conv_keep.insert(src, 1. - total.min(100.) / 100.);
     }
@@ -2532,7 +2532,7 @@ fn calculate_with(
         let base = es * c.es_recharge_pct / 100.;
         let recharge = base * (1. + db.sum("INC", &names) / 100.) * db.more_c(&names, GLOBAL);
         let mut bd = vec![Contribution {
-            source: format!("{}% do ES máximo /s", round1(c.es_recharge_pct)),
+            source: format!("{}% of maximum ES /s", round1(c.es_recharge_pct)),
             mod_type: "BASE".into(),
             value: base,
         }];
@@ -2623,7 +2623,7 @@ fn calculate_with(
     {
         let names = ["StunThreshold"];
         let v = (life + db.sum("BASE", &names)) * (1. + db.sum("INC", &names) / 100.) * db.more_c(&names, GLOBAL);
-        let mut bd = vec![base_line("Vida máxima", life)];
+        let mut bd = vec![base_line("Maximum life", life)];
         bd.extend(db.breakdown(&names));
         put_val(&mut stats, "StunThreshold", v.round(), bd);
     }
@@ -2631,7 +2631,7 @@ fn calculate_with(
     if poe2 {
         let names = ["AilmentThreshold"];
         let v = (life * 0.5 + db.sum("BASE", &names)) * (1. + db.sum("INC", &names) / 100.) * db.more_c(&names, GLOBAL);
-        let mut bd = vec![base_line("50% da vida máxima", life * 0.5)];
+        let mut bd = vec![base_line("50% of maximum life", life * 0.5)];
         bd.extend(db.breakdown(&names));
         put_val(&mut stats, "AilmentThreshold", v.round(), bd);
     }
@@ -2658,10 +2658,10 @@ fn calculate_with(
             let rating = flat + (evasion * gain_e / 100. + armour * gain_a / 100.) * (1. + db.sum("INC", &n) / 100.) * db.more_c(&n, GLOBAL);
             let mut bd = vec![];
             if gain_e > 0. {
-                bd.push(base_line(&format!("{}% da evasion", round1(gain_e)), evasion * gain_e / 100.));
+                bd.push(base_line(&format!("{}% of evasion", round1(gain_e)), evasion * gain_e / 100.));
             }
             if gain_a > 0. {
-                bd.push(base_line(&format!("{}% da armour", round1(gain_a)), armour * gain_a / 100.));
+                bd.push(base_line(&format!("{}% of armour", round1(gain_a)), armour * gain_a / 100.));
             }
             bd.extend(db.breakdown(&n));
             put_val(&mut stats, "DeflectionRating", rating.round(), bd);
@@ -2743,7 +2743,7 @@ fn calculate_with(
                 .iter()
                 .filter(|m| m.flags & THORNS != 0 && m.kind == "INC" && db.value(m, cfg).is_some())
                 .map(|m| Contribution { source: m.source.clone(), mod_type: "INC".into(), value: m.value })
-                .chain(std::iter::once(base_line("Dano base (média)", (min + max) / 2.)))
+                .chain(std::iter::once(base_line("Base damage (average)", (min + max) / 2.)))
                 .collect();
             put_val(&mut stats, "ThornsMin", (min * k).round(), vec![]);
             put_val(&mut stats, "ThornsMax", (max * k).round(), bd);
@@ -2885,7 +2885,7 @@ fn calculate_with(
     let mut attack_hands: Vec<(u8, String, String, &JsonValue)> = vec![];
     match main {
         Some(h) => attack_hands.push((1, h.1.clone(), h.2.clone(), &h.3)),
-        None => attack_hands.push((1, "Desarmado".into(), String::new(), &unarmed)),
+        None => attack_hands.push((1, "Unarmed".into(), String::new(), &unarmed)),
     }
     if let Some(h) = off {
         attack_hands.push((2, h.1.clone(), h.2.clone(), &h.3));
@@ -2962,7 +2962,7 @@ fn calculate_with(
             let mut bd = vec![];
             if wmax > 0. {
                 bd.push(Contribution {
-                    source: format!("{label} (média)"),
+                    source: format!("{label} (average)"),
                     mod_type: "BASE".into(),
                     value: (wmin + wmax) / 2.,
                 });
@@ -3075,17 +3075,17 @@ fn calculate_with(
                 value: dps,
                 breakdown: vec![
                     Contribution {
-                        source: "Dano médio por golpe".into(),
+                        source: "Average damage per hit".into(),
                         mod_type: "BASE".into(),
                         value: avg_hit,
                     },
                     Contribution {
-                        source: format!("Crítico ({crit}% × +{}%)", crit_bonus.round()),
+                        source: format!("Critical ({crit}% × +{}%)", crit_bonus.round()),
                         mod_type: "MORE".into(),
                         value: (crit_effect - 1.) * 100.,
                     },
                     Contribution {
-                        source: format!("Ataques por segundo ×{:.2}", rate),
+                        source: format!("Attacks per second ×{:.2}", rate),
                         mod_type: "MORE".into(),
                         value: (rate - 1.) * 100.,
                     },
@@ -3109,7 +3109,7 @@ fn calculate_with(
             label: label.clone(),
             kind: kind.unwrap_or_else(|| {
                 if base.is_empty() {
-                    "Desarmado".into()
+                    "Unarmed".into()
                 } else {
                     base.clone()
                 }
@@ -3230,7 +3230,7 @@ fn calculate_with(
             let low = db.sum("BASE", &[&format!("Low{p}Percentage")]);
             let low = if low > 0. { low } else { c.misc.get("LowPoolThreshold").copied().unwrap_or(0.35) };
             if *p == "Life" && (max - reserved) / max <= low {
-                low_life = Some(format!("vida reservada {}% (≥ {}%)", round1(reserved / max * 100.), round1((1. - low) * 100.)));
+                low_life = Some(format!("reserved life {}% (≥ {}%)", round1(reserved / max * 100.), round1((1. - low) * 100.)));
             }
         }
     }
@@ -3274,13 +3274,13 @@ fn calculate_with(
             let mut n = skill_notes;
             n.extend(cfg_applied.notes);
             if cfg_opts.list.is_empty() {
-                n.push("A BD de jogo ainda não tem as opções de Configuração — no Admin, importa outra vez os níveis e skills das Gems.".into());
+                n.push("The game DB doesn't have the Configuration options yet — in the Admin, import the Gems levels and skills again.".into());
             }
             if !c.from_admin {
-                n.push("A BD de jogo ainda não tem as constantes do jogo (evasion dos monstros, etc.) — no Admin, importa outra vez os níveis e skills das Gems. Uso valores do código.".into());
+                n.push("The game DB doesn't have the game constants yet (monster evasion, etc.) — in the Admin, import the Gems levels and skills again. Using built-in values.".into());
             }
             if stale_weapons {
-                n.insert(0, "Dados de armas/escudo/frascos em falta (ligação antiga) — carrega em \"Religar\" na tab Personagens.".into());
+                n.insert(0, "Weapon/shield/flask data missing (old link) — click \"Religar\" in the Characters tab.".into());
             }
             n
         },

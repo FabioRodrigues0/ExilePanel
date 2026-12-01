@@ -960,7 +960,7 @@ pub fn compute(
                         .ok()
                 });
                 if let Some(id) = id {
-                    notes.push(format!("{}: o PoB ainda não tem este tier — usa os dados de {base} {t}.", g.name));
+                    notes.push(format!("{}: PoB doesn't have this tier yet — using the {base} {t} data.", g.name));
                     g.id = Some(id);
                     break;
                 }
@@ -1206,7 +1206,7 @@ pub fn compute(
                     damage: vec![],
                     stats: HashMap::new(),
                     notes: vec![
-                        "Skill sem definição na BD de jogo (Admin → importar Levels).".into(),
+                        "Skill without a definition in the game DB (Admin → import Levels).".into(),
                     ],
                     part: None,
                     parent: parent.clone(),
@@ -1270,10 +1270,10 @@ pub fn compute(
     }
     }
     if admin_no_extra {
-        notes.push("A BD de jogo não tem as skills extra das gems (Meteors do Walking Calamity, Toxic Pustule do Poison Spores...) — no Admin, importa outra vez as Gems.".into());
+        notes.push("The game DB doesn't have the extra gem skills (Walking Calamity's Meteors, Poison Spores' Toxic Pustule...) — in the Admin, import the Gems again.".into());
     }
     if admin_old {
-        notes.push("A BD de jogo ainda não tem os níveis completos das gems — no Admin, importa outra vez os Levels (e exporta o pacote).".into());
+        notes.push("The game DB doesn't have the full gem levels yet — in the Admin, import the Levels again (and export the pack).".into());
     }
     (out, notes, buffs)
 }
@@ -1344,7 +1344,7 @@ fn apply_buffs(db: &mut ModDb, buffs: &[Buff], notes: &mut Vec<String>) {
             }
         }
         let names: Vec<&str> = slots.iter().map(|c| c.name.as_str()).collect();
-        notes.push(format!("Curses no inimigo: {}.", names.join(", ")));
+        notes.push(format!("Curses on the enemy: {}.", names.join(", ")));
     }
     let buffs: Vec<&Buff> = buffs.iter().filter(|b| b.kind != "Curse").collect();
     let mut merged: Vec<&Buff> = vec![];
@@ -1406,7 +1406,7 @@ fn apply_buffs(db: &mut ModDb, buffs: &[Buff], notes: &mut Vec<String>) {
     }
     if !merged.is_empty() {
         let names: Vec<&str> = merged.iter().map(|b| b.name.as_str()).collect();
-        notes.push(format!("Buffs ativos (das skills): {}.", names.join(", ")));
+        notes.push(format!("Active buffs (from skills): {}.", names.join(", ")));
     }
 }
 
@@ -1646,7 +1646,7 @@ fn skill(
     unmapped.sort();
     if !unmapped.is_empty() {
         notes.push(format!(
-            "Stats da skill sem efeito no cálculo (o PoB também não as mapeia): {}",
+            "Skill stats with no effect on the calculation (PoB doesn't map them either): {}",
             unmapped.join(", ")
         ));
     }
@@ -1714,7 +1714,7 @@ fn skill(
     }
     if skipped > 0 {
         notes.push(format!(
-            "{skipped} efeito(s) da skill/supports ainda não contados (buffs ou condições não suportadas)."
+            "{skipped} skill/support effect(s) not counted yet (unsupported buffs or conditions)."
         ));
     }
     // Skills com stages (CalcActiveSkill.lua multiStage: Flameblast...): o
@@ -1847,7 +1847,7 @@ fn skill(
         || (!weapon_types.is_empty() && facebreaker.is_none() && !hands.iter().any(|h| accepts(h)));
     if wrong_set {
         notes.push(format!(
-            "Precisa de {} — não há no weapon set ativo.",
+            "Needs {} — not in the active weapon set.",
             weapon_types.join(" / ")
         ));
     }
@@ -2196,7 +2196,7 @@ fn skill(
             let bd = &mut base_bd[i];
             if smax > 0. {
                 bd.push(Contribution {
-                    source: format!("{src} (média)"),
+                    source: format!("{src} (average)"),
                     mod_type: "BASE".into(),
                     value: (smin + smax) / 2. * src_mult,
                 });
@@ -2447,7 +2447,7 @@ fn skill(
                     let c = (base[o].0 + base[o].1) / 2. * conv[o][i];
                     if c > 0. && o != i {
                         bd.push(Contribution {
-                            source: format!("Convertido de {other} ({}%)", round2(conv[o][i] * 100.)),
+                            source: format!("Converted from {other} ({}%)", round2(conv[o][i] * 100.)),
                             mod_type: "BASE".into(),
                             value: c,
                         });
@@ -2455,7 +2455,7 @@ fn skill(
                     if gain[o][i] > 0. {
                         let (c0, c1) = converted(o);
                         bd.push(Contribution {
-                            source: format!("Ganho de {other} ({}%)", round2(gain[o][i] * 100.)),
+                            source: format!("Gain from {other} ({}%)", round2(gain[o][i] * 100.)),
                             mod_type: "BASE".into(),
                             value: ((base[o].0 * mult[o] + c0) + (base[o].1 * mult[o] + c1)) / 2. * gain[o][i],
                         });
@@ -2497,7 +2497,7 @@ fn skill(
             }
             if base_mult != 1. {
                 bd.push(Contribution {
-                    source: format!("Multiplicador de dano da skill ×{}", round2(base_mult)),
+                    source: format!("Skill damage multiplier ×{}", round2(base_mult)),
                     mod_type: "MORE".into(),
                     value: (base_mult - 1.) * 100.,
                 });
@@ -2684,7 +2684,7 @@ fn skill(
                             }
                             return Some((
                                 cap,
-                                format!("Cast while Channelling (canal a cada {:.0} ms)", t * 1000.),
+                                format!("Cast while Channelling (channel every {:.0} ms)", t * 1000.),
                             ));
                         }
                     }
@@ -2694,7 +2694,7 @@ fn skill(
                 // `cooldown.0` já vem com cooldown recovery e arredondado ao tick.
                 if has_type("Triggered") || has_type("InbuiltTrigger") {
                     if let Some((cd, _)) = cooldown.as_ref().filter(|c| c.0 > 0.) {
-                        return Some((1. / cd, "Accionada (cooldown)".to_string()));
+                        return Some((1. / cd, "Triggered (cooldown)".to_string()));
                     }
                     // Trigger inato sem cooldown mas com DURAÇÃO (ex. Shield
                     // Shatter "when you Block": não re-dispara enquanto a sua
@@ -2707,7 +2707,7 @@ fn skill(
                         let m = ((1. + db.sum_c("INC", &names, cfg) / 100.) * db.more_c(&names, cfg)).max(0.);
                         let dur = (dur_base * m * c.tick_rate).ceil() / c.tick_rate;
                         if dur > 0. {
-                            return Some((1. / dur, format!("Accionada (duração {:.2}s)", dur)));
+                            return Some((1. / dur, format!("Triggered (duration {:.2}s)", dur)));
                         }
                     }
                 }
@@ -2748,11 +2748,11 @@ fn skill(
                     .and_then(|v| v.as_f64())
                     .unwrap_or(1.);
                 match (ct > 0., cooldown.as_ref().map(|c| c.0)) {
-                    (true, _) => (1. / ct, format!("Tempo de cast {ct}s")),
+                    (true, _) => (1. / ct, format!("Cast time {ct}s")),
                     (false, Some(cd)) if cd > 0. => {
-                        (1. / cd, format!("Instantânea, cooldown {cd}s"))
+                        (1. / cd, format!("Instant, cooldown {cd}s"))
                     }
-                    _ => (0., "Instantânea".to_string()),
+                    _ => (0., "Instant".to_string()),
                 }
             }
         };
@@ -2813,7 +2813,7 @@ fn skill(
                 let before = rate;
                 rate = eff_bolts / (firing + eff_reload);
                 reload_bd.push(Contribution {
-                    source: format!("Besta: {} bolts, reload {:.2}s (×{:.3})", round2(eff_bolts), eff_reload, rate / before),
+                    source: format!("Crossbow: {} bolts, reload {:.2}s (×{:.3})", round2(eff_bolts), eff_reload, rate / before),
                     mod_type: "MORE".into(),
                     value: (rate / before - 1.) * 100.,
                 });
@@ -2839,14 +2839,14 @@ fn skill(
             bd.extend(db.breakdown_c(&["Speed"], cfg));
             if speed_more != 1. {
                 bd.push(Contribution {
-                    source: "Velocidade de ataque da skill".into(),
+                    source: "Skill attack speed".into(),
                     mod_type: "MORE".into(),
                     value: (speed_more - 1.) * 100.,
                 });
             }
             if total_time > 0. {
                 bd.push(Contribution {
-                    source: format!("+{:.0} ms ao tempo de ataque/cast", total_time * 1000.),
+                    source: format!("+{:.0} ms to attack/cast time", total_time * 1000.),
                     mod_type: "BASE".into(),
                     value: total_time,
                 });
@@ -2886,14 +2886,14 @@ fn skill(
         let extra_bd = |bd: &mut Vec<Contribution>| {
             if scaled != 1. {
                 bd.push(Contribution {
-                    source: format!("Dano duplo {}% / triplo {}%", round2(double), round2(triple)),
+                    source: format!("Double damage {}% / triple {}%", round2(double), round2(triple)),
                     mod_type: "MORE".into(),
                     value: (scaled - 1.) * 100.,
                 });
             }
             if lucky_note {
                 bd.push(Contribution {
-                    source: "Dano lucky (já no dano médio)".into(),
+                    source: "Lucky damage (already in average damage)".into(),
                     mod_type: "MORE".into(),
                     value: 0.,
                 });
@@ -2918,7 +2918,7 @@ fn skill(
                 let (mc, _) = eff_mult(db, c, game, t, n * cm, *tcfg, &hf);
                 eff_avg += n * (1. - pc) * mn + n * cm * pc * mc;
                 bd.push(Contribution {
-                    source: format!("{t}: resistência efetiva {}% (×{:.3})", round2(rn), mn),
+                    source: format!("{t}: effective resistance {}% (×{:.3})", round2(rn), mn),
                     mod_type: "MORE".into(),
                     value: (mn - 1.) * 100.,
                 });
@@ -2939,12 +2939,12 @@ fn skill(
                     breakdown: {
                         let mut bd = vec![
                             Contribution {
-                                source: "Dano médio por golpe".into(),
+                                source: "Average damage per hit".into(),
                                 mod_type: "BASE".into(),
                                 value: avg_hit,
                             },
                             Contribution {
-                                source: format!("Crítico ({crit}% × +{}%)", crit_bonus.round()),
+                                source: format!("Critical ({crit}% × +{}%)", crit_bonus.round()),
                                 mod_type: "MORE".into(),
                                 value: (crit_effect - 1.) * 100.,
                             },
@@ -2962,12 +2962,12 @@ fn skill(
                     breakdown: {
                         let mut bd = vec![
                             Contribution {
-                                source: "Dano médio por golpe".into(),
+                                source: "Average damage per hit".into(),
                                 mod_type: "BASE".into(),
                                 value: avg_hit,
                             },
                             Contribution {
-                                source: format!("Crítico ({crit}% × +{}%)", crit_bonus.round()),
+                                source: format!("Critical ({crit}% × +{}%)", crit_bonus.round()),
                                 mod_type: "MORE".into(),
                                 value: (crit_effect - 1.) * 100.,
                             },
@@ -2975,8 +2975,8 @@ fn skill(
                         extra_bd(&mut bd);
                         bd.push(Contribution {
                             source: format!(
-                                "{} por segundo ×{:.2}",
-                                if attack { "Ataques" } else { "Casts" },
+                                "{} per second ×{:.2}",
+                                if attack { "Attacks" } else { "Casts" },
                                 rate
                             ),
                             mod_type: "MORE".into(),
@@ -3041,12 +3041,12 @@ fn skill(
                         value: round2(hit),
                         breakdown: vec![
                             Contribution {
-                                source: format!("Accuracy contra o inimigo {acc_vs}"),
+                                source: format!("Accuracy against the enemy {acc_vs}"),
                                 mod_type: "BASE".into(),
                                 value: acc_vs,
                             },
                             Contribution {
-                                source: format!("Inimigo nível {lvl}: evasion {evasion}"),
+                                source: format!("Enemy level {lvl}: evasion {evasion}"),
                                 mod_type: "BASE".into(),
                                 value: evasion,
                             },
@@ -3065,7 +3065,7 @@ fn skill(
                                     value: d,
                                 },
                                 Contribution {
-                                    source: format!("Chance de acerto {}%", round2(hit)),
+                                    source: format!("Hit chance {}%", round2(hit)),
                                     mod_type: "MORE".into(),
                                     value: hit - 100.,
                                 },
@@ -3111,7 +3111,7 @@ fn skill(
                     let dps = if show_average || rate <= 0. { per_hit } else { per_hit * rate };
                     stats.insert("ImpaleMagnitude".into(), Stat { value: round1(magnitude), breakdown: vec![] });
                     (1. + magnitude * mult / (phys_stored).max(1e-9), dps, vec![
-                        Contribution { source: "Magnitude do impale (30% do físico guardado, mitigada)".into(), mod_type: "BASE".into(), value: magnitude * mult },
+                        Contribution { source: "Impale magnitude (30% of stored physical, mitigated)".into(), mod_type: "BASE".into(), value: magnitude * mult },
                     ])
                 } else {
                     // PoE1: soma de stacks (base 5) × stored (10%) como MORE.
@@ -3147,7 +3147,7 @@ fn skill(
                     let per_hit = phys_stored * (impale_mod - 1.) * hit / 100. * scaled;
                     let dps = if show_average || rate <= 0. { per_hit } else { per_hit * rate };
                     (impale_mod, dps, vec![
-                        Contribution { source: "Dano físico médio guardado (pré-mitigação)".into(), mod_type: "BASE".into(), value: phys_stored },
+                        Contribution { source: "Average stored physical damage (pre-mitigation)".into(), mod_type: "BASE".into(), value: phys_stored },
                         Contribution { source: format!("Impale ×{:.3} ({} stacks, {}% chance)", impale_mod, round1(stacks), round2(impale_chance * 100.)), mod_type: "MORE".into(), value: (impale_mod - 1.) * 100. },
                     ])
                 };
@@ -3338,12 +3338,12 @@ fn skill(
                 ailment_damage += dps * dur;
                 let mut bd = vec![
                     Contribution {
-                        source: format!("Dano de origem médio ({} rolagem {}%)", used_types.join("+"), round2(roll)),
+                        source: format!("Average source damage ({} roll {}%)", used_types.join("+"), round2(roll)),
                         mod_type: "BASE".into(),
                         value: (hit_avg * fh + crit_avg * fc) / (fh + fc),
                     },
                     Contribution {
-                        source: format!("{}% por segundo", round2(pct * 100.)),
+                        source: format!("{}% per second", round2(pct * 100.)),
                         mod_type: "MORE".into(),
                         value: (pct - 1.) * 100.,
                     },
@@ -3351,14 +3351,14 @@ fn skill(
                 bd.extend(db.breakdown_c(&["AilmentMagnitude", "AilmentEffect", &format!("{ail}Faster")], dot_cfg));
                 if eff != 1. {
                     bd.push(Contribution {
-                        source: format!("{eff_type}: resistência do inimigo {}% e dano recebido (×{:.3})", round2(eff_res), eff),
+                        source: format!("{eff_type}: enemy resistance {}% and damage taken (×{:.3})", round2(eff_res), eff),
                         mod_type: "MORE".into(),
                         value: (eff - 1.) * 100.,
                     });
                 }
                 if active != 1. {
                     bd.push(Contribution {
-                        source: format!("{} stacks ativos (máx. {})", round2(active), round2(max_stacks)),
+                        source: format!("{} active stacks (max. {})", round2(active), round2(max_stacks)),
                         mod_type: "MORE".into(),
                         value: (active - 1.) * 100.,
                     });
@@ -3370,7 +3370,7 @@ fn skill(
                         value: round2(chance * 100.),
                         breakdown: if ail == "Ignite" {
                             vec![Contribution {
-                                source: format!("Threshold do inimigo nível {lvl}: {threshold}"),
+                                source: format!("Enemy level {lvl} threshold: {threshold}"),
                                 mod_type: "BASE".into(),
                                 value: threshold,
                             }]
@@ -3573,12 +3573,12 @@ fn skill(
                 ailment_damage += single * dur;
                 let mut bd = vec![
                     Contribution {
-                        source: format!("Dano de origem ({}) com config de DoT", used.join("+")),
+                        source: format!("Source damage ({}) with DoT config", used.join("+")),
                         mod_type: "BASE".into(),
                         value: base_src,
                     },
                     Contribution {
-                        source: format!("{}% por segundo (base {ail})", round2(pct * 100.)),
+                        source: format!("{}% per second (base {ail})", round2(pct * 100.)),
                         mod_type: "MORE".into(),
                         value: (pct - 1.) * 100.,
                     },
@@ -3593,14 +3593,14 @@ fn skill(
                 bd.extend(db.breakdown_c(&["AilmentEffect"], dot_cfg));
                 if (eff - 1.).abs() > 1e-9 {
                     bd.push(Contribution {
-                        source: format!("{dtype}: defesa do inimigo (resist {}%, ×{:.3})", round2(eff_res), eff),
+                        source: format!("{dtype}: enemy defence (resist {}%, ×{:.3})", round2(eff_res), eff),
                         mod_type: "MORE".into(),
                         value: (eff - 1.) * 100.,
                     });
                 }
                 if (active - 1.).abs() > 1e-9 {
                     bd.push(Contribution {
-                        source: format!("{} stacks ativos", round2(active)),
+                        source: format!("{} active stacks", round2(active)),
                         mod_type: "MORE".into(),
                         value: (active - 1.) * 100.,
                     });
@@ -3619,7 +3619,7 @@ fn skill(
                     Stat { value: round2(chance), breakdown: db.breakdown_c(&[&format!("{ail}Chance")], cfg) },
                 );
                 let mut dur_bd = vec![Contribution {
-                    source: format!("Duração base de {ail}"),
+                    source: format!("Base {ail} duration"),
                     mod_type: "BASE".into(),
                     value: dur_base,
                 }];
@@ -3659,14 +3659,14 @@ fn skill(
                 let chance_names = [format!("Enemy{ail}Chance")];
                 let cn: Vec<&str> = chance_names.iter().map(String::as_str).collect();
                 let (chance, chance_bd) = if ail == "Chill" {
-                    (100., vec![Contribution { source: format!("Golpes de {} causam sempre Chill", types.join("/")), mod_type: "BASE".into(), value: 100. }])
+                    (100., vec![Contribution { source: format!("{} hits always Chill", types.join("/")), mod_type: "BASE".into(), value: 100. }])
                 } else {
                     let base = db.sum_c("BASE", &cn, cfg).clamp(0., 100.);
                     let on_crit = if fl(&format!("CritsDontAlways{ail}")) { base } else { 100. };
                     let total = base * (1. - cc) + on_crit * cc;
                     let mut bd = db.breakdown_c(&cn, cfg);
                     if on_crit > base && cc > 0. {
-                        bd.push(Contribution { source: format!("Críticos ({}%) aplicam sempre", round2(cc * 100.)), mod_type: "BASE".into(), value: (on_crit - base) * cc });
+                        bd.push(Contribution { source: format!("Crits ({}%) always apply", round2(cc * 100.)), mod_type: "BASE".into(), value: (on_crit - base) * cc });
                     }
                     (total, bd)
                 };
@@ -3681,7 +3681,7 @@ fn skill(
                     let n1 = format!("Enemy{ail}Duration");
                     let names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", "EnemyElementalAilmentDuration"];
                     let dur = base * modv(&names, cfg).max(0.);
-                    let mut bd = vec![Contribution { source: format!("Duração base de {ail}"), mod_type: "BASE".into(), value: base }];
+                    let mut bd = vec![Contribution { source: format!("Base {ail} duration"), mod_type: "BASE".into(), value: base }];
                     bd.extend(db.breakdown_c(&names, cfg));
                     stats.insert(format!("{ail}Duration"), Stat { value: round2(dur), breakdown: bd });
                 }
@@ -3789,7 +3789,7 @@ fn skill(
                 * (1. + mult / 100.);
             instance += total;
             let mut bd = vec![Contribution {
-                source: format!("Skill: {} ({t} por segundo)", active.name),
+                source: format!("Skill: {} ({t} per second)", active.name),
                 mod_type: "BASE".into(),
                 value: base,
             }];
@@ -3821,13 +3821,13 @@ fn skill(
         let n: Vec<&str> = names.iter().map(String::as_str).collect();
         let cost = amount * cost_mult * (1. + db.sum_c("INC", &n, cfg) / 100.) * db.more_c(&n, cfg);
         let mut bd = vec![Contribution {
-            source: format!("Gem nível {}", active.level),
+            source: format!("Gem level {}", active.level),
             mod_type: "BASE".into(),
             value: *amount,
         }];
         if cost_mult != 1. {
             bd.push(Contribution {
-                source: "Multiplicador das supports".into(),
+                source: "Support multiplier".into(),
                 mod_type: "MORE".into(),
                 value: (cost_mult - 1.) * 100.,
             });
@@ -3882,12 +3882,12 @@ fn skill(
                 continue;
             }
             let k = (100. + inc) / 100. * more / (1. + eff / 100.) / eff_more;
-            let mut bd = vec![Contribution { source: format!("Gem nível {}", active.level), mod_type: "BASE".into(), value: 0. }];
+            let mut bd = vec![Contribution { source: format!("Gem level {}", active.level), mod_type: "BASE".into(), value: 0. }];
             if mult != 1. {
-                bd.push(Contribution { source: "Multiplicador de reserva".into(), mod_type: "MORE".into(), value: (mult - 1.) * 100. });
+                bd.push(Contribution { source: "Reservation multiplier".into(), mod_type: "MORE".into(), value: (mult - 1.) * 100. });
             }
             if eff != 0. {
-                bd.push(Contribution { source: "Eficiência de reserva".into(), mod_type: "INC".into(), value: eff });
+                bd.push(Contribution { source: "Reservation efficiency".into(), mod_type: "INC".into(), value: eff });
             }
             bd.extend(db.breakdown_c(&[&rn, "Reserved"], cfg));
             for (v, label, digits) in [(flat[i], format!("Reservation{p}"), 0), (pct[i], format!("Reservation{p}Percent"), 2)] {
@@ -3918,14 +3918,14 @@ fn skill(
         bd.insert(
             0,
             Contribution {
-                source: format!("Inimigo nível {}", c.enemy_level),
+                source: format!("Enemy level {}", c.enemy_level),
                 mod_type: "BASE".into(),
                 value: c.enemy_level,
             },
         );
         if hit < 100. {
             bd.push(Contribution {
-                source: format!("Chance de acerto {hit}%"),
+                source: format!("Hit chance {hit}%"),
                 mod_type: "MORE".into(),
                 value: hit - 100.,
             });
@@ -3944,8 +3944,8 @@ fn skill(
                 Stat {
                     value: per_hit * rate * totems,
                     breakdown: vec![
-                        Contribution { source: "Dano por cast".into(), mod_type: "BASE".into(), value: per_hit },
-                        Contribution { source: format!("Cast rate do totem (×{:.3})", rate), mod_type: "MORE".into(), value: (rate - 1.) * 100. },
+                        Contribution { source: "Damage per cast".into(), mod_type: "BASE".into(), value: per_hit },
+                        Contribution { source: format!("Totem cast rate (×{:.3})", rate), mod_type: "MORE".into(), value: (rate - 1.) * 100. },
                         Contribution { source: format!("{} totens", round1(totems)), mod_type: "MORE".into(), value: (totems - 1.) * 100. },
                     ],
                 },
@@ -3969,8 +3969,8 @@ fn skill(
             Stat {
                 value: hit_dps + ailment_damage + impale_avg,
                 breakdown: vec![
-                    Contribution { source: "Golpe".into(), mod_type: "BASE".into(), value: hit_dps },
-                    Contribution { source: "Ailments (DPS × duração)".into(), mod_type: "BASE".into(), value: ailment_damage },
+                    Contribution { source: "Hit".into(), mod_type: "BASE".into(), value: hit_dps },
+                    Contribution { source: "Ailments (DPS × duration)".into(), mod_type: "BASE".into(), value: ailment_damage },
                     Contribution { source: "Impale".into(), mod_type: "BASE".into(), value: impale_avg },
                 ],
             },
@@ -3986,12 +3986,12 @@ fn skill(
             Stat {
                 value: hit_dps + ailment_dps + dot_total + impale_dps,
                 breakdown: [
-                    ("Golpes", hit_dps),
+                    ("Hits", hit_dps),
                     ("Bleed", stats.get("BleedDPS").map_or(0., |s| s.value)),
                     ("Poison", stats.get("PoisonDPS").map_or(0., |s| s.value)),
                     ("Ignite", stats.get("IgniteDPS").map_or(0., |s| s.value)),
                     ("Impale", impale_dps),
-                    ("DoT da skill", dot_total),
+                    ("Skill DoT", dot_total),
                 ]
                 .into_iter()
                 .filter(|(_, v)| *v > 0.)

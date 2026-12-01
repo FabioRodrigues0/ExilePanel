@@ -711,7 +711,7 @@ async fn search(
                 .await
                 .map_err(|e2| {
                     format!(
-                        "liga '{league}' não pertence ao jogo '{game}'; repeti em '{correct}': {e2}"
+                        "league '{league}' doesn't belong to game '{game}'; retried in '{correct}': {e2}"
                     )
                 }),
                 _ => Err(e),
@@ -770,7 +770,7 @@ async fn search_with_stat_fallback(
                 name_search,
             )
             .await
-            .map_err(|e2| format!("{e} | retry sem stats: {e2}"))
+            .map_err(|e2| format!("{e} | retry without stats: {e2}"))
         }
         Err(e) => Err(e),
     }

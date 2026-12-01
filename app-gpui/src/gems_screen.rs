@@ -691,7 +691,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(10.0))
-                .child(SharedString::from(n.clone())),
+                .child(SharedString::from(ui::i18n::tr(n))),
         );
     }
 
@@ -1540,7 +1540,7 @@ pub fn render(
                 .text_color(th.bad)
                 .font_family(FONT)
                 .text_size(px(12.0))
-                .child(SharedString::from(e.clone()))
+                .child(SharedString::from(ui::i18n::tr(e)))
                 .into_any_element(),
             _ => div()
                 .p_3()
