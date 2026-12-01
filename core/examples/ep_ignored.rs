@@ -1,0 +1,22 @@
+// Diagnóstico F1: linhas `ignored` do calc e o breakdown de stats globais.
+//   cargo run --example ep_ignored -- <game> <personagem> [ws] [filtro] [stat...]
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let home = std::env::var("HOME").unwrap();
+    let u = core::db::open_file(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db")).unwrap();
+    let g = core::db::open_file(format!("{home}/.local/share/com.exilepanel.admin/exilepanel-admin.db")).unwrap();
+    let ws = a.get(2).and_then(|w| w.parse().ok()).unwrap_or(1);
+    let r = core::calc::calculate(&u, &g, &a[0], &a[1], ws).unwrap();
+    let f = a.get(3).map(|s| s.to_lowercase()).unwrap_or_default();
+    for i in r.ignored.iter().filter(|i| i.text.to_lowercase().contains(&f)) {
+        println!("IGN {} | {} | {}", i.source, i.text, i.reason);
+    }
+    for k in a.iter().skip(4) {
+        if let Some(s) = r.stats.get(k) {
+            println!("STAT {k} = {}", s.value);
+            for c in &s.breakdown {
+                println!("   {} {} {}", c.mod_type, c.value, c.source);
+            }
+        }
+    }
+}

@@ -70,7 +70,8 @@ fn main() {
     let pob_main = main_skill_name(&doc, build.attribute("mainSocketGroup").and_then(|s| s.parse().ok()));
 
     // ---- ExilePanel ----
-    let r = calc::calculate(&user, &gdb, game, name, 0).unwrap_or_else(|e| die(&e));
+    let ws: i64 = std::env::var("WS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let r = calc::calculate(&user, &gdb, game, name, ws).unwrap_or_else(|e| die(&e));
     // Várias partes da mesma skill = vários SkillOut seguidos (ordem de
     // `parts_of`): escolhe a `skillPart` (1-based) do PoB.
     let ep_skill = pob_main
@@ -119,6 +120,61 @@ fn main() {
     if let Some(s) = ep_skill {
         for n in &s.notes {
             println!("#   nota skill: {n}");
+        }
+    }
+    // DUMP=1: Configuração do EP com valor ≠ null (o que entra no cálculo) e
+    // todas as skills com o DPS, pra ver se a Config/skill batem com o XML.
+    if std::env::var("DUMP").is_ok() {
+        let xml_cfg: Vec<String> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Input"))
+            .filter_map(|n| {
+                let v = n.attribute("number").or(n.attribute("boolean")).or(n.attribute("string"))?;
+                Some(format!("{}={v}", n.attribute("name")?))
+            })
+            .collect();
+        println!("# Config XML (Input): {}", xml_cfg.join(" "));
+        for o in r.config.iter().filter(|o| !o.value.is_null() && o.value != false) {
+            println!(
+                "# Config EP: {}={} (user={} auto={} {})",
+                o.var.as_deref().unwrap_or("?"),
+                o.value,
+                o.user,
+                o.auto,
+                o.auto_reason.as_deref().unwrap_or("")
+            );
+        }
+        for s in &r.skills {
+            let v = |k: &str| s.stats.get(k).map(|x| x.value).unwrap_or(f64::NAN);
+            println!(
+                "# Skill EP: g{} {} [{}] {} CombinedDPS={:.0} TotalDPS={:.0} AverageHit={:.0} Speed={:.2} DotDPS={:.0} Poison={:.0} Ignite={:.0} Bleed={:.0}",
+                s.group,
+                s.name,
+                s.part.as_deref().unwrap_or(""),
+                s.kind,
+                v("CombinedDPS"),
+                v("TotalDPS"),
+                v("AverageHit"),
+                v("Speed"),
+                v("TotalDotDPS"),
+                v("PoisonDPS"),
+                v("IgniteDPS"),
+                v("BleedDPS")
+            );
+            if std::env::var("SKILL").ok().as_deref() == Some(s.name.as_str()) {
+                let mut ks: Vec<_> = s.stats.iter().map(|(k, v)| format!("{k}={:.2}", v.value)).collect();
+                ks.sort();
+                println!("#     stats: {}", ks.join(" "));
+                for n in &s.notes {
+                    println!("#     nota: {n}");
+                }
+            }
+            if !s.stats.contains_key("AverageHit") {
+                for n in &s.notes {
+                    println!("#     nota: {n}");
+                }
+                println!("#     hand={:?} supports={:?}", s.hand, s.supports.iter().map(|x| (&x.name, x.applies)).collect::<Vec<_>>());
+            }
         }
     }
 }
