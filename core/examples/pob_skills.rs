@@ -83,6 +83,16 @@ fn main() {
                 println!("   EP: skill não encontrada");
                 continue;
             };
+            // BD=Stat1,Stat2: breakdown do PoB e do EP lado a lado.
+            for k in std::env::var("BD").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
+                let pbd = eng.call("stat_breakdown", &json!({ "stat": k })).unwrap_or(Value::Null);
+                println!("   [PoB {k}] {}", serde_json::to_string(&pbd).unwrap_or_default().chars().take(1500).collect::<String>());
+                let ek = match k { "AverageHit" => "EffectiveAverageDamage", "TotalDPS" => "EffectiveDPS", "ManaCost" => "CostMana", k => k };
+                if let Some(st) = ep.stats.get(ek) {
+                    let rows: Vec<String> = st.breakdown.iter().map(|c| format!("{} {:.2} {}", c.mod_type, c.value, c.source)).collect();
+                    println!("   [EP {ek}={:.2}] {}", st.value, rows.join(" | "));
+                }
+            }
             for k in FIELDS {
                 let pv = pob[*k].as_f64();
                 let ev = ep_value(ep, k);

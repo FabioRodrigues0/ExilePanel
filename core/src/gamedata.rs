@@ -1146,7 +1146,7 @@ pub fn saved_item(conn: &Connection, game: &str, name: &str, item_id: &str) -> R
         .query_row("SELECT data FROM characters WHERE game = ?1 AND name = ?2", (game, name), |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let data: JsonValue = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-    ["equipment", "jewels"]
+    ["equipment", "jewels", "wickerman"]
         .iter()
         .flat_map(|k| data[*k].as_array().into_iter().flatten())
         .find(|it| it["id"].as_str() == Some(item_id))

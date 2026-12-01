@@ -2114,6 +2114,15 @@ fn skill(
             && !skill_data.contains_key("hitTimeOverride")
     };
 
+    // CalcOffence: Momentum sem config → stacks médios
+    // min((MomentumStacksMax + MomentumStacksExtra) / 2, MomentumStacksMax).
+    {
+        let mmax = db.sum_c("BASE", &["MomentumStacksMax"], cfg);
+        if mmax > 0. && db.sum_c("BASE", &["Multiplier:MomentumStacks"], cfg) == 0. {
+            let extra = db.sum_c("BASE", &["MomentumStacksExtra"], cfg);
+            db.add("Multiplier:MomentumStacks", "BASE", ((mmax + extra) / 2.).min(mmax), "Config");
+        }
+    }
     // ---- Dano ----
     let base_mult = skill_data
         .get("baseMultiplier")

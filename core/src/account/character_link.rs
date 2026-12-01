@@ -1710,6 +1710,12 @@ pub fn link_character(
     for it in data["jewels"].as_array().into_iter().flatten() {
         w.item(it, "jewels", None, true)?;
     }
+    // PoE1 3.30: items "Viscera" (Wickerman: VisceraHead/Arm/Body/Leg) vêm
+    // à parte na API; estão equipados e os mods (implícitos) contam como os
+    // do equipamento — o PoB põe-nos nos slots Head/Arm/Body/Leg.
+    for it in data["wickerman"].as_array().into_iter().flatten() {
+        w.item(it, "equipment", None, true)?;
+    }
 
     // Skills. PoE2: `skills` — host = 1 grupo; só `support=true` nos
     // socketedItems são supports desse grupo. Activas aninhadas (meta-gems:
