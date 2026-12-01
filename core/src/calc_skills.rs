@@ -3851,7 +3851,15 @@ fn skill(
     for (res, amount) in &main.costs {
         let names = [format!("{res}Cost"), "Cost".to_string()];
         let n: Vec<&str> = names.iter().map(String::as_str).collect();
-        let cost = amount * cost_mult * (1. + db.sum_c("INC", &n, cfg) / 100.) * db.more_c(&n, cfg);
+        // CalcOffence "costs": floor(max(0, (base + {res}CostBase) × mult
+        // (2 casas) × inc × more + flat {res}Cost/Cost)) — o flat ("-7 to
+        // Total Mana Cost of Skills") soma-se DEPOIS dos multiplicadores.
+        let mult = (cost_mult * 100. + 0.0001).floor() / 100.;
+        let base_add = db.sum_c("BASE", &[&format!("{res}CostBase")], cfg);
+        let flat = db.sum_c("BASE", &n, cfg);
+        let cost = ((amount + base_add) * mult * (1. + db.sum_c("INC", &n, cfg) / 100.) * db.more_c(&n, cfg) + flat)
+            .max(0.)
+            .floor();
         let mut bd = vec![Contribution {
             source: format!("Gem level {}", active.level),
             mod_type: "BASE".into(),

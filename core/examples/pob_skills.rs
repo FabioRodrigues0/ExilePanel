@@ -1,0 +1,100 @@
+// F1: comparação SKILL A SKILL EP × PoB (todas as skills, não só a main).
+//
+//   POB_ROOT=<pasta src do PoB1/PoB2 com lua/> \
+//   cargo run --example pob_skills -- <poe1|poe2> <personagem> <build.xml> [filtro]
+//
+// Corre o próprio PoB (motor embutido `pob-engine`, LuaJIT headless): carrega
+// o XML, e para cada socket group / skill ativa põe-na como main skill e lê
+// os stats ofensivos. Do lado do EP usa `calc::calculate` e a skill com o
+// mesmo nome (e parte). `TOL` (%) = tolerância (2).
+use core::calc;
+use pob_engine::{Engine, EngineConfig};
+use serde_json::{json, Value};
+
+const FIELDS: &[&str] = &[
+    "AverageHit", "AverageDamage", "Speed", "CritChance", "CritMultiplier", "HitChance", "TotalDPS",
+    "CombinedDPS", "CombinedAvg", "IgniteDPS", "PoisonDPS", "BleedDPS", "ImpaleDPS", "TotalDot", "ManaCost",
+];
+
+// Mesma grandeza com outro nome/unidade no EP (ver calc_vs_pob).
+fn ep_value(s: &calc::skills::SkillOut, k: &str) -> Option<f64> {
+    let get = |n: &str| s.stats.get(n).map(|x| x.value);
+    match k {
+        "AverageHit" => get("EffectiveAverageDamage").or_else(|| get("AverageHit")),
+        "TotalDPS" => get("EffectiveDPS").or_else(|| get("DPS")),
+        "CritMultiplier" => get("CritMultiplier").map(|v| 1. + v / 100.),
+        "ManaCost" => get("CostMana"),
+        k => get(k),
+    }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let (game, name, xml_path) = (&a[0], &a[1], &a[2]);
+    let filter = a.get(3).map(|s| s.to_lowercase());
+    let tol: f64 = std::env::var("TOL").ok().and_then(|t| t.parse().ok()).unwrap_or(2.);
+    let home = std::env::var("HOME").unwrap();
+    let root = std::env::var("POB_ROOT").expect("POB_ROOT = pasta src do PoB (com Launch.lua e lua/)");
+    let user_dir = std::path::PathBuf::from(format!("{home}/.cache/ep-pob-engine"));
+    std::fs::create_dir_all(&user_dir).ok();
+    let eng = Engine::boot(EngineConfig {
+        pob_root: root.into(),
+        user_dir: user_dir.clone(),
+        cache_dir: Some(user_dir.join("luacache")),
+    })
+    .expect("boot PoB");
+    let xml = std::fs::read_to_string(xml_path).expect("xml");
+    eng.call("load_build_xml", &json!({ "xml": xml, "name": name })).expect("load xml");
+
+    let u = core::db::open_file(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db")).unwrap();
+    let g = core::db::open_file(format!("{home}/.local/share/com.exilepanel.admin/exilepanel-admin.db")).unwrap();
+    let r = calc::calculate(&u, &g, game, name, 0).expect("calc EP");
+
+    let st = eng.call("calc_skill", &Value::Null).expect("calc_skill");
+    let groups = st["groups"].as_array().cloned().unwrap_or_default();
+    let (mut ok, mut bad) = (0, 0);
+    for gr in groups {
+        let gi = gr["index"].as_i64().unwrap_or(0);
+        let gs = eng.call("calc_skill", &json!({ "group": gi })).expect("group");
+        for sk in gs["activeSkills"].as_array().cloned().unwrap_or_default() {
+            let si = sk["index"].as_i64().unwrap_or(1);
+            let label = sk["label"].as_str().unwrap_or("").to_string();
+            if filter.as_ref().is_some_and(|f| !label.to_lowercase().contains(f)) {
+                continue;
+            }
+            if eng.call("set_main_skill", &json!({ "index": gi })).is_err() {
+                continue;
+            }
+            let _ = eng.call("set_socket_group", &json!({ "index": gi, "mainActiveSkill": si }));
+            let out = eng.call("get_stats", &json!({ "fields": FIELDS })).unwrap_or(Value::Null);
+            let pob = &out["stats"];
+            let total = pob["TotalDPS"].as_f64().unwrap_or(0.) + pob["CombinedDPS"].as_f64().unwrap_or(0.) + pob["AverageHit"].as_f64().unwrap_or(0.);
+            // EP: skill pelo nome (o label do PoB pode trazer a parte entre parênteses).
+            let base = label.split(" (").next().unwrap_or(&label).trim().to_string();
+            let part = label.split(" (").nth(1).map(|p| p.trim_end_matches(')').to_string());
+            let ep = r
+                .skills
+                .iter()
+                .filter(|s| s.name.eq_ignore_ascii_case(&base))
+                .find(|s| part.is_none() || s.part.as_deref() == part.as_deref())
+                .or_else(|| r.skills.iter().find(|s| s.name.eq_ignore_ascii_case(&base)));
+            println!("## g{gi}.{si} {label}  {}", if total <= 0. { "(sem dano no PoB)" } else { "" });
+            let Some(ep) = ep else {
+                println!("   EP: skill não encontrada");
+                continue;
+            };
+            for k in FIELDS {
+                let pv = pob[*k].as_f64();
+                let ev = ep_value(ep, k);
+                if pv.unwrap_or(0.) == 0. && ev.unwrap_or(0.) == 0. {
+                    continue;
+                }
+                let (pv, ev) = (pv.unwrap_or(0.), ev.unwrap_or(0.));
+                let d = if pv.abs() < 1e-9 { 100. } else { (ev - pv) / pv.abs() * 100. };
+                let flag = if d.abs() > tol { bad += 1; "✗" } else { ok += 1; "" };
+                println!("   {k:<15} PoB {pv:>12.2}  EP {ev:>12.2}  {d:>7.1}% {flag}");
+            }
+        }
+    }
+    println!("# ok={ok} diferentes(>{tol}%)={bad}");
+}
