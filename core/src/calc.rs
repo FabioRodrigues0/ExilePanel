@@ -82,6 +82,9 @@ pub struct Constants {
     es_recharge_pct: f64,
     es_recharge_delay: f64,
     crit_multi_base: f64,
+    // characterConstants "critical_ailment_dot_multiplier_+" (PoE1 50): DoT
+    // multi base dos ailments de críticos (CalcSetup).
+    pub crit_ailment_dot_multi: f64,
     accuracy_per_level: f64,
     accuracy_per_dex: f64,
     block_max: f64,
@@ -138,6 +141,7 @@ pub(crate) fn constants(game: &str) -> Constants {
             es_recharge_pct: 12.5, // 750 por minuto
             es_recharge_delay: 4.,
             crit_multi_base: 100., // base_critical_hit_damage_bonus
+            crit_ailment_dot_multi: 0.,
             accuracy_per_level: 6.,
             accuracy_per_dex: 6.,
             block_max: 50.,
@@ -172,6 +176,7 @@ pub(crate) fn constants(game: &str) -> Constants {
             es_recharge_pct: 100. / 3., // 2000 por minuto
             es_recharge_delay: 2.,
             crit_multi_base: 50., // base_critical_strike_multiplier 150 − 100
+            crit_ailment_dot_multi: 50.,
             accuracy_per_level: 2.,
             accuracy_per_dex: 2.,
             block_max: 75.,
@@ -290,6 +295,9 @@ fn with_game_data(mut c: Constants, game_db: &Connection, game: &str) -> Constan
             c.crit_multi_base = v;
         } else if let Some(v) = n("base_critical_strike_multiplier") {
             c.crit_multi_base = v - 100.;
+        }
+        if let Some(v) = n("critical_ailment_dot_multiplier_+") {
+            c.crit_ailment_dot_multi = v;
         }
         if let Some(v) = n("object_inherent_base_maximum_block_%_from_ot").or_else(|| n("maximum_block_%")) {
             c.block_max = v;
@@ -2164,6 +2172,19 @@ fn calculate_with(
         db.add("Accuracy", "BASE", dex * c.accuracy_per_dex, "Dexterity");
     }
     db.add("CritMultiplier", "BASE", c.crit_multi_base, "Base");
+    // CalcSetup: ailments de críticos têm +X% DoT multi de base (PoE1 50).
+    if c.crit_ailment_dot_multi != 0. {
+        db.add_tagged(
+            "DotMultiplier",
+            "BASE",
+            c.crit_ailment_dot_multi,
+            "Base",
+            0,
+            0,
+            0,
+            vec![serde_json::json!({"type": "Condition", "var": "CriticalStrike"})],
+        );
+    }
     if game == "poe2" {
         // CalcSetup.lua: bleed faz +100% (MORE) com o inimigo a mexer-se ou
         // com o bleed Aggravated (Crimson Assault, Configuração).

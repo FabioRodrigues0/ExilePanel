@@ -83,6 +83,28 @@ fn main() {
                 println!("   EP: skill não encontrada");
                 continue;
             };
+            // CELL="Subsecção:Linha": breakdown de uma célula do ecrã Calcs.
+            if let Ok(cell) = std::env::var("CELL") {
+                let (sub_l, row_l) = cell.split_once(':').unwrap_or((&cell, ""));
+                let _ = eng.call("calc_skill", &json!({ "group": gi, "activeSkill": si }));
+                let secs = eng.call("calc_sections", &Value::Null).unwrap_or(Value::Null);
+                for sec in secs["sections"].as_array().into_iter().flatten() {
+                    for sub in sec["subSections"].as_array().into_iter().flatten() {
+                        if !sub["label"].as_str().unwrap_or("").eq_ignore_ascii_case(sub_l) {
+                            continue;
+                        }
+                        for row in sub["rows"].as_array().into_iter().flatten() {
+                            if !row["label"].as_str().unwrap_or("").contains(row_l) {
+                                continue;
+                            }
+                            for c in row["cells"].as_array().into_iter().flatten().filter(|c| c["hasBreakdown"] == true).take(1) {
+                                let bd = eng.call("calc_cell_breakdown", &json!({ "section": sec["index"], "sub": sub["index"], "row": row["index"], "col": c["index"] }));
+                                println!("   [Cell {cell}] {}", serde_json::to_string(&bd.unwrap_or(Value::Null)).unwrap_or_default().chars().take(3000).collect::<String>());
+                            }
+                        }
+                    }
+                }
+            }
             // SECTIONS=filtro: secções do ecrã Calcs do PoB (texto compacto).
             if let Ok(f) = std::env::var("SECTIONS") {
                 let _ = eng.call("calc_skill", &json!({ "group": gi, "activeSkill": si }));

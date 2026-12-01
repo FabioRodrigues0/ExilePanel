@@ -3499,6 +3499,8 @@ fn skill(
                 // conversão (já no type_avg do golpe).
                 let mut source = 0.;
                 let mut used: Vec<&str> = vec![];
+                // Origem por tipo (p/ o roll do ignite: min/max do golpe do tipo).
+                let mut parts: Vec<(&str, f64)> = vec![];
                 for (t, type_avg, tcfg) in &type_avgs {
                     let can = if from.contains(t) {
                         !(flags_set.contains(&format!("{t}Cannot{ail}")) || db.flag(&format!("{t}Cannot{ail}"), cfg))
@@ -3523,20 +3525,25 @@ fn skill(
                     if hit_mod <= 0. {
                         continue;
                     }
-                    source += type_avg * scaled * modv(&n, dcfg) / hit_mod;
+                    let part = type_avg * scaled * modv(&n, dcfg) / hit_mod;
+                    source += part;
+                    parts.push((t, part));
                     used.push(t);
                 }
                 if source <= 0. {
                     continue;
                 }
-                // DotMultiplier (bucket próprio, não "increased Damage").
-                let dot_multi = 1.
-                    + db.sum_c("BASE", &["DotMultiplier", &format!("{dtype}DotMultiplier")], dot_cfg) / 100.;
+                // DotMultiplier (bucket próprio, não "increased Damage"): sem
+                // crítico e com crítico (CalcOffence sub_pass 1/2), pesados mais
+                // abaixo pela porção de instâncias criadas por críticos.
+                let dm_names = ["DotMultiplier".to_string(), format!("{dtype}DotMultiplier")];
+                let dmn: Vec<&str> = dm_names.iter().map(String::as_str).collect();
+                let dot_multi_crit = 1. + db.sum_c("BASE", &dmn, dot_cfg) / 100.;
+                let dot_multi_hit = 1. + db.sum_c("BASE", &dmn, Cfg { crit: false, ..dot_cfg }) / 100.;
                 // O ailment usa o dano BASE do golpe × DotMultiplier — NÃO o
                 // multiplicador de crítico (ailments não dão crítico; o crit só
                 // decide se é aplicado, não a magnitude). CalcOffence:
                 // sourceCritDmg usa o CritDotMulti, não o crit do golpe.
-                let base_src = source * dot_multi;
                 // Chance total por golpe (p/ stacks): porção de golpes +
                 // porção de críticos (CalcOffence calcAilmentDamage).
                 let (fh, fc) = (on_hit * (1. - cc), on_crit * cc);
@@ -3554,7 +3561,6 @@ fn skill(
                         _ => 70.,
                     });
                 let pct = if ail == "Bleed" { pct_raw / 100. } else { pct_raw };
-                let base_val = base_src * pct;
                 let effect = modv(&["AilmentEffect"], dot_cfg);
                 let rate_mod = modv(&[&format!("{ail}Faster")], dot_cfg)
                     / modv(&[&format!("{ail}Slower")], dot_cfg).max(1e-9);
@@ -3578,6 +3584,35 @@ fn skill(
                     dur_names.push("Duration");
                 }
                 let dur = dur_base * modv(&dur_names, dot_cfg).max(0.) / rate_mod;
+                // CalcOffence (PoE1): ignite — stacks potenciais (aplicados ×
+                // duração ÷ max(cooldown, tempo do golpe)), roll médio
+                // (só o ignite mais forte conta: (n − (max−1)/2)/(n+1), senão
+                // 50%) e chance de a fonte ser crítica 1 − (1 − cc)^n.
+                // Peso crítico/não-crítico do DoT multi como calcAilmentDamage.
+                let (roll_mult, src_cc) = if ail == "Ignite" && !db.flag("IgniteCanStack", cfg) {
+                    let ch = chance / 100. * hc / 100.;
+                    let n = match cooldown.as_ref() {
+                        Some((cd, _)) if *cd > 0. => ch * dur / cd.max(if rate > 0. { 1. / rate } else { 0. }),
+                        _ if rate > 0. => ch * dur * rate,
+                        _ => ch,
+                    };
+                    let roll = if n > 1. { n / (n + 1.) } else { 0.5 };
+                    let mut rolled = 0.;
+                    for (t, part) in &parts {
+                        rolled += match damage.iter().find(|d: &&DamageRange| d.damage_type == *t) {
+                            Some(d) if d.max + d.min > 0. => part * (d.min + (d.max - d.min) * roll) / ((d.min + d.max) / 2.),
+                            _ => *part,
+                        };
+                    }
+                    (rolled / source, 1. - (1. - cc).powf(n.max(1.)))
+                } else {
+                    (1., cc)
+                };
+                let (from_hit, from_crit) = (on_hit * (1. - src_cc), on_crit * src_cc);
+                let w_crit = if from_hit + from_crit > 0. { from_crit / (from_hit + from_crit) } else { 0. };
+                let dot_multi = dot_multi_hit * (1. - w_crit) + dot_multi_crit * w_crit;
+                let base_src = source * roll_mult * dot_multi;
+                let base_val = base_src * pct;
                 // Defesa do inimigo (resist + taken, sem armadura). Bleed usa
                 // redução física; poison/ignite a resistência do tipo.
                 let (eff, eff_res) = dot_eff_mult(db, c, dtype);
