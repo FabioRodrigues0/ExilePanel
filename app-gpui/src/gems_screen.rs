@@ -113,28 +113,28 @@ impl GemTip {
 }
 
 /// Mistura uma cor RGB em direção ao preto por `f` (0=preto, 1=cor).
-fn mix(c: u32, f: f32) -> u32 {
+fn mix(c: u32, f: f32) -> gpui::Hsla {
     let ch = |sh: u32| (((c >> sh) & 0xff) as f32 * f).round().clamp(0.0, 255.0) as u32;
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
 /// Cor da linha de stat por tipo de dano (cosmético, espelha `dmgClassOf` do
 /// Tauri); sem tipo = azul dos mods.
-fn line_color(text: &str) -> u32 {
+fn line_color(th: &gpui::Theme, text: &str) -> gpui::Hsla {
     let s = text.to_ascii_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| s.contains(k));
     if has(&["chaos", "poison"]) {
-        0xd02090
+        th.c_chaos
     } else if has(&["fire", "ignite", "burn"]) {
-        0xd35f4a
+        th.c_fire
     } else if has(&["cold", "freeze", "chill"]) {
-        0x5b9bd5
+        th.c_cold
     } else if has(&["lightning", "shock"]) {
-        0xe6c84a
+        th.c_lightning
     } else if has(&["physical", "bleed"]) {
-        0xcfc6b8
+        th.c_physical
     } else {
-        0x8888ff
+        th.c_magic
     }
 }
 
@@ -448,21 +448,20 @@ fn headline<'a>(r: &'a CalcResult, group: i64, skill_name: Option<&str>) -> Opti
 /// Cor de um tipo de dano.
 fn dmg_color(th: &Theme, dt: &str) -> gpui::Hsla {
     match dt {
-        "Fire" => th.bad,
-        "Cold" => th.c_magic,
-        "Lightning" => th.c_rare,
-        "Chaos" => th.c_unique,
-        _ => th.fg_0, // Physical
+        "Fire" => th.c_fire,
+        "Cold" => th.c_cold,
+        "Lightning" => th.c_lightning,
+        "Chaos" => th.c_chaos,
+        _ => th.c_physical, // Physical
     }
 }
 
-/// Linha stat: rótulo à esquerda, valor à direita (com cor opcional no valor).
+/// Linha stat: rótulo e valor alinhados horizontalmente para leitura fácil.
 fn row(th: &Theme, label: &str, value: String, color: gpui::Hsla, strong: bool) -> AnyElement {
     div()
         .flex()
-        .justify_between()
         .items_baseline()
-        .gap_3()
+        .gap_1()
         .py_0p5()
         .child(
             div()

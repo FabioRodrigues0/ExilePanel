@@ -32,6 +32,7 @@ pub struct Theme {
     pub c_cold: Hsla,
     pub c_lightning: Hsla,
     pub c_chaos: Hsla,
+    pub c_physical: Hsla,
     pub c_unique: Hsla,
     pub c_rare: Hsla,
     pub c_magic: Hsla,
@@ -65,6 +66,7 @@ impl Theme {
             c_life: c(0xe0585b),
             c_mana: c(0x7aa0e8),
             c_es: c(0x7fc4d6),
+            c_physical: c(0xd4a574), // Physical: gold/bronze like PoE
             c_fire: c(0xe08a4a),
             c_cold: c(0x7fb8e0),
             c_lightning: c(0xf2e04a),
