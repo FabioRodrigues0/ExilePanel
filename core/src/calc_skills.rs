@@ -3187,6 +3187,9 @@ fn skill(
                 // Dano de origem (sem crítico / com crítico). CalcOffence
                 // `canDoAilment`: tipos por omissão (salvo `{t}Cannot{ail}`)
                 // + os com `{t}Can{ail}` (Blackflame Covenant: ChaosCanIgnite).
+                // Flags da skill (`flags_set`) contam como as do ModDb, como no
+                // skillModList do PoB (Hexblast of Contradiction:
+                // all_damage_can_ignite_freeze_shock → *CanIgnite).
                 let (mut hmin, mut hmax) = (0., 0.);
                 let mut used_types: Vec<&str> = vec![];
                 for t in ORDER {
@@ -3194,9 +3197,11 @@ fn skill(
                         continue;
                     }
                     let ok = if from.contains(&t) {
-                        !db.flag(&format!("{t}Cannot{ail}"), cfg)
+                        !(flags_set.contains(&format!("{t}Cannot{ail}")) || db.flag(&format!("{t}Cannot{ail}"), cfg))
                     } else {
-                        db.flag(&format!("{t}Can{ail}"), cfg) || db.flag(&format!("Can{ail}"), cfg)
+                        flags_set.contains(&format!("{t}Can{ail}"))
+                            || flags_set.contains(&format!("Can{ail}"))
+                            || db.flag(&format!("{t}Can{ail}"), cfg) || db.flag(&format!("Can{ail}"), cfg)
                     };
                     if !ok {
                         continue;
@@ -3446,9 +3451,11 @@ fn skill(
                 let mut used: Vec<&str> = vec![];
                 for (t, type_avg, tcfg) in &type_avgs {
                     let can = if from.contains(t) {
-                        !db.flag(&format!("{t}Cannot{ail}"), cfg)
+                        !(flags_set.contains(&format!("{t}Cannot{ail}")) || db.flag(&format!("{t}Cannot{ail}"), cfg))
                     } else {
-                        db.flag(&format!("{t}Can{ail}"), cfg) || db.flag(&format!("Can{ail}"), cfg)
+                        flags_set.contains(&format!("{t}Can{ail}"))
+                            || flags_set.contains(&format!("Can{ail}"))
+                            || db.flag(&format!("{t}Can{ail}"), cfg) || db.flag(&format!("Can{ail}"), cfg)
                     };
                     if !can || *type_avg <= 0. {
                         continue;

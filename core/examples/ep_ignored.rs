@@ -12,6 +12,18 @@ fn main() {
         println!("IGN {} | {} | {}", i.source, i.text, i.reason);
     }
     for k in a.iter().skip(4) {
+        // `Skill/Stat` = stat duma skill (1ª com esse nome).
+        if let Some((sk, st)) = k.split_once('/') {
+            for s in r.skills.iter().filter(|s| s.name == sk) {
+                if let Some(v) = s.stats.get(st) {
+                    println!("SKILL {sk} [{}] {st} = {}", s.part.as_deref().unwrap_or(""), v.value);
+                    for c in &v.breakdown {
+                        println!("   {} {} {}", c.mod_type, c.value, c.source);
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(s) = r.stats.get(k) {
             println!("STAT {k} = {}", s.value);
             for c in &s.breakdown {

@@ -1054,6 +1054,10 @@ pub fn calculate_ex_added(
     exclude: &[(String, String)],
     added: &Extra,
 ) -> Result<CalcResult, String> {
+    // A UI manda 0 ("set ativo"); o filtro dos items só aceita 1/2, e com 0
+    // ficavam de fora a arma, o off-hand e os mods deles (F1 2026-12-01:
+    // Shield Charge sem dano, crit/armour errados). PoB: set 1 por omissão.
+    let weapon_set = if weapon_set <= 0 { 1 } else { weapon_set };
     let mut r = calculate_set(conn, game_db, game, name, weapon_set, None, exclude, added)?;
     // SkillsTab `ReconcileSocketGroupWeaponSets`: grupo sem arma aceite no
     // set ativo mas válido no outro (Crossbow Shot com a besta no swap) é
