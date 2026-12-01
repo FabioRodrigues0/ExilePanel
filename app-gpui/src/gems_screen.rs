@@ -120,7 +120,7 @@ fn mix(c: u32, f: f32) -> u32 {
 
 /// Cor da linha de stat por tipo de dano (cosmético, espelha `dmgClassOf` do
 /// Tauri); sem tipo = azul dos mods.
-fn line_color(th: &Theme, text: &str) -> Hsla {
+fn line_color(th: &Theme, text: &str) -> gpui::Hsla {
     let s = text.to_ascii_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| s.contains(k));
     if has(&["chaos", "poison"]) {
@@ -141,6 +141,7 @@ fn line_color(th: &Theme, text: &str) -> Hsla {
 impl gpui::Render for GemTip {
     fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::{linear_color_stop, linear_gradient, rgb};
+        let th = Theme::by_name(&crate::auth::theme_name());
         let gem = 0x1ba29bu32; // verde-água das gems
         let title = rgb(gem);
         let prop = rgb(0x7f7f7fu32);
@@ -265,7 +266,7 @@ impl gpui::Render for GemTip {
                     div()
                         .w_full()
                         .text_size(px(12.5))
-                        .text_color(line_color(th, l))
+                        .text_color(line_color(&th, l))
                         .child(SharedString::from(l.clone())),
                 );
             }
@@ -277,7 +278,7 @@ impl gpui::Render for GemTip {
             .w(px(340.0))
             .bg(rgb(0x0a0a0au32))
             .border_1()
-            .border_color(mix(gem, 0.6))
+            .border_color(rgb(mix(gem, 0.6)))
             .font_family(FONT)
             .child(header)
             .child(body)
