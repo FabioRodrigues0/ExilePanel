@@ -1245,9 +1245,9 @@ fn calculate_with(
             .optional()
             .map_err(|e| e.to_string())?;
         if let Some((s, d, i)) = attrs {
-            db.add("Str", "BASE", s as f64, "Classe");
-            db.add("Dex", "BASE", d as f64, "Classe");
-            db.add("Int", "BASE", i as f64, "Classe");
+            db.add("Str", "BASE", s as f64, "Class");
+            db.add("Dex", "BASE", d as f64, "Class");
+            db.add("Int", "BASE", i as f64, "Class");
         }
     }
     let lvl = level.clamp(1, 100) as f64;
@@ -2141,7 +2141,20 @@ fn calculate_with(
         c.accuracy_per_level * (lvl - 1.),
         "Level",
     );
-    db.add("Accuracy", "BASE", dex * c.accuracy_per_dex, "Destreza");
+    // CalcPerform.lua: os bónus inerentes dos atributos respeitam as flags
+    // NoAttributeBonuses / No{Strength,Dexterity,Intelligence}AttributeBonuses
+    // e os específicos (NoStrBonusToLife, NoDexBonusToEvasion, NoIntBonusToMana,
+    // NoIntBonusToES — ex. Magebane, Iron Reflexes). Genérico.
+    let no_all = db.flag("NoAttributeBonuses", GLOBAL);
+    let bonus = |attr: &str, specific: &str| {
+        !no_all && !db.flag(&format!("No{attr}AttributeBonuses"), GLOBAL) && (specific.is_empty() || !db.flag(specific, GLOBAL))
+    };
+    let (str_life, str_phys) = (bonus("Strength", "NoStrBonusToLife"), bonus("Strength", ""));
+    let (dex_acc, dex_eva) = (bonus("Dexterity", ""), bonus("Dexterity", "NoDexBonusToEvasion"));
+    let (int_mana, int_es) = (bonus("Intelligence", "NoIntBonusToMana"), bonus("Intelligence", "NoIntBonusToES"));
+    if dex_acc {
+        db.add("Accuracy", "BASE", dex * c.accuracy_per_dex, "Dexterity");
+    }
     db.add("CritMultiplier", "BASE", c.crit_multi_base, "Base");
     if game == "poe2" {
         // CalcSetup.lua: bleed faz +100% (MORE) com o inimigo a mexer-se ou
@@ -2159,22 +2172,28 @@ fn calculate_with(
                 serde_json::json!({"type": "Condition", "var": "NoExtraBleedDamageToMovingEnemy", "neg": true}),
             ],
         );
-        db.add("Life", "BASE", str_ * 2., "Strength");
-        db.add("Mana", "BASE", int * 2., "Intelligence");
+        if str_life {
+            db.add("Life", "BASE", str_ * 2., "Strength");
+        }
+        if int_mana {
+            db.add("Mana", "BASE", int * 2., "Intelligence");
+        }
     } else {
-        db.add_full(
-            "PhysicalDamage",
-            "INC",
-            (str_ / 5.).floor(),
-            "Strength",
-            mf::MELEE,
-            0,
-            0,
-        );
-        db.add("Life", "BASE", (str_ / 2.).floor(), "Strength");
-        db.add("Mana", "BASE", (int / 2.).floor(), "Intelligence");
-        db.add("Evasion", "INC", (dex / 5.).floor(), "Destreza");
-        db.add("EnergyShield", "INC", (int / 10.).floor(), "Intelligence");
+        if str_phys {
+            db.add_full("PhysicalDamage", "INC", (str_ / 5.).floor(), "Strength", mf::MELEE, 0, 0);
+        }
+        if str_life {
+            db.add("Life", "BASE", (str_ / 2.).floor(), "Strength");
+        }
+        if int_mana {
+            db.add("Mana", "BASE", (int / 2.).floor(), "Intelligence");
+        }
+        if dex_eva {
+            db.add("Evasion", "INC", (dex / 5.).floor(), "Dexterity");
+        }
+        if int_es {
+            db.add("EnergyShield", "INC", (int / 10.).floor(), "Intelligence");
+        }
     }
 
     // ---- Formas (CalcPerform.lua: mainSkill Bear/Wolf/Wyvern) ----
@@ -2335,6 +2354,12 @@ fn calculate_with(
         let factor = if total > 100. { 100. / total } else { 1. };
         let base = db.sum("BASE", names);
         for (dst, c, g) in rates {
+            // "Gain X% of Maximum Life/Mana as Extra …" usa o pool FINAL
+            // (feito depois de Life/Mana, abaixo); aqui só a conversão.
+            let g = if matches!(src, "Life" | "Mana") { 0. } else { g };
+            if c * factor + g <= 0. {
+                continue;
+            }
             let mut v = base * (c * factor + g) / 100.;
             if matches!(src, "Life" | "Mana") {
                 v = v.round();
@@ -2372,6 +2397,19 @@ fn calculate_with(
     put(&mut stats, "Life", life, &["Life", "ExtraLife"], &db);
     let mana = pool(&db, &["Mana"], &["Mana"], "Mana").round();
     put(&mut stats, "Mana", mana, &["Mana", "ExtraMana"], &db);
+    // CalcDefence: "Gain X% of Maximum Life/Mana as Extra Maximum …"
+    // (`{Life,Mana}GainAs{dst}`) parte do máximo final, antes das defesas.
+    for (src, total) in [("Life", life), ("Mana", mana)] {
+        for dst in ["Armour", "Evasion", "EnergyShield", "Life", "Mana"] {
+            if dst == src {
+                continue;
+            }
+            let g = db.sum("BASE", &[&format!("{src}GainAs{dst}")]);
+            if g > 0. {
+                db.add(&format!("Extra{dst}"), "BASE", (total * g / 100.).floor(), &format!("Gain from maximum {src}"));
+            }
+        }
+    }
     if game == "poe2" {
         let spirit = db.calc(&["Spirit"], &["Spirit"], 0.).2.round();
         put(&mut stats, "Spirit", spirit, &["Spirit"], &db);

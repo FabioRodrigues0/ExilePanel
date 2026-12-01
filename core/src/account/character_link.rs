@@ -256,6 +256,11 @@ fn q<T>(
         .map_err(|e| e.to_string())
 }
 
+/// Linhas de um texto de stat do PoB (separadas por `\n`), sem vazias.
+fn split_lines(t: &str) -> Vec<String> {
+    t.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
 fn json_strings(s: Option<String>) -> Vec<String> {
     s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
         .unwrap_or_default()
@@ -601,7 +606,10 @@ impl GameIndex {
             for row in rows {
                 let (id, name, text) = row.map_err(|e| e.to_string())?;
                 let e = ix.node_stats.entry(id).or_insert_with(|| (name, vec![]));
-                e.1.extend(text);
+                // Uma entrada do PoB pode ter várias linhas ("A\nB", ex. Magebane:
+                // "Dexterity provides no inherent bonus…\n+1% Chance to
+                // Suppress…"); o PoB processa cada linha à parte.
+                e.1.extend(text.into_iter().flat_map(|t| split_lines(&t)));
             }
             let mut stmt = conn
                 .prepare(
@@ -620,7 +628,7 @@ impl GameIndex {
                 .map_err(|e| e.to_string())?;
             for row in rows {
                 let (node, choice, stats) = row.map_err(|e| e.to_string())?;
-                ix.mastery.insert((node, choice), json_strings(stats));
+                ix.mastery.insert((node, choice), json_strings(stats).iter().flat_map(|t| split_lines(t)).collect());
             }
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT n.node_id, substr(c.kind, 7), c.stats FROM passive_node_choices c JOIN passive_nodes n ON n.id = c.node_ref

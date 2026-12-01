@@ -1670,6 +1670,7 @@ fn skill(
     // → ReservationMultiplier MORE, `spiritReservationFlat` → ExtraSpirit).
     let mut res_mult = 1.;
     let mut extra_spirit = 0.;
+    let mut support_level_data: Vec<(String, f64)> = Vec::new();
     for (k, (SupportRow { gem: g, def: sd }, &fit)) in supports.iter().zip(&applies_list).enumerate() {
         let Some(sd) = sd else {
             supports_out.push(SupportOut {
@@ -1708,6 +1709,14 @@ fn skill(
             res_mult *= 1. + m / 100.;
         }
         extra_spirit += extra(&l, "spiritReservationFlat").unwrap_or(0.);
+        // CalcActiveSkill: os campos do nível de cada efeito (supports
+        // incluídas) passam para o skillData — ex. Blasphemy dá
+        // manaReservationPercent à curse que suporta (vira aura com reserva).
+        for k in ["manaReservationFlat", "manaReservationPercent", "lifeReservationFlat", "lifeReservationPercent", "spiritReservationPercent"] {
+            if let Some(v) = extra(&l, k) {
+                support_level_data.push((k.to_string(), v));
+            }
+        }
         merge(
             sd,
             &l.stats,
@@ -1716,6 +1725,7 @@ fn skill(
             &mut base_flags,
         );
     }
+    skill_data.extend(support_level_data);
     if skipped > 0 {
         notes.push(format!(
             "{skipped} skill/support effect(s) not counted yet (unsupported buffs or conditions)."
