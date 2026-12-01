@@ -1545,6 +1545,10 @@ fn skill(
                         db.add_tagged(&m.name, "FLAG", 1., source, m.flags, m.keyword_flags, 0, m.tags)
                     }
                     ModValue::Flag => {
+                        // Também no ModDb (truncado no fim da skill): o que lê
+                        // `db.flag` (eff_mult, conversões…) vê as flags da
+                        // skill como o skillModList do PoB.
+                        db.add_tagged(&m.name, "FLAG", 1., source, m.flags, m.keyword_flags, 0, vec![]);
                         flags_set.insert(m.name);
                     }
                     ModValue::SkillData(k, v) => {
@@ -2193,6 +2197,12 @@ fn skill(
                 (base_mult, added_mult * base_mult)
             };
             base[i] = (smin * src_mult + amin * add_mult, smax * src_mult + amax * add_mult);
+            // Flat adicionado (antes da efetividade), como o "Added Min/Max"
+            // da tabela Skill Hit Damage do PoB.
+            if amax > 0. {
+                stats.insert(format!("{t}AddedMin"), Stat { value: round1(amin), breakdown: vec![] });
+                stats.insert(format!("{t}AddedMax"), Stat { value: round1(amax), breakdown: vec![] });
+            }
             let bd = &mut base_bd[i];
             if smax > 0. {
                 bd.push(Contribution {
@@ -2922,6 +2932,11 @@ fn skill(
                     mod_type: "MORE".into(),
                     value: (mn - 1.) * 100.,
                 });
+                // "Effective DPS Mod" por tipo (PoB, tabela Skill Hit Damage).
+                stats.insert(
+                    format!("{t}EffectiveDPSMod"),
+                    Stat { value: (mn * 1000.).round() / 1000., breakdown: vec![] },
+                );
             }
             effective = Some((eff_avg, rate, show_average, bd));
         }
@@ -3606,6 +3621,13 @@ fn skill(
                     });
                 }
                 stats.insert(format!("{ail}DPS"), Stat { value: total, breakdown: bd });
+                // Os números das secções Ignite/Poison/Bleed do PoB: dano de
+                // origem, DoT multi efetivo, mod efetivo do inimigo, dano total
+                // de uma instância (DPS × duração).
+                stats.insert(format!("{ail}SourceDamage"), Stat { value: round1(base_src), breakdown: vec![] });
+                stats.insert(format!("{ail}DotMulti"), Stat { value: round2(dot_multi), breakdown: vec![] });
+                stats.insert(format!("{ail}EffectiveDPSMod"), Stat { value: (eff * 1000.).round() / 1000., breakdown: vec![] });
+                stats.insert(format!("{ail}DamagePerInstance"), Stat { value: round1(single * dur), breakdown: vec![] });
                 stats.insert(
                     format!("{ail}Stacks"),
                     Stat { value: round2(active), breakdown: vec![] },
@@ -4148,10 +4170,24 @@ fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, 
             let input = c.config_num.get(&format!("enemy{t}Resist")).copied().unwrap_or(enemy_max);
             input.max(enemy_max).min(misc("MaxResistCap", 90.))
         };
-        let r = enemy.override_c(&rn, GLOBAL).unwrap_or_else(|| {
-            let m = (1. + enemy.sum_c("INC", &names, GLOBAL) / 100.) * enemy.more_c(&names, GLOBAL);
-            enemy.sum_c("BASE", &names, GLOBAL) * m.max(0.)
-        });
+        let enemy_res = |t: &str| {
+            let rn = format!("{t}Resist");
+            let e = matches!(t, "Fire" | "Cold" | "Lightning");
+            let names: Vec<&str> = if e { vec![&rn, "ElementalResist"] } else { vec![&rn] };
+            enemy.override_c(&rn, GLOBAL).unwrap_or_else(|| {
+                let m = (1. + enemy.sum_c("INC", &names, GLOBAL) / 100.) * enemy.more_c(&names, GLOBAL);
+                enemy.sum_c("BASE", &names, GLOBAL) * m.max(0.)
+            })
+        };
+        let mut r = enemy_res(t);
+        // CalcOffence: "Chaos Damage with Hits is Resisted by highest
+        // Resistance instead" (flag genérica, ex. Hexblast of Contradiction).
+        if t == "Chaos" && db.flag("ChaosDamageUsesHighestResistance", cfg) {
+            for o in ["Fire", "Cold", "Lightning"] {
+                r = r.max(enemy_res(o));
+            }
+        }
+        let _ = &names;
         if ele {
             pen = db.sum_c("BASE", &[&format!("{t}Penetration"), "ElementalPenetration"], cfg);
             min_pen = db.sum_c("BASE", &[&format!("{t}PenetrationMinimum"), "ElementalPenetrationMinimum"], cfg);

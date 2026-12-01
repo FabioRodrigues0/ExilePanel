@@ -92,10 +92,27 @@ fn main() {
     println!("{:<28} {:>14} {:>14} {:>9}  onde", "stat", "PoB", "ExilePanel", "Δ%");
     let (mut ok, mut bad, mut miss) = (0, 0, 0);
     for (k, &pv) in &pob {
-        let (ev, at) = match (ep_skill.and_then(|s| s.stats.get(k)), r.stats.get(k)) {
-            (Some(s), _) => (Some(s.value), "skill"),
-            (None, Some(s)) => (Some(s.value), "global"),
-            _ => (None, "-"),
+        // Mesma grandeza com outro nome/unidade no EP (F1): o AverageHit do PoB
+        // já inclui crit e o efeito do inimigo; o CritMultiplier do EP é o
+        // bónus em % (371 = ×4.71).
+        fn alias(k: &str) -> &str {
+            match k {
+            "AverageHit" => "EffectiveAverageDamage",
+            "TotalDPS" => "EffectiveDPS",
+            "TotalDotDPS" => "TotalDot",
+            k => k,
+            }
+        }
+        let get = |k: &str| {
+            ep_skill
+                .and_then(|s| s.stats.get(alias(k)).or_else(|| s.stats.get(k)))
+                .map(|s| (s.value, "skill"))
+                .or_else(|| r.stats.get(k).map(|s| (s.value, "global")))
+        };
+        let (ev, at) = match get(k) {
+            Some((v, at)) if k == "CritMultiplier" => (Some(1. + v / 100.), at),
+            Some((v, at)) => (Some(v), at),
+            None => (None, "-"),
         };
         let (d, flag) = match ev {
             None => {
