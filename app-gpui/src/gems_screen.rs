@@ -14,7 +14,7 @@ use gpui::{div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, S
 use std::collections::HashMap;
 use ui::theme::Theme;
 use crate::overview_screen::breakdown_rows;
-use ui::{stat_columns, Select, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
+use ui::{stat_columns, stat_headline, Select, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
 
 pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
     let Some(name) = active else {
@@ -483,27 +483,58 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         .border_color(th.line_1)
         .rounded_sm();
 
-    // Cabeçalho: nome + part.
+    // Linha com o breakdown do stat (de onde vem: base, flat, conversão,
+    // increased/more) no tooltip, quando o cálculo o tem.
+    let line = |k: &str, label: &str, value: String, color: gpui::Hsla| -> StatLine {
+        let l = StatLine::new(label.to_string(), value, color);
+        match sk.stats.get(k) {
+            Some(st) if !st.breakdown.is_empty() => l.breakdown(format!("{label} ({k})"), breakdown_rows(st)),
+            _ => l,
+        }
+    };
+
+    // Cabeçalho: nome + part à esquerda; à direita, maiores, os números que
+    // importam (feedback do Fábio): dano médio, combinado e DPS total.
+    let first = |ks: &[(&'static str, &'static str)]| ks.iter().find_map(|(k, l)| s(k).map(|v| (*k, *l, v)));
+    let mut head_stats: Vec<StatLine> = Vec::new();
+    if let Some((k, l, v)) = first(&[("AverageDamage", "Avg damage"), ("AverageHit", "Avg damage")]) {
+        head_stats.push(line(k, ui::t(l), fmt(v), dps));
+    }
+    if let Some((k, l, v)) = first(&[("CombinedDPS", "Combined DPS"), ("CombinedAvg", "Combined avg")]) {
+        head_stats.push(line(k, ui::t(l), fmt(v), dps));
+    }
+    if let Some((k, l, v)) = first(&[("TotemDPS", "Total DPS"), ("EffectiveDPS", "Total DPS"), ("DPS", "Total DPS")]) {
+        head_stats.push(line(k, ui::t(l), fmt(v), dps));
+    }
     card = card.child(
         div()
             .flex()
-            .items_baseline()
-            .gap_2()
+            .flex_wrap()
+            .items_end()
+            .justify_between()
+            .gap_3()
             .pb_1()
             .child(
                 div()
-                    .text_color(th.c_gem)
-                    .font_family(FONT)
-                    .text_size(px(17.0))
-                    .child(SharedString::from(sk.name.clone())),
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(th.c_gem)
+                            .font_family(FONT)
+                            .text_size(px(17.0))
+                            .child(SharedString::from(sk.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(SharedString::from(sk.part.clone().unwrap_or_default())),
+                    ),
             )
-            .child(
-                div()
-                    .text_color(th.ramp_3)
-                    .font_family(FONT)
-                    .text_size(px(11.0))
-                    .child(SharedString::from(sk.part.clone().unwrap_or_default())),
-            ),
+            .child(stat_headline(th, "gem-head", &head_stats)),
     );
     // Linha meta: kind · nível · qualidade · slot.
     let meta = ui::tf("{} · level {}{}{}", &[&sk.kind, &sk.level, &if sk.quality > 0 {
@@ -522,16 +553,6 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             .pb_1()
             .child(SharedString::from(meta)),
     );
-
-    // Linha com o breakdown do stat (de onde vem: base, flat, conversão,
-    // increased/more) no tooltip, quando o cálculo o tem.
-    let line = |k: &str, label: &str, value: String, color: gpui::Hsla| -> StatLine {
-        let l = StatLine::new(label.to_string(), value, color);
-        match sk.stats.get(k) {
-            Some(st) if !st.breakdown.is_empty() => l.breakdown(format!("{label} ({k})"), breakdown_rows(st)),
-            _ => l,
-        }
-    };
 
     // DAMAGE: golpe por tipo (min–max, breakdown do tipo) + DPS/totais.
     let mut dmg = StatColumn::new(ui::t("Damage"));

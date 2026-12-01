@@ -137,3 +137,47 @@ pub fn stat_columns(th: &Theme, id_prefix: &str, cols: &[StatColumn]) -> AnyElem
     }
     row.into_any_element()
 }
+
+/// Linha de destaque (ex. no título de uma skill): os stats mais importantes
+/// lado a lado, rótulo pequeno por cima e valor maior — com o mesmo tooltip de
+/// breakdown das linhas normais. Vazios são omitidos.
+pub fn stat_headline(th: &Theme, id_prefix: &str, lines: &[StatLine]) -> AnyElement {
+    let mut row = div().flex().flex_wrap().items_end().gap_4();
+    for (i, l) in lines.iter().enumerate() {
+        let cell = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .px_1()
+            .rounded_sm()
+            .child(
+                div()
+                    .text_color(th.ramp_3)
+                    .font_family(FONT)
+                    .text_size(px(10.0))
+                    .whitespace_nowrap()
+                    .child(l.label.clone()),
+            )
+            .child(
+                div()
+                    .text_color(l.color)
+                    .font_family(FONT)
+                    .text_size(px(18.0))
+                    .whitespace_nowrap()
+                    .when(!l.rows.is_empty(), |d| d.border_b_1().border_color(th.line_1))
+                    .child(l.value.clone()),
+            );
+        if l.rows.is_empty() {
+            row = row.child(cell);
+            continue;
+        }
+        let title = l.title.clone().unwrap_or_else(|| l.label.clone()).to_string();
+        row = row.child(
+            cell.id(SharedString::from(format!("{id_prefix}-h{i}")))
+                .cursor_default()
+                .hover(|s| s.bg(th.bg_hover))
+                .tooltip(stat_breakdown_tooltip(th.clone(), title, l.value.to_string(), l.color, l.rows.clone())),
+        );
+    }
+    row.into_any_element()
+}

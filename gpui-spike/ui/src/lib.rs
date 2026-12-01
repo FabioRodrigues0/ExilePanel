@@ -34,7 +34,7 @@ pub use select::{OptionPreviewFn, Select, SelectEvent, SelectOption};
 pub use stat_breakdown::{
     stat_breakdown, stat_breakdown_tooltip, BreakdownRow, StatBreakdownTip,
 };
-pub use stat_columns::{stat_columns, StatColumn, StatLine};
+pub use stat_columns::{stat_columns, stat_headline, StatColumn, StatLine};
 pub use stat_card::{error_text, kv_row, muted_hint, section_label, wealth_totals};
 pub use text_edit::{TextEdit, TextEditEvent};
 pub use theme::{Theme, FONT};
