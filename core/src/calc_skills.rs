@@ -3451,7 +3451,9 @@ fn skill(
         if game == "poe1" && hit {
             let flp = |k: &str| c.pob_flags.get(k).copied().unwrap_or(0);
             let hc = stats.get("HitChance").map_or(100., |s| s.value);
-            let cc = (crit / 100.).clamp(0., 1.);
+            // PoE1 "crit confirmation roll" (CalcOffence): crítico × chance de
+            // acerto quando < 100% — é esse o peso crítico dos ailments.
+            let cc = (crit / 100. * if hc < 100. { hc / 100. } else { 1. }).clamp(0., 1.);
             let modv = |names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
             for (ail, dtype, from) in [
                 ("Bleed", "Physical", &["Physical"][..]),
@@ -3499,8 +3501,11 @@ fn skill(
                 // conversão (já no type_avg do golpe).
                 let mut source = 0.;
                 let mut used: Vec<&str> = vec![];
-                // Origem por tipo (p/ o roll do ignite: min/max do golpe do tipo).
+                // Origem por tipo (p/ o roll do ignite: min/max do golpe do tipo)
+                // + detalhe p/ o breakdown: (tipo, origem, base sem mods de
+                // golpe, INC e MORE da config de DoT).
                 let mut parts: Vec<(&str, f64)> = vec![];
+                let mut part_info: Vec<(&str, f64, f64, f64)> = vec![];
                 for (t, type_avg, tcfg) in &type_avgs {
                     let can = if from.contains(t) {
                         !(flags_set.contains(&format!("{t}Cannot{ail}")) || db.flag(&format!("{t}Cannot{ail}"), cfg))
@@ -3528,6 +3533,7 @@ fn skill(
                     let part = type_avg * scaled * modv(&n, dcfg) / hit_mod;
                     source += part;
                     parts.push((t, part));
+                    part_info.push((t, type_avg * scaled / hit_mod, db.sum_c("INC", &n, dcfg), db.more_c(&n, dcfg)));
                     used.push(t);
                 }
                 if source <= 0. {
@@ -3694,7 +3700,36 @@ fn skill(
                 // Os números das secções Ignite/Poison/Bleed do PoB: dano de
                 // origem, DoT multi efetivo, mod efetivo do inimigo, dano total
                 // de uma instância (DPS × duração).
-                stats.insert(format!("{ail}SourceDamage"), Stat { value: round1(base_src), breakdown: vec![] });
+                // Detalhe da origem por tipo (como as linhas "Source X" do PoB):
+                // intervalo min–max (do golpe do tipo), base sem mods de golpe,
+                // INC/MORE da config de DoT; + chances e DoT multis.
+                let mut src_bd: Vec<Contribution> = vec![];
+                for (t, base_t, inc_t, more_t) in &part_info {
+                    let part = parts.iter().find(|p| p.0 == *t).map_or(0., |p| p.1);
+                    let (lo, hi) = match damage.iter().find(|d: &&DamageRange| d.damage_type == *t) {
+                        Some(d) if d.max + d.min > 0. => {
+                            let avg = (d.min + d.max) / 2.;
+                            (part * d.min / avg, part * d.max / avg)
+                        }
+                        _ => (part, part),
+                    };
+                    stats.insert(format!("{ail}Source{t}Min"), Stat { value: round1(lo), breakdown: vec![] });
+                    stats.insert(format!("{ail}Source{t}Max"), Stat { value: round1(hi), breakdown: vec![] });
+                    src_bd.push(Contribution { source: format!("{t}: base {:.0} (sem mods de golpe)", base_t), mod_type: "BASE".into(), value: *base_t });
+                    if *inc_t != 0. {
+                        src_bd.push(Contribution { source: format!("{t}: increased (DoT config)"), mod_type: "INC".into(), value: *inc_t });
+                    }
+                    if (*more_t - 1.).abs() > 1e-9 {
+                        src_bd.push(Contribution { source: format!("{t}: more (DoT config)"), mod_type: "MORE".into(), value: (*more_t - 1.) * 100. });
+                    }
+                    src_bd.push(Contribution { source: format!("{t}: source {:.0}–{:.0}", lo, hi), mod_type: "BASE".into(), value: part });
+                }
+                src_bd.push(Contribution { source: format!("Chance on hit {on_hit:.0}% / on crit {on_crit:.0}% (crit source {:.1}%)", src_cc * 100.), mod_type: "BASE".into(), value: chance });
+                src_bd.push(Contribution { source: format!("DoT multi: non-crit ×{dot_multi_hit:.2} / crit ×{dot_multi_crit:.2} (crit weight {:.0}%)", w_crit * 100.), mod_type: "MORE".into(), value: (dot_multi - 1.) * 100. });
+                if (roll_mult - 1.).abs() > 1e-9 {
+                    src_bd.push(Contribution { source: "Ignite roll (strongest ignite)".into(), mod_type: "MORE".into(), value: (roll_mult - 1.) * 100. });
+                }
+                stats.insert(format!("{ail}SourceDamage"), Stat { value: round1(base_src), breakdown: src_bd });
                 stats.insert(format!("{ail}DotMulti"), Stat { value: round2(dot_multi), breakdown: vec![] });
                 stats.insert(format!("{ail}EffectiveDPSMod"), Stat { value: (eff * 1000.).round() / 1000., breakdown: vec![] });
                 stats.insert(format!("{ail}DamagePerInstance"), Stat { value: round1(single * dur), breakdown: vec![] });

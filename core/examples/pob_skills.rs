@@ -104,7 +104,7 @@ fn main() {
                             }
                             for c in row["cells"].as_array().into_iter().flatten().filter(|c| c["hasBreakdown"] == true).skip(nth).take(1) {
                                 let bd = eng.call("calc_cell_breakdown", &json!({ "section": sec["index"], "sub": sub["index"], "row": row["index"], "col": c["index"] }));
-                                println!("   [Cell {cell}] {}", serde_json::to_string(&bd.unwrap_or(Value::Null)).unwrap_or_default().chars().take(3000).collect::<String>());
+                                println!("   [Cell {cell}] {}", serde_json::to_string(&bd.unwrap_or(Value::Null)).unwrap_or_default().chars().take(60000).collect::<String>());
                             }
                         }
                     }

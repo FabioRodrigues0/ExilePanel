@@ -753,6 +753,13 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         if let Some(v) = s(&format!("{k}Stacks")) {
             col.push(line(&format!("{k}Stacks"), &ui::tf("{} stacks", &[&k]), fmt(v), plain));
         }
+        // Origem por tipo (como as linhas "Source X" do PoB) e o total com
+        // o breakdown detalhado (base, inc/more de DoT, chances, DoT multis).
+        for t in PO {
+            if let (Some(lo), Some(hi)) = (s(&format!("{k}Source{t}Min")), s(&format!("{k}Source{t}Max"))) {
+                col.push(StatLine::new(ui::tf("Source {}", &[&ui::t(t)]), format!("{}–{}", fmt(lo), fmt(hi)), dmg_color(th, t)));
+            }
+        }
         if let Some(v) = s(&format!("{k}SourceDamage")) {
             col.push(line(&format!("{k}SourceDamage"), ui::t("Source damage"), fmt(v), plain));
         }
