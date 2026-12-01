@@ -1289,6 +1289,47 @@ impl ExileApp {
             .unwrap_or_default();
     }
 
+    /// Troca de jogo ou de conta: deita fora TUDO o que foi carregado para o
+    /// jogo/conta anterior (builds, lista da conta, stashes, price-check,
+    /// read models, árvore, caches de contribuição) e reabre como no arranque —
+    /// última build aberta do jogo atual. `auth::game()` lê o settings.json,
+    /// por isso o chamador grava as settings ANTES.
+    fn reset_game_state(&mut self, cx: &mut Context<Self>) {
+        self.close_db_conns();
+        self.invalidate_read_models();
+        self.invalidate_tree_all();
+        self.tree_power_cache.clear();
+        self.contrib_cache.clear();
+        self.select_preview_cache.clear();
+        self.select_preview_version = self.select_preview_version.wrapping_add(1);
+        self.slot_selects.clear();
+        self.slot_selects_fp.clear();
+        self.jewel_selects.clear();
+        self.jewel_selects_fp.clear();
+        self.support_swap_selects.clear();
+        self.support_swap_selects_fp.clear();
+        self.stash_jewel_cands.clear();
+        self.upgrades_scanned_for = None;
+        self.selected_item = None;
+        self.selected_skill = None;
+        self.imported_skills = None;
+        self.calc_load = CalcLoad::Idle;
+        self.stashes = stash_screen::StashScreen::new();
+        self.char_load = CharLoad::Idle;
+        self.api_list_open = false;
+        self.api_filter_input = None;
+        self.api_filter.clear();
+        self.pending_delete = None;
+        self.price.update(cx, |pc, _| *pc = PriceCheck::new(pc.theme.clone()));
+        self.reload_builds();
+        let game = auth::game();
+        let recent = self.with_user_db(|conn| most_recent_build(conn, &game)).flatten();
+        if let Some(name) = recent {
+            self.start_calc(name, cx);
+        }
+        cx.notify();
+    }
+
     /// Abre uma build: marca-a como aberta agora, define-a como personagem ativa,
     /// arranca o cálculo e salta para a Personagens (a "overview" da build).
     fn open_build(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1369,6 +1410,8 @@ impl ExileApp {
                             } else {
                                 Some(name)
                             };
+                            // Outra conta → lista/stashes da anterior já não servem.
+                            app.reset_game_state(cx);
                             app.builds_status = Some("Conta ligada.".into());
                         }
                         Err(e) => app.builds_status = Some(format!("Login falhou: {e}")),
@@ -1384,8 +1427,8 @@ impl ExileApp {
     fn do_logout(&mut self, cx: &mut Context<Self>) {
         auth::logout();
         self.account = None;
+        self.reset_game_state(cx);
         self.builds_status = Some("Sessão terminada.".into());
-        cx.notify();
     }
 
     /// Importa a build do código PoB que está no clipboard (sem precisar de campo
@@ -1542,6 +1585,7 @@ impl ExileApp {
     /// Fetch de personagens live (mesmo padrão thread-tokio + poll do stash).
     fn start_char_fetch(&mut self, cx: &mut Context<Self>) {
         self.char_load = CharLoad::Loading;
+        let fetch_game = self.settings.game.clone();
         let slot: CharSlot = Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         std::thread::spawn(move || {
@@ -1573,6 +1617,11 @@ impl ExileApp {
             let taken = slot.lock().ok().and_then(|mut g| g.take());
             if let Some(res) = taken {
                 let _ = this.update(cx, |app, cx| {
+                    // Lista pedida para o jogo anterior: descartada (o reset já
+                    // pôs `char_load` em Idle).
+                    if app.settings.game != fetch_game {
+                        return;
+                    }
                     app.char_load = match res {
                         Ok(chars) => CharLoad::Done(chars),
                         Err(e) => CharLoad::Err(e),
@@ -2212,6 +2261,8 @@ impl ExileApp {
         let slot: CalcSlot = Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         let game = auth::game();
+        // Resultado de um cálculo lançado antes de trocar de jogo: descartado.
+        let calc_game = game.clone();
         let calc_t0 = std::time::Instant::now();
         let calc_name = name.clone();
         std::thread::spawn(move || {
@@ -2240,6 +2291,9 @@ impl ExileApp {
             let taken = slot.lock().ok().and_then(|mut g| g.take());
             if let Some(res) = taken {
                 let _ = this.update(cx, |app, cx| {
+                    if app.settings.game != calc_game {
+                        return;
+                    }
                     app.calc_load = match res {
                         Ok(r) => CalcLoad::Done(Box::new(r)),
                         Err(e) => CalcLoad::Err(e),
@@ -4638,18 +4692,16 @@ impl ExileApp {
                             "poe1"
                         };
                         app.settings.switch_game(next);
-                        app.close_db_conns();
-                        app.invalidate_read_models();
-                        app.invalidate_tree_all();
                         let league = app.settings.league.clone();
                         if let Some(inp) = app.league_input.clone() {
                             inp.update(cx, |f, cx| f.set_text(league, cx));
                         }
                         // Reset load p/ o novo jogo (usa cache se já houver).
                         app.leagues_load = LeaguesLoad::Idle;
-                        app.ensure_leagues_loaded(cx);
                         app.save_settings();
-                        cx.notify();
+                        app.ensure_leagues_loaded(cx);
+                        // Builds, lista da conta, stashes, price-check… do novo jogo.
+                        app.reset_game_state(cx);
                     }))
                     .child(
                         div()
