@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 const FIELDS: &[&str] = &[
     "AverageHit", "AverageDamage", "Speed", "CritChance", "CritMultiplier", "HitChance", "TotalDPS",
-    "CombinedDPS", "CombinedAvg", "IgniteDPS", "PoisonDPS", "BleedDPS", "ImpaleDPS", "TotalDot", "ManaCost",
+    "CombinedDPS", "CombinedAvg", "IgniteDPS", "PoisonDPS", "TotalPoisonDPS", "BleedDPS", "ImpaleDPS", "TotalDot", "ManaCost",
 ];
 
 // Mesma grandeza com outro nome/unidade no EP (ver calc_vs_pob).
@@ -24,6 +24,9 @@ fn ep_value(s: &calc::skills::SkillOut, k: &str) -> Option<f64> {
         "TotalDPS" => get("EffectiveDPS").or_else(|| get("DPS")),
         "CritMultiplier" => get("CritMultiplier").map(|v| 1. + v / 100.),
         "ManaCost" => get("CostMana"),
+        // PoB: PoisonDPS = um stack; TotalPoisonDPS = × stacks (= PoisonDPS do EP).
+        "PoisonDPS" => get("SinglePoisonDPS"),
+        "TotalPoisonDPS" => get("PoisonDPS"),
         k => get(k),
     }
 }
@@ -85,7 +88,9 @@ fn main() {
             };
             // CELL="Subsecção:Linha": breakdown de uma célula do ecrã Calcs.
             if let Ok(cell) = std::env::var("CELL") {
-                let (sub_l, row_l) = cell.split_once(':').unwrap_or((&cell, ""));
+                let mut it = cell.splitn(3, ':');
+                let (sub_l, row_l) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+                let nth: usize = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 let _ = eng.call("calc_skill", &json!({ "group": gi, "activeSkill": si }));
                 let secs = eng.call("calc_sections", &Value::Null).unwrap_or(Value::Null);
                 for sec in secs["sections"].as_array().into_iter().flatten() {
@@ -97,7 +102,7 @@ fn main() {
                             if !row["label"].as_str().unwrap_or("").contains(row_l) {
                                 continue;
                             }
-                            for c in row["cells"].as_array().into_iter().flatten().filter(|c| c["hasBreakdown"] == true).take(1) {
+                            for c in row["cells"].as_array().into_iter().flatten().filter(|c| c["hasBreakdown"] == true).skip(nth).take(1) {
                                 let bd = eng.call("calc_cell_breakdown", &json!({ "section": sec["index"], "sub": sub["index"], "row": row["index"], "col": c["index"] }));
                                 println!("   [Cell {cell}] {}", serde_json::to_string(&bd.unwrap_or(Value::Null)).unwrap_or_default().chars().take(3000).collect::<String>());
                             }
