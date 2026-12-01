@@ -181,3 +181,58 @@ pub fn stat_headline(th: &Theme, id_prefix: &str, lines: &[StatLine]) -> AnyElem
     }
     row.into_any_element()
 }
+
+/// Linha de uma [`stat_table`]: rótulo + uma célula por coluna.
+#[derive(Clone, Debug)]
+pub struct TableRow {
+    pub label: SharedString,
+    pub cells: Vec<SharedString>,
+    pub strong: bool,
+}
+
+/// Tabela compacta (ex. "Skill Hit Damage" por tipo de dano, como no PoB):
+/// rótulo à esquerda, colunas de largura igual com valores à direita; o
+/// cabeçalho de cada coluna leva a sua cor (tipo de dano).
+pub fn stat_table(th: &Theme, headers: &[(SharedString, Hsla)], rows: &[TableRow]) -> AnyElement {
+    let cell = |txt: SharedString, color: Hsla, size: f32| {
+        div()
+            .flex_1()
+            .min_w(px(52.0))
+            .text_right()
+            .whitespace_nowrap()
+            .text_color(color)
+            .font_family(FONT)
+            .text_size(px(size))
+            .child(txt)
+    };
+    let label = |txt: SharedString| {
+        div()
+            .w(px(140.0))
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(th.ramp_2)
+            .font_family(FONT)
+            .text_size(px(12.0))
+            .child(txt)
+    };
+    let mut table = div().flex().flex_col();
+    let mut head = div().flex().items_center().gap_2().h(px(20.0)).border_b_1().border_color(th.line_0).child(label("".into()));
+    for (h, c) in headers {
+        head = head.child(cell(h.clone(), *c, 11.0));
+    }
+    table = table.child(head);
+    for (i, r) in rows.iter().enumerate() {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(20.0))
+            .when(i % 2 == 1, |d| d.bg(th.bg_2))
+            .child(label(r.label.clone()));
+        for c in &r.cells {
+            row = row.child(cell(c.clone(), if r.strong { th.c_rare } else { th.fg_0 }, if r.strong { 12.5 } else { 12.0 }));
+        }
+        table = table.child(row);
+    }
+    table.into_any_element()
+}

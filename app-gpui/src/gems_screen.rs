@@ -14,7 +14,7 @@ use gpui::{div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, S
 use std::collections::HashMap;
 use ui::theme::Theme;
 use crate::overview_screen::breakdown_rows;
-use ui::{stat_columns, stat_headline, Select, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
+use ui::{stat_columns, stat_headline, stat_table, Select, TableRow, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
 
 pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
     let Some(name) = active else {
@@ -458,6 +458,28 @@ fn dmg_color(th: &Theme, dt: &str) -> gpui::Hsla {
     }
 }
 
+/// Secção com título (como os blocos do ecrã Calcs do PoB).
+fn section_box(th: &Theme, title: &str, body: AnyElement) -> AnyElement {
+    div()
+        .mt_2()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .pt_1()
+                .pb_0p5()
+                .mb_0p5()
+                .border_b_1()
+                .border_color(th.line_0)
+                .text_color(th.ramp_3)
+                .font_family(FONT)
+                .text_size(px(10.0))
+                .child(title.to_uppercase()),
+        )
+        .child(body)
+        .into_any_element()
+}
+
 /// Detalhe de dano da skill selecionada (card à direita) — secções como no jogo/
 /// PoB (portado do calculator do Tauri).
 fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>) -> AnyElement {
@@ -554,162 +576,240 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             .child(SharedString::from(meta)),
     );
 
-    // DAMAGE: golpe por tipo (min–max, breakdown do tipo) + DPS/totais.
-    let mut dmg = StatColumn::new(ui::t("Damage"));
-    for d in &sk.damage {
-        let lbl = if d.damage_type == "Chaos" {
-            ui::t("Chaos damage").to_string()
-        } else {
-            ui::tf("{} damage", &[&d.damage_type.to_lowercase()])
+    // Totais de um breakdown (genérico): soma dos INC e produto dos MORE.
+    let inc_of = |st: &core::calc::Stat| st.breakdown.iter().filter(|c| c.mod_type == "INC").map(|c| c.value).sum::<f64>();
+    let more_of = |st: &core::calc::Stat| {
+        st.breakdown.iter().filter(|c| c.mod_type == "MORE").fold(1.0, |m, c| m * (1.0 + c.value / 100.0))
+    };
+    let pct = |v: f64| format!("{}%", fmt(v));
+    let times = |v: f64| format!("×{:.2}", v);
+
+    // ── SKILL HIT DAMAGE (como no PoB): golpe médio em destaque + tabela por tipo.
+    const PO: [&str; 5] = ["Physical", "Lightning", "Cold", "Fire", "Chaos"];
+    let types: Vec<&str> = PO
+        .iter()
+        .copied()
+        .filter(|t| sk.damage.iter().any(|d| d.damage_type == *t && d.max > 0.0))
+        .collect();
+    if !types.is_empty() {
+        let tstat = |t: &str| sk.stats.get(t);
+        // "All types": INC/MORE cujas fontes estão em TODOS os tipos.
+        let common = |kind: &str| -> Vec<(String, f64)> {
+            let Some(first) = tstat(types[0]) else { return vec![] };
+            first
+                .breakdown
+                .iter()
+                .filter(|c| c.mod_type == kind)
+                .filter(|c| {
+                    types.iter().all(|t| {
+                        tstat(t).is_some_and(|st| st.breakdown.iter().any(|x| x.mod_type == kind && x.source == c.source))
+                    })
+                })
+                .map(|c| (c.source.clone(), c.value))
+                .collect()
         };
-        dmg.push(line(
-            &d.damage_type,
-            &lbl,
-            format!("{}–{}", fmt(d.min), fmt(d.max)),
-            dmg_color(th, &d.damage_type),
-        ));
+        let all_inc: f64 = common("INC").iter().map(|x| x.1).sum();
+        let all_more: f64 = common("MORE").iter().fold(1.0, |m, x| m * (1.0 + x.1 / 100.0));
+        let mut headers: Vec<(SharedString, gpui::Hsla)> = vec![(ui::t("All types").into(), th.ramp_2)];
+        headers.extend(types.iter().map(|t| (SharedString::from(ui::t(t)), dmg_color(th, t))));
+        let cells = |all: String, f: &dyn Fn(&str) -> String| -> Vec<SharedString> {
+            std::iter::once(all.into()).chain(types.iter().map(|t| f(t).into())).collect()
+        };
+        let num = |k: String| s(&k).map(fmt).unwrap_or_default();
+        let rows = vec![
+            TableRow { label: ui::t("Added Min").into(), cells: cells(String::new(), &|t| num(format!("{t}AddedMin"))), strong: false },
+            TableRow { label: ui::t("Added Max").into(), cells: cells(String::new(), &|t| num(format!("{t}AddedMax"))), strong: false },
+            TableRow {
+                label: ui::t("Total Increased").into(),
+                cells: cells(pct(all_inc), &|t| tstat(t).map(|st| pct(inc_of(st) - all_inc)).unwrap_or_default()),
+                strong: false,
+            },
+            TableRow {
+                label: ui::t("Total More").into(),
+                cells: cells(pct((all_more - 1.0) * 100.0), &|t| {
+                    tstat(t).map(|st| pct((more_of(st) / all_more - 1.0) * 100.0)).unwrap_or_default()
+                }),
+                strong: false,
+            },
+            TableRow {
+                label: ui::t("Effective DPS Mod").into(),
+                cells: cells(String::new(), &|t| s(&format!("{t}EffectiveDPSMod")).map(times).unwrap_or_default()),
+                strong: false,
+            },
+            TableRow {
+                label: ui::t("Skill Hit Damage").into(),
+                cells: cells(String::new(), &|t| {
+                    sk.damage
+                        .iter()
+                        .find(|d| d.damage_type == t)
+                        .map(|d| format!("{}–{}", fmt(d.min), fmt(d.max)))
+                        .unwrap_or_default()
+                }),
+                strong: true,
+            },
+        ];
+        card = card.child(section_box(th, ui::t("Skill hit damage"), stat_table(th, &headers, &rows)));
     }
+
+    // ── DAMAGE | ATTACK/CAST RATE | CRITS.
+    let mut dmg = StatColumn::new(ui::t("Damage"));
     for (k, lbl) in [
-        ("AverageHit", ui::t("Average damage per hit")),
-        ("AverageDamage", ui::t("Average damage (with crit)")),
-        ("EffectiveAverageDamage", ui::t("Effective average damage vs enemy")),
-        ("DPS", ui::t("Damage per second (hit)")),
-        ("DPSWithHit", ui::t("DPS with hit chance")),
-        ("EffectiveDPS", ui::t("Effective DPS vs enemy")),
-        ("TotemDPS", ui::t("Total totem DPS")),
+        ("EffectiveAverageDamage", "Skill average hit (vs enemy)"),
+        ("AverageHit", "Average damage per hit"),
+        ("AverageDamage", "Average damage (with crit)"),
+        ("DPS", "Damage per second (hit)"),
+        ("DPSWithHit", "DPS with hit chance"),
+        ("EffectiveDPS", "Effective DPS vs enemy"),
+        ("TotemDPS", "Total totem DPS"),
     ] {
         if let Some(v) = s(k) {
-            dmg.push(line(k, lbl, fmt(v), dps).strong());
+            dmg.push(line(k, ui::t(lbl), fmt(v), dps).strong());
         }
     }
-    for (k, lbl) in [
-        ("DoubleDamageChance", ui::t("Double damage chance")),
-        ("TripleDamageChance", ui::t("Triple damage chance")),
-    ] {
-        if let Some(v) = s(k) {
-            dmg.push(line(k, lbl, format!("{}%", fmt(v)), plain));
+    for (k, lbl) in [("DoubleDamageChance", "Double damage chance"), ("TripleDamageChance", "Triple damage chance")] {
+        if let Some(v) = s(k).filter(|v| *v > 0.0) {
+            dmg.push(line(k, ui::t(lbl), pct(v), plain));
         }
     }
-    if let Some(v) = s("ProjectileCount") {
-        dmg.push(line("ProjectileCount", ui::t("Projectiles"), fmt(v), plain));
-    }
-    // Impale (dano guardado e reaplicado — PoB mostra-o à parte do golpe).
     if let Some(v) = s("ImpaleDPS").filter(|v| *v >= 0.1) {
         dmg.push(line("ImpaleDPS", ui::t("Impale (DPS)"), fmt(v), dmg_color(th, "Physical")));
         if let Some(v) = s("ImpaleChance") {
-            dmg.push(line("ImpaleChance", ui::t("Impale chance"), format!("{}%", fmt(v)), plain));
+            dmg.push(line("ImpaleChance", ui::t("Impale chance"), pct(v), plain));
         }
         if let Some(v) = s("ImpaleStacks") {
             dmg.push(line("ImpaleStacks", ui::t("Impale stacks"), fmt(v), plain));
         }
     }
-
-    // AILMENT: por ailment DPS / chance / duração (os sem dano só chance e
-    // duração), DoT da skill e totais combinados.
-    let mut ail = StatColumn::new("Ailment");
-    for (k, l, c) in [
-        ("Ignite", "Ignite", "Fire"),
-        ("Bleed", "Bleed", "Physical"),
-        ("Poison", "Poison", "Chaos"),
-        ("Shock", "Shock", "Lightning"),
-        ("Freeze", "Freeze", "Cold"),
-        ("Chill", "Chill", "Cold"),
-    ] {
-        let dps_v = s(&format!("{k}DPS")).filter(|v| *v >= 0.1);
-        let ch = s(&format!("{k}Chance"));
-        if dps_v.is_none() && ch.is_none() {
-            continue;
-        }
-        if let Some(v) = dps_v {
-            ail.push(line(&format!("{k}DPS"), &format!("{l} (DPS)"), fmt(v), dmg_color(th, c)));
-        }
-        if let Some(ch) = ch {
-            ail.push(line(
-                &format!("{k}Chance"),
-                &ui::tf("{} chance per hit", &[&l.to_lowercase()]),
-                format!("{}%", fmt(ch)),
-                if dps_v.is_some() { plain } else { dmg_color(th, c) },
-            ));
-        }
-        // Stacks ativos (poison acumula; ignite/bleed só com CanStack).
-        if let Some(st) = s(&format!("{k}Stacks")).filter(|v| (*v - 1.0).abs() > 1e-9) {
-            ail.push(line(&format!("{k}Stacks"), &ui::tf("{} stacks", &[&l]), fmt(st), plain));
-        }
-        if let Some(du) = s(&format!("{k}Duration")) {
-            ail.push(line(
-                &format!("{k}Duration"),
-                &ui::tf("{} duration", &[&l.to_lowercase()]),
-                format!("{}s", fmt(du)),
-                plain,
-            ));
-        }
-    }
     for dt in ["Physical", "Fire", "Cold", "Lightning", "Chaos"] {
         let k = format!("{dt}Dot");
         if let Some(v) = s(&k) {
-            ail.push(line(&k, &ui::tf("{} DoT (per sec)", &[&dt.to_lowercase()]), fmt(v), dmg_color(th, dt)));
+            dmg.push(line(&k, &ui::tf("{} DoT (per sec)", &[&dt]), fmt(v), dmg_color(th, dt)));
         }
     }
     if let Some(v) = s("TotalDot") {
-        ail.push(line("TotalDot", "DoT total", fmt(v), dps));
+        dmg.push(line("TotalDot", ui::t("DoT total"), fmt(v), dps));
     }
     if let Some(v) = s("CombinedDPS") {
-        ail.push(line("CombinedDPS", ui::t("Combined DPS (hits + ailments + DoT)"), fmt(v), dps).strong());
+        dmg.push(line("CombinedDPS", ui::t("Combined DPS (hits + ailments + DoT)"), fmt(v), dps).strong());
     }
     if let Some(v) = s("CombinedAvg") {
-        ail.push(line("CombinedAvg", ui::t("Combined average damage (hit + ailments)"), fmt(v), dps).strong());
+        dmg.push(line("CombinedAvg", ui::t("Combined average damage (hit + ailments)"), fmt(v), dps).strong());
     }
-    card = card.child(stat_columns(th, "gem-dmg", &[dmg, ail]));
 
-    // USAGE | CRITICAL.
-    let mut usage = StatColumn::new(ui::t("Usage"));
-    if let Some(v) = s("Speed") {
+    let mut rate = StatColumn::new(if sk.kind == "attack" { ui::t("Attack rate") } else { ui::t("Cast rate") });
+    if let Some(st) = sk.stats.get("Speed") {
+        let inc = inc_of(st);
+        if inc != 0.0 {
+            rate.push(StatLine::new(if sk.kind == "attack" { ui::t("Inc. attack speed") } else { ui::t("Inc. cast speed") }, pct(inc), plain));
+        }
+        let more = more_of(st);
+        if (more - 1.0).abs() > 1e-9 {
+            rate.push(StatLine::new(if sk.kind == "attack" { ui::t("More attack speed") } else { ui::t("More cast speed") }, pct((more - 1.0) * 100.0), plain));
+        }
         let lbl = if sk.kind == "attack" { ui::t("Attacks per second") } else { ui::t("Casts per second") };
-        usage.push(line("Speed", lbl, fmt(v), plain));
-        if v > 0.0 {
-            usage.push(StatLine::new(ui::t("Time"), format!("{}s", fmt(1.0 / v)), plain));
+        rate.push(line("Speed", lbl, fmt(st.value), plain).strong());
+        if st.value > 0.0 {
+            rate.push(StatLine::new(if sk.kind == "attack" { ui::t("Attack time") } else { ui::t("Cast time") }, format!("{}s", fmt(1.0 / st.value)), plain));
         }
     }
-    // Totens ativos (stat global) nas skills de totem.
-    if s("TotemDPS").is_some() {
-        if let Some(st) = r.stats.get("TotemsSummoned") {
-            usage.push(
-                StatLine::new(ui::t("Totems"), fmt(st.value), plain)
-                    .breakdown(ui::t("Totems"), breakdown_rows(st)),
-            );
-        }
+    if let Some(v) = s("Cooldown") {
+        rate.push(line("Cooldown", ui::t("Skill cooldown"), format!("{}s", fmt(v)), plain));
     }
     if let Some(v) = s("BoltCount") {
-        usage.push(line("BoltCount", ui::t("Bolts"), fmt(v), plain));
+        rate.push(line("BoltCount", ui::t("Bolts"), fmt(v), plain));
     }
     if let Some(v) = s("ReloadTime") {
-        usage.push(line("ReloadTime", ui::t("Reload time"), format!("{}s", fmt(v)), plain));
+        rate.push(line("ReloadTime", ui::t("Reload time"), format!("{}s", fmt(v)), plain));
     }
-    for (k, lbl) in [
-        ("Cooldown", "Cooldown"),
-        ("Duration", ui::t("Duration")),
-        ("DurationSecondary", ui::t("Secondary duration")),
-    ] {
-        if let Some(v) = s(k) {
-            usage.push(line(k, lbl, format!("{}s", fmt(v)), plain));
-        }
-    }
+
     let mut crit = StatColumn::new(ui::t("Critical"));
-    if let Some(v) = s("CritChance") {
-        crit.push(line("CritChance", ui::t("Critical chance"), format!("{}%", fmt(v)), plain));
+    let cc = s("CritChance");
+    if let Some(st) = sk.stats.get("CritChance") {
+        let inc = inc_of(st);
+        if inc != 0.0 {
+            crit.push(StatLine::new(ui::t("Inc. crit chance"), pct(inc), plain));
+        }
+        crit.push(line("CritChance", ui::t("Critical chance"), pct(st.value), plain).strong());
     }
     if let Some(v) = s("CritMultiplier") {
-        crit.push(line("CritMultiplier", ui::t("Critical multiplier"), format!("{}%", fmt(v)), plain));
+        // O EP guarda o bónus em % (371 = ×4.71, como o PoB mostra).
+        let m = 1.0 + v / 100.0;
+        crit.push(line("CritMultiplier", ui::t("Critical multiplier"), times(m), plain));
+        if let Some(c) = cc {
+            crit.push(StatLine::new(ui::t("Crit effect mod"), times(1.0 + c / 100.0 * (m - 1.0)), plain));
+        }
     }
-    card = card.child(stat_columns(th, "gem-use", &[usage, crit]));
+    card = card.child(stat_columns(th, "gem-dmg", &[dmg, rate, crit]));
 
-    // ACCURACY | COST & RESERVATION.
+    // ── AILMENTS: uma secção por ailment com dano (como o PoB) + os sem dano.
+    let mut ail_cols: Vec<StatColumn> = Vec::new();
+    for (k, c) in [("Ignite", "Fire"), ("Bleed", "Physical"), ("Poison", "Chaos")] {
+        let Some(dv) = s(&format!("{k}DPS")).filter(|v| *v >= 0.1) else { continue };
+        let mut col = StatColumn::new(ui::t(k));
+        let col_c = dmg_color(th, c);
+        if let Some(v) = s(&format!("{k}Chance")) {
+            col.push(line(&format!("{k}Chance"), &ui::tf("Chance to {}", &[&k]), pct(v), plain));
+        }
+        if let Some(v) = s(&format!("{k}Stacks")) {
+            col.push(line(&format!("{k}Stacks"), &ui::tf("{} stacks", &[&k]), fmt(v), plain));
+        }
+        if let Some(v) = s(&format!("{k}SourceDamage")) {
+            col.push(line(&format!("{k}SourceDamage"), ui::t("Source damage"), fmt(v), plain));
+        }
+        if let Some(v) = s(&format!("{k}DotMulti")) {
+            col.push(line(&format!("{k}DotMulti"), ui::t("Eff. DoT multi"), times(v), plain));
+        }
+        if let Some(v) = s(&format!("{k}EffectiveDPSMod")) {
+            col.push(line(&format!("{k}EffectiveDPSMod"), ui::t("Effective DPS Mod"), times(v), plain));
+        }
+        col.push(line(&format!("{k}DPS"), &ui::tf("{} DPS", &[&k]), fmt(dv), col_c).strong());
+        if let Some(v) = s(&format!("{k}Duration")) {
+            col.push(line(&format!("{k}Duration"), &ui::tf("{} duration", &[&k]), format!("{}s", fmt(v)), plain));
+        }
+        if let Some(v) = s(&format!("{k}DamagePerInstance")) {
+            col.push(line(&format!("{k}DamagePerInstance"), &ui::tf("Damage per {}", &[&k]), fmt(v), col_c));
+        }
+        ail_cols.push(col);
+    }
+    let mut nd = StatColumn::new(ui::t("Non-damaging ailments"));
+    for (k, c) in [("Chill", "Cold"), ("Freeze", "Cold"), ("Shock", "Lightning")] {
+        if let Some(v) = s(&format!("{k}Chance")) {
+            nd.push(line(&format!("{k}Chance"), &ui::tf("Chance to {}", &[&k]), pct(v), dmg_color(th, c)));
+        }
+        if let Some(v) = s(&format!("{k}Duration")) {
+            nd.push(line(&format!("{k}Duration"), &ui::tf("{} duration", &[&k]), format!("{}s", fmt(v)), plain));
+        }
+    }
+    ail_cols.push(nd);
+    for chunk in ail_cols.chunks(3) {
+        card = card.child(stat_columns(th, &format!("gem-ail-{}", chunk[0].title), chunk));
+    }
+
+    // ── SKILL TYPE-SPECIFIC | ACCURACY | COST & RESERVATION.
+    let mut spec = StatColumn::new(ui::t("Skill type-specific"));
+    spec.push(StatLine::new(ui::t("Gem level"), sk.level.to_string(), plain));
+    if sk.quality > 0 {
+        spec.push(StatLine::new(ui::t("Gem quality"), format!("{}%", sk.quality), plain));
+    }
+    for (k, lbl) in [("Duration", "Duration"), ("DurationSecondary", "Secondary duration")] {
+        if let Some(v) = s(k) {
+            spec.push(line(k, ui::t(lbl), format!("{}s", fmt(v)), plain));
+        }
+    }
+    if let Some(v) = s("ProjectileCount") {
+        spec.push(line("ProjectileCount", ui::t("Projectiles"), fmt(v), plain));
+    }
+    if s("TotemDPS").is_some() {
+        if let Some(st) = r.stats.get("TotemsSummoned") {
+            spec.push(StatLine::new(ui::t("Totems"), fmt(st.value), plain).breakdown(ui::t("Totems"), breakdown_rows(st)));
+        }
+    }
     let mut acc = StatColumn::new(ui::t("Accuracy"));
     if let Some(v) = s("Accuracy") {
         acc.push(line("Accuracy", ui::t("Accuracy"), fmt(v), plain));
     }
     if let Some(v) = s("HitChance") {
-        acc.push(line("HitChance", ui::t("Hit chance"), format!("{}%", fmt(v)), plain));
+        acc.push(line("HitChance", ui::t("Hit chance"), pct(v), plain));
     }
     let mut cost = StatColumn::new(ui::t("Cost & reservation"));
     let mut ck: Vec<&String> = sk.stats.keys().filter(|k| k.starts_with("Cost")).collect();
@@ -719,19 +819,19 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             cost.push(line(k, &ui::tf("Cost ({})", &[&&k[4..]]), fmt(v), plain));
         }
     }
-    for (k, lbl, pct) in [
-        ("ReservationMana", ui::t("Mana reservation"), false),
-        ("ReservationManaPercent", ui::t("Mana reservation"), true),
-        ("ReservationSpirit", ui::t("Spirit reservation"), false),
-        ("ReservationSpiritPercent", ui::t("Spirit reservation"), true),
-        ("ReservationLife", ui::t("Life reservation"), false),
-        ("ReservationLifePercent", ui::t("Life reservation"), true),
+    for (k, lbl, is_pct) in [
+        ("ReservationMana", "Mana reservation", false),
+        ("ReservationManaPercent", "Mana reservation", true),
+        ("ReservationSpirit", "Spirit reservation", false),
+        ("ReservationSpiritPercent", "Spirit reservation", true),
+        ("ReservationLife", "Life reservation", false),
+        ("ReservationLifePercent", "Life reservation", true),
     ] {
         if let Some(v) = s(k) {
-            cost.push(line(k, lbl, if pct { format!("{}%", fmt(v)) } else { fmt(v) }, plain));
+            cost.push(line(k, ui::t(lbl), if is_pct { pct(v) } else { fmt(v) }, plain));
         }
     }
-    card = card.child(stat_columns(th, "gem-acc", &[acc, cost]));
+    card = card.child(stat_columns(th, "gem-spec", &[spec, acc, cost]));
 
     // Notas.
     for n in &sk.notes {
