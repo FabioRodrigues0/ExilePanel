@@ -1524,22 +1524,30 @@ pub fn render(
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     // ── Coluna esquerda: pilha de skills ───────────────────────────────────
+    // Cabeçalho fixo (título + selector Default/Duplicar): fica no topo; só a
+    // lista de skills por baixo faz scroll.
+    let left_head = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .pt_3()
+        .pb_2()
+        .border_b_1()
+        .border_color(th.line_0)
+        .child(div().text_color(th.c_rare).font_family(FONT).text_size(px(20.0)).child(ui::t("Gems")))
+        .child(crate::items_screen::set_bar(th, sets, cx));
     let mut left = div()
         .id("gems-list")
         .flex()
         .flex_col()
         .gap_2()
         .p_3()
-        .w(px(330.0))
-        .flex_shrink_0()
-        .h_full()
+        .flex_1()
+        .min_h_0()
         .overflow_y_scroll()
-        .border_r_1()
-        .border_color(th.line_1)
         .font_family(FONT)
-        .text_color(th.fg_0)
-        .child(div().text_color(th.c_rare).font_family(FONT).text_size(px(20.0)).pb_1().child(ui::t("Gems")))
-        .child(crate::items_screen::set_bar(th, sets, cx));
+        .text_color(th.fg_0);
 
     if active.is_none() {
         left = left.child(
@@ -1832,7 +1840,20 @@ pub fn render(
         .id("gems-screen")
         .flex()
         .size_full()
-        .child(left)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w(px(330.0))
+                .flex_shrink_0()
+                .h_full()
+                .border_r_1()
+                .border_color(th.line_1)
+                .font_family(FONT)
+                .text_color(th.fg_0)
+                .child(left_head)
+                .child(left),
+        )
         .child(right)
         .into_any_element()
 }
