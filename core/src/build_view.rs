@@ -498,3 +498,26 @@ mod tests {
         assert_eq!(gems(&c, "poe1", "Hero").unwrap()[0].gems[0].level, 20);
     }
 }
+
+/// Cor/atributo de cada gem pelo `granted_effect_id` (coluna `skills.color`
+/// do Admin, = `color` do grantedEffect do PoB): 1 STR, 2 DEX, 3 INT,
+/// 4 branca. Genérico — vale para activas e supports.
+pub fn gem_colors(
+    game_db: &rusqlite::Connection,
+    game: &str,
+    geids: &[String],
+) -> std::collections::HashMap<String, i64> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut st) = game_db.prepare_cached("SELECT color FROM skills WHERE game = ?1 AND granted_effect_id = ?2") else {
+        return out;
+    };
+    for g in geids {
+        if out.contains_key(g) {
+            continue;
+        }
+        if let Ok(Some(c)) = st.query_row(rusqlite::params![game, g], |r| r.get::<_, Option<i64>>(0)) {
+            out.insert(g.clone(), c);
+        }
+    }
+    out
+}

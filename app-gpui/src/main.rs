@@ -240,6 +240,11 @@ struct ExileApp {
     vc_sets: Option<Vec<(String, bool)>>,
     vc_gem_groups: Option<Vec<core::build_view::GemGroup>>,
     vc_gem_icons: Option<HashMap<String, String>>,
+    /// Cor/atributo das gems (granted_effect_id → skills.color), por personagem.
+    vc_gem_colors: Option<HashMap<String, i64>>,
+    /// Gems: candidata em hover no select de troca de cada support
+    /// (chave `group:position` → nome, delta, %), p/ o delta no fim da linha.
+    pub(crate) support_swap_hover: HashMap<String, (String, f64, f64)>,
     vc_jewel_rows: Option<Vec<core::account::jewel_edit::JewelSocketRow>>,
     /// Árvores já carregadas, por personagem (a corrente não está aqui).
     tree_cache: HashMap<String, passive_tree::PassiveTree>,
@@ -1280,6 +1285,8 @@ impl ExileApp {
             vc_sets: None,
             vc_gem_groups: None,
             vc_gem_icons: None,
+            vc_gem_colors: None,
+            support_swap_hover: HashMap::new(),
             vc_jewel_rows: None,
             tree_cache: HashMap::new(),
             tree_loading: false,
@@ -3604,6 +3611,7 @@ impl ExileApp {
         self.vc_sets = None;
         self.vc_gem_groups = None;
         self.vc_gem_icons = None;
+        self.vc_gem_colors = None;
         self.vc_jewel_rows = None;
     }
 
@@ -3668,6 +3676,23 @@ impl ExileApp {
             self.vc_gem_icons = Some(v);
         }
         self.vc_gem_icons.as_ref().unwrap()
+    }
+
+    fn view_gem_colors(&mut self, active: &Option<String>, groups: &[core::build_view::GemGroup]) -> HashMap<String, i64> {
+        self.sync_view_char(active);
+        if self.vc_gem_colors.is_none() {
+            let geids: Vec<String> = groups
+                .iter()
+                .flat_map(|g| g.gems.iter())
+                .filter_map(|x| x.granted_effect_id.clone())
+                .collect();
+            let game = auth::game();
+            let v = self
+                .with_dbs(|_, gdb| core::build_view::gem_colors(gdb, &game, &geids))
+                .unwrap_or_default();
+            self.vc_gem_colors = Some(v);
+        }
+        self.vc_gem_colors.clone().unwrap_or_default()
     }
 
     fn view_jewel_rows(
@@ -5505,6 +5530,27 @@ impl Render for ExileApp {
                     .is_some_and(|(c, _)| Some(c.as_str()) == active.as_deref());
                 let gem_icons = self.view_gem_icons(&active).clone();
                 let sets = self.view_sets(&active).to_vec();
+                let gem_colors = self.view_gem_colors(&active, &groups);
+                // Fim de linha de cada support do card seleccionado: contribuição
+                // da actual (pedida em fundo, idempotente) + delta em hover.
+                let mut row_info: HashMap<String, gems_screen::SupportRowInfo> = HashMap::new();
+                if let Some((sg, sap)) = selected {
+                    let sups: Vec<core::build_view::GemView> = groups
+                        .iter()
+                        .find(|g| g.group == sg && g.active_position == sap)
+                        .map(|g| g.supports().cloned().collect())
+                        .unwrap_or_default();
+                    for sup in sups {
+                        let own = sup.item_id.as_ref().and_then(|id| {
+                            let key = format!("support:{id}");
+                            self.start_contrib(key.clone(), cx);
+                            self.contrib_state(&key)
+                        });
+                        let key = format!("{}:{}", sup.group, sup.position);
+                        let hover = self.support_swap_hover.get(&key).cloned();
+                        row_info.insert(key, gems_screen::SupportRowInfo { own, hover });
+                    }
+                }
                 gems_screen::render(
                     &self.theme,
                     &self.settings.game,
@@ -5517,6 +5563,8 @@ impl Render for ExileApp {
                     &groups,
                     &gem_icons,
                     &sets,
+                    &gem_colors,
+                    &row_info,
                     cx,
                 )
                 .into_any_element()

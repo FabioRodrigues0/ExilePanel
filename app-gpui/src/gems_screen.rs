@@ -593,6 +593,16 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     if let Some(v) = s("ProjectileCount") {
         dmg.push(line("ProjectileCount", ui::t("Projectiles"), fmt(v), plain));
     }
+    // Impale (dano guardado e reaplicado — PoB mostra-o à parte do golpe).
+    if let Some(v) = s("ImpaleDPS").filter(|v| *v >= 0.1) {
+        dmg.push(line("ImpaleDPS", ui::t("Impale (DPS)"), fmt(v), dmg_color(th, "Physical")));
+        if let Some(v) = s("ImpaleChance") {
+            dmg.push(line("ImpaleChance", ui::t("Impale chance"), format!("{}%", fmt(v)), plain));
+        }
+        if let Some(v) = s("ImpaleStacks") {
+            dmg.push(line("ImpaleStacks", ui::t("Impale stacks"), fmt(v), plain));
+        }
+    }
 
     // AILMENT: por ailment DPS / chance / duração (os sem dano só chance e
     // duração), DoT da skill e totais combinados.
@@ -620,6 +630,10 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
                 format!("{}%", fmt(ch)),
                 if dps_v.is_some() { plain } else { dmg_color(th, c) },
             ));
+        }
+        // Stacks ativos (poison acumula; ignite/bleed só com CanStack).
+        if let Some(st) = s(&format!("{k}Stacks")).filter(|v| (*v - 1.0).abs() > 1e-9) {
+            ail.push(line(&format!("{k}Stacks"), &ui::tf("{} stacks", &[&l]), fmt(st), plain));
         }
         if let Some(du) = s(&format!("{k}Duration")) {
             ail.push(line(
@@ -655,6 +669,21 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         if v > 0.0 {
             usage.push(StatLine::new(ui::t("Time"), format!("{}s", fmt(1.0 / v)), plain));
         }
+    }
+    // Totens ativos (stat global) nas skills de totem.
+    if s("TotemDPS").is_some() {
+        if let Some(st) = r.stats.get("TotemsSummoned") {
+            usage.push(
+                StatLine::new(ui::t("Totems"), fmt(st.value), plain)
+                    .breakdown(ui::t("Totems"), breakdown_rows(st)),
+            );
+        }
+    }
+    if let Some(v) = s("BoltCount") {
+        usage.push(line("BoltCount", ui::t("Bolts"), fmt(v), plain));
+    }
+    if let Some(v) = s("ReloadTime") {
+        usage.push(line("ReloadTime", ui::t("Reload time"), format!("{}s", fmt(v)), plain));
     }
     for (k, lbl) in [
         ("Cooldown", "Cooldown"),
@@ -759,6 +788,63 @@ fn fmt_delta(d: f64, pct: f64) -> String {
         format!("{sign}{d:.0} ({sign}{pct:.1}%)")
     } else {
         format!("{sign}{d:.0}")
+    }
+}
+
+/// O que se mostra no fim da linha de cada support (preparado pelo ExileApp
+/// fora do render): quanto a support actual dá (contribuição) e, com o select
+/// aberto, o delta da candidata em hover vs a actual.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SupportRowInfo {
+    pub own: Option<ui::ContribState>,
+    pub hover: Option<(String, f64, f64)>,
+}
+
+/// Cor do atributo da gem (`skills.color`: 1 STR, 2 DEX, 3 INT), como no PoE.
+pub(crate) fn attr_color(th: &Theme, color: Option<i64>) -> gpui::Hsla {
+    match color {
+        Some(1) => th.c_str,
+        Some(2) => th.c_dex,
+        Some(3) => th.c_int,
+        _ => th.fg_0,
+    }
+}
+
+/// Stat de DPS de referência de uma lista de deltas (contribuição).
+fn headline_delta(entries: &[ui::ContribEntry]) -> Option<&ui::ContribEntry> {
+    ["CombinedDPS", "TotalDPS", "EffectiveDPS", "DPS", "CombinedAvg", "AverageDamage"]
+        .iter()
+        .find_map(|k| entries.iter().find(|e| e.stat == *k))
+        .or_else(|| entries.first())
+}
+
+/// Fim da linha da support: delta da candidata em hover, ou o que a actual dá.
+fn support_delta_el(th: &Theme, info: Option<&SupportRowInfo>) -> AnyElement {
+    let small = |txt: String, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .text_right()
+            .whitespace_nowrap()
+            .text_color(color)
+            .font_family(FONT)
+            .text_size(px(12.0))
+            .child(SharedString::from(txt))
+            .into_any_element()
+    };
+    let sign_color = |d: f64| if d > 0.0 { th.ok } else if d < 0.0 { th.bad } else { th.ramp_3 };
+    let Some(info) = info else {
+        return small(String::new(), th.ramp_3);
+    };
+    if let Some((name, d, pct)) = &info.hover {
+        return small(ui::tf("{} vs current: {}", &[name, &fmt_delta(*d, *pct)]), sign_color(*d));
+    }
+    match &info.own {
+        Some(ui::ContribState::Pending) => small(ui::t("Contribution…").to_string(), th.ramp_3),
+        Some(ui::ContribState::Ready(e)) => match headline_delta(e) {
+            Some(x) => small(ui::tf("gives {}", &[&fmt_delta(x.delta, x.pct)]), sign_color(x.delta)),
+            None => small(ui::t("no measurable effect").to_string(), th.ramp_3),
+        },
+        _ => small(String::new(), th.ramp_3),
     }
 }
 
@@ -966,6 +1052,7 @@ pub(crate) fn sync_support_swap_selects(
                         });
                         app.cancel_support_cand();
                         app.support_swap_selects_fp.clear();
+                        app.support_swap_hover.remove(&swap_select_key(group, position));
                     }
                     SelectEvent::Hovered(Some(option_id)) => {
                         // Actual = support neste (group, position), capturado na
@@ -1002,6 +1089,19 @@ pub(crate) fn sync_support_swap_selects(
                             }
                             _ => None,
                         };
+                        // Delta da candidata vs a actual → fim da linha da support.
+                        match c {
+                            Some(x) => {
+                                app.support_swap_hover.insert(
+                                    swap_select_key(group, position),
+                                    (x.name.clone(), x.delta, x.pct),
+                                );
+                            }
+                            None => {
+                                app.support_swap_hover.remove(&swap_select_key(group, position));
+                            }
+                        }
+                        cx.notify();
                         let opt_label = c
                             .map(|x| x.name.clone())
                             .unwrap_or_else(|| option_id.clone());
@@ -1017,7 +1117,11 @@ pub(crate) fn sync_support_swap_selects(
                             cx,
                         );
                     }
-                    SelectEvent::Hovered(None) => {}
+                    SelectEvent::Hovered(None) => {
+                        if app.support_swap_hover.remove(&swap_select_key(group, position)).is_some() {
+                            cx.notify();
+                        }
+                    }
                 }
             })
             .detach();
@@ -1036,6 +1140,8 @@ fn edit_panel(
     cand: &SupportCandState,
     has_snap: bool,
     swap_selects: &HashMap<String, Entity<Select>>,
+    colors: &HashMap<String, i64>,
+    row_info: &HashMap<String, SupportRowInfo>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let g = groups
@@ -1104,18 +1210,33 @@ fn edit_panel(
                 }),
             );
 
+        // Nome na cor do atributo (STR/DEX/INT, dos dados da gem); o select
+        // de troca ocupa ~1/3 e o delta fica no fim da linha.
+        let color = attr_color(th, s.granted_effect_id.as_ref().and_then(|g| colors.get(g)).copied());
+        row = row.child(
+            div()
+                .w(px(10.0))
+                .h(px(10.0))
+                .flex_none()
+                .rounded_full()
+                .bg(color),
+        );
         if let Some(sel) = swap_selects.get(&key).cloned() {
-            row = row.child(div().flex_1().min_w(px(140.0)).child(sel));
+            row = row.child(div().w_1_3().min_w(px(140.0)).flex_none().text_color(color).child(sel));
         } else {
             row = row.child(
                 div()
-                    .flex_1()
-                    .text_color(th.fg_0)
+                    .w_1_3()
+                    .min_w(px(140.0))
+                    .flex_none()
+                    .text_color(color)
                     .font_family(FONT)
                     .text_size(px(12.0))
                     .child(SharedString::from(s.name.clone())),
             );
         }
+        row = row
+            .child(div().flex_1().flex().justify_end().child(support_delta_el(th, row_info.get(&key))));
         row = row.child(action_btn(
             cx,
             th,
@@ -1291,6 +1412,8 @@ pub fn render(
     groups: &[GemGroup],
     gem_ico_map: &HashMap<String, String>,
     sets: &[(String, bool)],
+    colors: &HashMap<String, i64>,
+    row_info: &HashMap<String, SupportRowInfo>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     // ── Coluna esquerda: pilha de skills ───────────────────────────────────
@@ -1344,7 +1467,17 @@ pub fn render(
             .gap_2()
             .child(with_gem_tip(
                 format!("gt-main-{i}"),
-                gem_ico(th, &main.name, gem_ico_map.get(&main.name).map(String::as_str), 30.0, th.c_gem),
+                gem_ico(
+                    th,
+                    &main.name,
+                    gem_ico_map.get(&main.name).map(String::as_str),
+                    30.0,
+                    main.granted_effect_id
+                        .as_ref()
+                        .and_then(|g| colors.get(g))
+                        .map(|c| attr_color(th, Some(*c)))
+                        .unwrap_or(th.c_gem),
+                ),
                 game.to_string(),
                 main.name.clone(),
                 lvl,
@@ -1476,7 +1609,9 @@ pub fn render(
             for (j, s) in supports.into_iter().enumerate() {
                 let nm = s.name.clone();
                 let url = gem_ico_map.get(&nm).map(String::as_str);
-                let bcol = if s.corrupted { th.bad } else { th.line_0 };
+                // Borda na cor do atributo (STR/DEX/INT); corrompida = vermelho de erro.
+                let attr = attr_color(th, s.granted_effect_id.as_ref().and_then(|g| colors.get(g)).copied());
+                let bcol = if s.corrupted { th.bad } else { attr };
                 let ico = gem_ico(th, &nm, url, 24.0, bcol);
                 let tip = with_gem_tip(
                     format!("gt-{i}-{j}"),
@@ -1545,6 +1680,8 @@ pub fn render(
             cand,
             has_snap,
             swap_selects,
+            colors,
+            row_info,
             cx,
         ));
         let detail = match calc {

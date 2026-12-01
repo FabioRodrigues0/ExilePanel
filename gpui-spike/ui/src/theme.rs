@@ -38,6 +38,10 @@ pub struct Theme {
     pub c_magic: Hsla,
     pub c_normal: Hsla,
     pub c_gem: Hsla,
+    /// Atributos (cor das gems no PoE): STR vermelho, DEX verde, INT azul.
+    pub c_str: Hsla,
+    pub c_dex: Hsla,
+    pub c_int: Hsla,
     pub c_currency: Hsla,
     /// Fundo translúcido do painel de overlay (sobre o jogo).
     pub panel_bg: Hsla,
@@ -76,6 +80,9 @@ impl Theme {
             c_magic: c(0x8a8aff),
             c_normal: c(0xe0ddd6),
             c_gem: c(0x1ba29b),
+            c_str: c(0xc94a4a),
+            c_dex: c(0x5fb14d),
+            c_int: c(0x5b8bd9),
             c_currency: c(0xc9a86a),
             panel_bg: rgba(0x1c1a18f2).into(),
         }
