@@ -3618,10 +3618,73 @@ fn skill(
                     format!("{ail}Chance"),
                     Stat { value: round2(chance), breakdown: db.breakdown_c(&[&format!("{ail}Chance")], cfg) },
                 );
+                let mut dur_bd = vec![Contribution {
+                    source: format!("Duração base de {ail}"),
+                    mod_type: "BASE".into(),
+                    value: dur_base,
+                }];
+                dur_bd.extend(db.breakdown_c(&dur_names, dot_cfg));
                 stats.insert(
                     format!("{ail}Duration"),
-                    Stat { value: round2(dur), breakdown: vec![] },
+                    Stat { value: round2(dur), breakdown: dur_bd },
                 );
+            }
+
+            // Ailments sem dano (CalcOffence "elemental ailments"): Shock e
+            // Freeze por chance (`Enemy{ail}Chance`; críticos aplicam sempre,
+            // salvo `CritsDontAlways{ail}`), Chill em qualquer golpe que o
+            // possa causar. Tipos: os por omissão (Lightning → Shock, Cold →
+            // Freeze/Chill) + `{t}Can{ail}`, menos `{t}Cannot{ail}` — as mesmas
+            // flags genéricas dos ailments com dano (ModDb e da skill).
+            for (ail, default_t) in [("Shock", "Lightning"), ("Freeze", "Cold"), ("Chill", "Cold")] {
+                let fl = |n: &str| flags_set.contains(n) || db.flag(n, cfg);
+                if fl(&format!("Cannot{ail}")) {
+                    continue;
+                }
+                let types: Vec<&str> = type_avgs
+                    .iter()
+                    .filter(|(t, avg, _)| *avg > 0. && !fl(&format!("DealNo{t}")))
+                    .map(|(t, _, _)| *t)
+                    .filter(|t| {
+                        if *t == default_t {
+                            !fl(&format!("{t}Cannot{ail}"))
+                        } else {
+                            fl(&format!("{t}Can{ail}")) || fl(&format!("Can{ail}"))
+                        }
+                    })
+                    .collect();
+                if types.is_empty() {
+                    continue;
+                }
+                let chance_names = [format!("Enemy{ail}Chance")];
+                let cn: Vec<&str> = chance_names.iter().map(String::as_str).collect();
+                let (chance, chance_bd) = if ail == "Chill" {
+                    (100., vec![Contribution { source: format!("Golpes de {} causam sempre Chill", types.join("/")), mod_type: "BASE".into(), value: 100. }])
+                } else {
+                    let base = db.sum_c("BASE", &cn, cfg).clamp(0., 100.);
+                    let on_crit = if fl(&format!("CritsDontAlways{ail}")) { base } else { 100. };
+                    let total = base * (1. - cc) + on_crit * cc;
+                    let mut bd = db.breakdown_c(&cn, cfg);
+                    if on_crit > base && cc > 0. {
+                        bd.push(Contribution { source: format!("Críticos ({}%) aplicam sempre", round2(cc * 100.)), mod_type: "BASE".into(), value: (on_crit - base) * cc });
+                    }
+                    (total, bd)
+                };
+                if chance <= 0. {
+                    continue;
+                }
+                stats.insert(format!("{ail}Chance"), Stat { value: round2(chance), breakdown: chance_bd });
+                // Freeze: a duração depende do dano vs. limiar de ailment do
+                // inimigo (ainda não modelado) — só a chance.
+                if ail != "Freeze" {
+                    let base = c.misc.get(&format!("{ail}DurationBase")).copied().unwrap_or(2.);
+                    let n1 = format!("Enemy{ail}Duration");
+                    let names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", "EnemyElementalAilmentDuration"];
+                    let dur = base * modv(&names, cfg).max(0.);
+                    let mut bd = vec![Contribution { source: format!("Duração base de {ail}"), mod_type: "BASE".into(), value: base }];
+                    bd.extend(db.breakdown_c(&names, cfg));
+                    stats.insert(format!("{ail}Duration"), Stat { value: round2(dur), breakdown: bd });
+                }
             }
         }
     }

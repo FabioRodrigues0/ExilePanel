@@ -13,7 +13,8 @@ use core::calc::{skills::SkillOut, CalcResult};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, SharedString};
 use std::collections::HashMap;
 use ui::theme::Theme;
-use ui::{Select, SelectEvent, SelectOption, FONT};
+use crate::overview_screen::breakdown_rows;
+use ui::{stat_columns, Select, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
 
 pub(crate) fn load_groups(active: &Option<String>) -> Vec<GemGroup> {
     let Some(name) = active else {
@@ -457,45 +458,6 @@ fn dmg_color(th: &Theme, dt: &str) -> gpui::Hsla {
     }
 }
 
-/// Linha stat: rótulo e valor alinhados horizontalmente para leitura fácil.
-fn row(th: &Theme, label: &str, value: String, color: gpui::Hsla, strong: bool) -> AnyElement {
-    div()
-        .flex()
-        .items_baseline()
-        .gap_1()
-        .py_0p5()
-        .child(
-            div()
-                .text_color(th.ramp_2)
-                .font_family(FONT)
-                .text_size(px(12.0))
-                .child(SharedString::from(label.to_string())),
-        )
-        .child(
-            div()
-                .text_color(color)
-                .font_family(FONT)
-                .text_size(px(if strong { 13.0 } else { 12.0 }))
-                .child(SharedString::from(value)),
-        )
-        .into_any_element()
-}
-
-/// Cabeçalho de secção (DAMAGE, AILMENTS…) — com divisória em cima p/ separar.
-fn head(th: &Theme, title: &str) -> AnyElement {
-    div()
-        .mt_2()
-        .pt_1()
-        .pb_0p5()
-        .border_t_1()
-        .border_color(th.line_0)
-        .text_color(th.ramp_3)
-        .font_family(FONT)
-        .text_size(px(10.0))
-        .child(SharedString::from(title.to_uppercase()))
-        .into_any_element()
-}
-
 /// Detalhe de dano da skill selecionada (card à direita) — secções como no jogo/
 /// PoB (portado do calculator do Tauri).
 fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>) -> AnyElement {
@@ -567,145 +529,116 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             .child(SharedString::from(meta)),
     );
 
-    // Secção helper: só adiciona se tiver linhas.
-    let mut push_section = |card: gpui::Div, title: &str, rows: Vec<AnyElement>| -> gpui::Div {
-        if rows.is_empty() {
-            return card;
+    // Linha com o breakdown do stat (de onde vem: base, flat, conversão,
+    // increased/more) no tooltip, quando o cálculo o tem.
+    let line = |k: &str, label: &str, value: String, color: gpui::Hsla| -> StatLine {
+        let l = StatLine::new(label.to_string(), value, color);
+        match sk.stats.get(k) {
+            Some(st) if !st.breakdown.is_empty() => l.breakdown(format!("{label} ({k})"), breakdown_rows(st)),
+            _ => l,
         }
-        let mut c = card.child(head(th, title));
-        for r in rows {
-            c = c.child(r);
-        }
-        c
     };
 
-    // DAMAGE.
-    let mut dmg_rows: Vec<AnyElement> = Vec::new();
-    for (k, lbl) in [
-        ("DPS", "Dano por segundo (golpe)"),
-        ("DPSWithHit", "DPS com chance de acerto"),
-        ("AverageDamage", "Dano médio (com crit)"),
-        ("EffectiveDPS", "DPS efetivo vs inimigo"),
-        ("EffectiveAverageDamage", "Dano médio efetivo vs inimigo"),
-        ("TotemDPS", "DPS total de totens"),
-        ("AverageHit", "Dano médio por golpe"),
-    ] {
-        if let Some(v) = s(k) {
-            dmg_rows.push(row(th, lbl, fmt(v), dps, true));
-        }
-    }
+    // DAMAGE: golpe por tipo (min–max, breakdown do tipo) + DPS/totais.
+    let mut dmg = StatColumn::new("Damage");
     for d in &sk.damage {
         let lbl = if d.damage_type == "Chaos" {
             "Dano de Chaos".to_string()
         } else {
             format!("Dano {}", d.damage_type.to_lowercase())
         };
-        dmg_rows.push(row(
-            th,
+        dmg.push(line(
+            &d.damage_type,
             &lbl,
             format!("{}–{}", fmt(d.min), fmt(d.max)),
             dmg_color(th, &d.damage_type),
-            false,
         ));
+    }
+    for (k, lbl) in [
+        ("AverageHit", "Dano médio por golpe"),
+        ("AverageDamage", "Dano médio (com crit)"),
+        ("EffectiveAverageDamage", "Dano médio efetivo vs inimigo"),
+        ("DPS", "Dano por segundo (golpe)"),
+        ("DPSWithHit", "DPS com chance de acerto"),
+        ("EffectiveDPS", "DPS efetivo vs inimigo"),
+        ("TotemDPS", "DPS total de totens"),
+    ] {
+        if let Some(v) = s(k) {
+            dmg.push(line(k, lbl, fmt(v), dps).strong());
+        }
     }
     for (k, lbl) in [
         ("DoubleDamageChance", "Chance de dano duplo"),
         ("TripleDamageChance", "Chance de dano triplo"),
     ] {
         if let Some(v) = s(k) {
-            dmg_rows.push(row(th, lbl, format!("{}%", fmt(v)), plain, false));
+            dmg.push(line(k, lbl, format!("{}%", fmt(v)), plain));
         }
     }
     if let Some(v) = s("ProjectileCount") {
-        dmg_rows.push(row(th, "Projéteis", fmt(v), plain, false));
+        dmg.push(line("ProjectileCount", "Projéteis", fmt(v), plain));
     }
-    card = push_section(card, "Damage", dmg_rows);
 
-    // AILMENTS & DOT.
-    let mut ail: Vec<AnyElement> = Vec::new();
+    // AILMENT: por ailment DPS / chance / duração (os sem dano só chance e
+    // duração), DoT da skill e totais combinados.
+    let mut ail = StatColumn::new("Ailment");
     for (k, l, c) in [
+        ("Ignite", "Ignite", "Fire"),
         ("Bleed", "Bleed", "Physical"),
         ("Poison", "Poison", "Chaos"),
-        ("Ignite", "Ignite", "Fire"),
+        ("Shock", "Shock", "Lightning"),
+        ("Freeze", "Freeze", "Cold"),
+        ("Chill", "Chill", "Cold"),
     ] {
-        if let Some(v) = s(&format!("{k}DPS")).filter(|v| *v >= 0.1) {
-            ail.push(row(
-                th,
-                &format!("{l} (DPS)"),
-                fmt(v),
-                dmg_color(th, c),
-                false,
+        let dps_v = s(&format!("{k}DPS")).filter(|v| *v >= 0.1);
+        let ch = s(&format!("{k}Chance"));
+        if dps_v.is_none() && ch.is_none() {
+            continue;
+        }
+        if let Some(v) = dps_v {
+            ail.push(line(&format!("{k}DPS"), &format!("{l} (DPS)"), fmt(v), dmg_color(th, c)));
+        }
+        if let Some(ch) = ch {
+            ail.push(line(
+                &format!("{k}Chance"),
+                &format!("Chance de {} por golpe", l.to_lowercase()),
+                format!("{}%", fmt(ch)),
+                if dps_v.is_some() { plain } else { dmg_color(th, c) },
             ));
-            if let Some(ch) = s(&format!("{k}Chance")) {
-                ail.push(row(
-                    th,
-                    &format!("Chance de {} por golpe", l.to_lowercase()),
-                    format!("{}%", fmt(ch)),
-                    plain,
-                    false,
-                ));
-            }
-            if let Some(du) = s(&format!("{k}Duration")) {
-                ail.push(row(
-                    th,
-                    &format!("Duração de {}", l.to_lowercase()),
-                    format!("{}s", fmt(du)),
-                    plain,
-                    false,
-                ));
-            }
+        }
+        if let Some(du) = s(&format!("{k}Duration")) {
+            ail.push(line(
+                &format!("{k}Duration"),
+                &format!("Duração de {}", l.to_lowercase()),
+                format!("{}s", fmt(du)),
+                plain,
+            ));
         }
     }
     for dt in ["Physical", "Fire", "Cold", "Lightning", "Chaos"] {
-        if let Some(v) = s(&format!("{dt}Dot")) {
-            ail.push(row(
-                th,
-                &format!("DoT {} (por seg)", dt.to_lowercase()),
-                fmt(v),
-                dmg_color(th, dt),
-                false,
-            ));
+        let k = format!("{dt}Dot");
+        if let Some(v) = s(&k) {
+            ail.push(line(&k, &format!("DoT {} (por seg)", dt.to_lowercase()), fmt(v), dmg_color(th, dt)));
         }
     }
     if let Some(v) = s("TotalDot") {
-        ail.push(row(th, "DoT total", fmt(v), dps, false));
+        ail.push(line("TotalDot", "DoT total", fmt(v), dps));
     }
     if let Some(v) = s("CombinedDPS") {
-        ail.push(row(
-            th,
-            "DPS combinado (golpes + ailments + DoT)",
-            fmt(v),
-            dps,
-            true,
-        ));
+        ail.push(line("CombinedDPS", "DPS combinado (golpes + ailments + DoT)", fmt(v), dps).strong());
     }
     if let Some(v) = s("CombinedAvg") {
-        ail.push(row(
-            th,
-            "Dano médio combinado (golpe + ailments)",
-            fmt(v),
-            dps,
-            false,
-        ));
+        ail.push(line("CombinedAvg", "Dano médio combinado (golpe + ailments)", fmt(v), dps).strong());
     }
-    card = push_section(card, "Ailments & DoT", ail);
+    card = card.child(stat_columns(th, "gem-dmg", &[dmg, ail]));
 
-    // USAGE.
-    let mut usage: Vec<AnyElement> = Vec::new();
+    // USAGE | CRITICAL.
+    let mut usage = StatColumn::new("Usage");
     if let Some(v) = s("Speed") {
-        usage.push(row(
-            th,
-            if sk.kind == "attack" {
-                "Ataques por segundo"
-            } else {
-                "Casts por segundo"
-            },
-            fmt(v),
-            plain,
-            false,
-        ));
+        let lbl = if sk.kind == "attack" { "Ataques por segundo" } else { "Casts por segundo" };
+        usage.push(line("Speed", lbl, fmt(v), plain));
         if v > 0.0 {
-            usage.push(row(th, "Tempo", format!("{}s", fmt(1.0 / v)), plain, false));
+            usage.push(StatLine::new("Tempo", format!("{}s", fmt(1.0 / v)), plain));
         }
     }
     for (k, lbl) in [
@@ -714,62 +647,32 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         ("DurationSecondary", "Duração secundária"),
     ] {
         if let Some(v) = s(k) {
-            usage.push(row(th, lbl, format!("{}s", fmt(v)), plain, false));
+            usage.push(line(k, lbl, format!("{}s", fmt(v)), plain));
         }
     }
-    card = push_section(card, "Usage", usage);
-
-    // CRITICAL.
-    let mut crit: Vec<AnyElement> = Vec::new();
+    let mut crit = StatColumn::new("Critical");
     if let Some(v) = s("CritChance") {
-        crit.push(row(
-            th,
-            "Chance de crítico",
-            format!("{}%", fmt(v)),
-            plain,
-            false,
-        ));
+        crit.push(line("CritChance", "Chance de crítico", format!("{}%", fmt(v)), plain));
     }
     if let Some(v) = s("CritMultiplier") {
-        crit.push(row(
-            th,
-            "Multiplicador de crítico",
-            format!("{}%", fmt(v)),
-            plain,
-            false,
-        ));
+        crit.push(line("CritMultiplier", "Multiplicador de crítico", format!("{}%", fmt(v)), plain));
     }
-    card = push_section(card, "Critical", crit);
+    card = card.child(stat_columns(th, "gem-use", &[usage, crit]));
 
-    // ACCURACY.
-    let mut acc: Vec<AnyElement> = Vec::new();
+    // ACCURACY | COST & RESERVATION.
+    let mut acc = StatColumn::new("Accuracy");
     if let Some(v) = s("Accuracy") {
-        acc.push(row(th, "Accuracy", fmt(v), plain, false));
+        acc.push(line("Accuracy", "Accuracy", fmt(v), plain));
     }
     if let Some(v) = s("HitChance") {
-        acc.push(row(
-            th,
-            "Chance de acerto",
-            format!("{}%", fmt(v)),
-            plain,
-            false,
-        ));
+        acc.push(line("HitChance", "Chance de acerto", format!("{}%", fmt(v)), plain));
     }
-    card = push_section(card, "Accuracy", acc);
-
-    // COST & RESERVATION.
-    let mut cost: Vec<AnyElement> = Vec::new();
+    let mut cost = StatColumn::new("Cost & reservation");
     let mut ck: Vec<&String> = sk.stats.keys().filter(|k| k.starts_with("Cost")).collect();
     ck.sort();
     for k in ck {
         if let Some(v) = s(k) {
-            cost.push(row(
-                th,
-                &format!("Custo ({})", &k[4..]),
-                fmt(v),
-                plain,
-                false,
-            ));
+            cost.push(line(k, &format!("Custo ({})", &k[4..]), fmt(v), plain));
         }
     }
     for (k, lbl, pct) in [
@@ -781,16 +684,10 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         ("ReservationLifePercent", "Reserva de vida", true),
     ] {
         if let Some(v) = s(k) {
-            cost.push(row(
-                th,
-                lbl,
-                if pct { format!("{}%", fmt(v)) } else { fmt(v) },
-                plain,
-                false,
-            ));
+            cost.push(line(k, lbl, if pct { format!("{}%", fmt(v)) } else { fmt(v) }, plain));
         }
     }
-    card = push_section(card, "Cost & reservation", cost);
+    card = card.child(stat_columns(th, "gem-acc", &[acc, cost]));
 
     // Notas.
     for n in &sk.notes {

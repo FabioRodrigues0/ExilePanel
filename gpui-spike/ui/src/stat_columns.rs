@@ -1,0 +1,139 @@
+//! Grelha de stats em colunas lado a lado (ex. DAMAGE | AILMENT no ecrã Gems).
+//!
+//! Cada coluna tem um título e linhas de altura fixa — as linhas das colunas
+//! ficam alinhadas entre si. Rótulo à esquerda, valor numa coluna à direita.
+//! Uma linha com `rows` (breakdown) mostra de onde vem o valor num tooltip
+//! ([`stat_breakdown_tooltip`]): base, flat, conversão, increased/more…
+//!
+//! Sem dependência do `core`: o chamador converte o cálculo em [`StatLine`].
+
+use gpui::{div, prelude::*, px, AnyElement, Hsla, SharedString};
+
+use crate::stat_breakdown::{stat_breakdown_tooltip, BreakdownRow};
+use crate::theme::{Theme, FONT};
+
+/// Altura de cada linha (igual em todas as colunas → linhas alinhadas).
+const ROW_H: f32 = 20.0;
+
+/// Uma linha: rótulo, valor (já formatado) e, opcionalmente, o breakdown.
+#[derive(Clone, Debug)]
+pub struct StatLine {
+    pub label: SharedString,
+    pub value: SharedString,
+    pub color: Hsla,
+    /// Linha de destaque (DPS/totais): valor um pouco maior.
+    pub strong: bool,
+    /// Título do tooltip (por omissão o rótulo).
+    pub title: Option<SharedString>,
+    pub rows: Vec<BreakdownRow>,
+}
+
+impl StatLine {
+    pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>, color: Hsla) -> Self {
+        Self { label: label.into(), value: value.into(), color, strong: false, title: None, rows: Vec::new() }
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    pub fn breakdown(mut self, title: impl Into<SharedString>, rows: Vec<BreakdownRow>) -> Self {
+        self.title = Some(title.into());
+        self.rows = rows;
+        self
+    }
+}
+
+/// Uma coluna com título (DAMAGE, AILMENT…) e as suas linhas.
+#[derive(Clone, Debug)]
+pub struct StatColumn {
+    pub title: SharedString,
+    pub lines: Vec<StatLine>,
+}
+
+impl StatColumn {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self { title: title.into(), lines: Vec::new() }
+    }
+
+    pub fn push(&mut self, line: StatLine) {
+        self.lines.push(line);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+fn line_el(th: &Theme, id: String, l: &StatLine) -> AnyElement {
+    let has_bd = !l.rows.is_empty();
+    let label = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(th.ramp_2)
+        .font_family(FONT)
+        .text_size(px(12.0))
+        .child(l.label.clone());
+    let value = div()
+        .flex_none()
+        .text_right()
+        .whitespace_nowrap()
+        .text_color(l.color)
+        .font_family(FONT)
+        .text_size(px(if l.strong { 13.0 } else { 12.0 }))
+        // Marca discreta: este valor tem "de onde vem" no tooltip.
+        .when(has_bd, |d| d.border_b_1().border_color(th.line_1))
+        .child(l.value.clone());
+    let el = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .h(px(ROW_H))
+        .px_1()
+        .rounded_sm()
+        .child(label)
+        .child(value);
+    if !has_bd {
+        return el.into_any_element();
+    }
+    let title = l.title.clone().unwrap_or_else(|| l.label.clone()).to_string();
+    el.id(SharedString::from(id))
+        .cursor_default()
+        .hover(|s| s.bg(th.bg_hover))
+        .tooltip(stat_breakdown_tooltip(th.clone(), title, l.value.to_string(), l.color, l.rows.clone()))
+        .into_any_element()
+}
+
+fn column_el(th: &Theme, id_prefix: &str, ci: usize, c: &StatColumn) -> AnyElement {
+    let mut col = div().flex().flex_col().flex_1().min_w_0().child(
+        div()
+            .pt_1()
+            .pb_0p5()
+            .mb_0p5()
+            .border_b_1()
+            .border_color(th.line_0)
+            .text_color(th.ramp_3)
+            .font_family(FONT)
+            .text_size(px(10.0))
+            .child(c.title.to_uppercase()),
+    );
+    for (li, l) in c.lines.iter().enumerate() {
+        col = col.child(line_el(th, format!("{id_prefix}-{ci}-{li}"), l));
+    }
+    col.into_any_element()
+}
+
+/// Colunas lado a lado (as vazias são omitidas). `id_prefix` tem de ser único
+/// no ecrã (ids dos tooltips).
+pub fn stat_columns(th: &Theme, id_prefix: &str, cols: &[StatColumn]) -> AnyElement {
+    let mut row = div().flex().items_start().gap_5().mt_2();
+    for (ci, c) in cols.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+        row = row.child(column_el(th, id_prefix, ci, c));
+    }
+    row.into_any_element()
+}
