@@ -1054,10 +1054,8 @@ pub fn calculate_ex_added(
     exclude: &[(String, String)],
     added: &Extra,
 ) -> Result<CalcResult, String> {
-    // A UI manda 0 ("set ativo"); o filtro dos items só aceita 1/2, e com 0
-    // ficavam de fora a arma, o off-hand e os mods deles (F1 2026-12-01:
-    // Shield Charge sem dano, crit/armour errados). PoB: set 1 por omissão.
-    let weapon_set = if weapon_set <= 0 { 1 } else { weapon_set };
+    // Normalizado aqui também: o "outro" set (abaixo) depende dele.
+    let weapon_set = active_weapon_set(weapon_set);
     let mut r = calculate_set(conn, game_db, game, name, weapon_set, None, exclude, added)?;
     // SkillsTab `ReconcileSocketGroupWeaponSets`: grupo sem arma aceite no
     // set ativo mas válido no outro (Crossbow Shot com a besta no swap) é
@@ -1144,6 +1142,14 @@ fn calculate_set(
     calculate_with(conn, game_db, game, name, weapon_set, &auto, fixed, exclude, added)
 }
 
+/// Weapon set efetivo. A UI manda 0 ("set ativo"); o filtro dos items só
+/// aceita 1/2, e com 0 ficavam de fora a arma, o off-hand e os mods deles
+/// (F1 2026-12-01: Shield Charge sem dano, crit/armour errados). PoB: set 1
+/// por omissão. Aplicado em `calculate_with` — todos os caminhos passam lá.
+fn active_weapon_set(weapon_set: i64) -> i64 {
+    if weapon_set <= 0 { 1 } else { weapon_set }
+}
+
 fn calculate_with(
     conn: &Connection,
     game_db: &Connection,
@@ -1155,6 +1161,7 @@ fn calculate_with(
     exclude: &[(String, String)],
     added: &Extra,
 ) -> Result<CalcResult, String> {
+    let weapon_set = active_weapon_set(weapon_set);
     let (class, level, league): (String, i64, Option<String>) = conn
         .query_row_c(
             "SELECT class, level, league FROM characters WHERE game = ?1 AND name = ?2",
@@ -1204,6 +1211,10 @@ fn calculate_with(
     db.used = Some(Box::default());
     // Configuração (tab Configuration do PoB, calc_config.rs).
     let cfg_opts = config::load(game_db, game);
+    // Bandit/pantheon da API → automáticos (o utilizador manda sempre).
+    let mut auto = auto.clone();
+    config::choices_auto(conn, game, name, &cfg_opts, &mut auto);
+    let auto = &auto;
     let cfg = config::values(&cfg_opts, config::load_input(conn, game, name), auto, level as f64, c.max_enemy_level);
     c.enemy_level = cfg.enemy_level;
     c.config_num = cfg.user.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect();

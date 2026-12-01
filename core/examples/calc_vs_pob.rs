@@ -134,6 +134,9 @@ fn main() {
             })
             .collect();
         println!("# Config XML (Input): {}", xml_cfg.join(" "));
+        for o in r.config.iter().filter(|o| matches!(o.var.as_deref(), Some("enemyLevel" | "enemyIsBoss"))) {
+            println!("# Config EP: {:?} value={} placeholder={}", o.var, o.value, o.placeholder);
+        }
         for o in r.config.iter().filter(|o| !o.value.is_null() && o.value != false) {
             println!(
                 "# Config EP: {}={} (user={} auto={} {})",

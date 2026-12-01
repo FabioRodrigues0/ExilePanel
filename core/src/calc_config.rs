@@ -73,6 +73,34 @@ pub fn load_input(conn: &rusqlite::Connection, game: &str, name: &str) -> HashMa
 // O que o utilizador pôs manda sempre.
 pub type Auto = HashMap<String, (JsonValue, String)>;
 
+/// Escolhas da personagem que a API da GGG dá (`character_choices`, ligadas no
+/// import): bandit e pantheon (PoE1) → valores automáticos da Configuração,
+/// como o ImportTab do PoB. O que o utilizador pôs continua a mandar. Só entra
+/// um valor que exista na lista da opção (o PoB usa os mesmos nomes; o bandit
+/// "Eramir" da API = matou todos = `None`).
+pub fn choices_auto(conn: &rusqlite::Connection, game: &str, name: &str, opts: &Options, auto: &mut Auto) {
+    let Ok(mut st) = conn.prepare_cached("SELECT kind, value FROM character_choices WHERE game = ?1 AND character = ?2") else {
+        return;
+    };
+    let Ok(rows) = st.query_map((game, name), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
+        return;
+    };
+    for (kind, value) in rows.flatten() {
+        let (var, value) = match kind.as_str() {
+            "bandit_choice" => ("bandit", if value == "Eramir" { "None".to_string() } else { value }),
+            "pantheon_major" => ("pantheonMajorGod", value),
+            "pantheon_minor" => ("pantheonMinorGod", value),
+            _ => continue,
+        };
+        let known = opts.list.iter().any(|o| {
+            o["var"] == var && o["list"].as_array().is_some_and(|l| l.iter().any(|x| x["val"] == value.as_str()))
+        });
+        if known && !auto.contains_key(var) {
+            auto.insert(var.into(), (JsonValue::String(value), "importado da personagem (API)".into()));
+        }
+    }
+}
+
 pub struct Values {
     pub auto: Auto,
     // Valor efetivo por var (input ou default).
@@ -119,7 +147,7 @@ pub fn values(opts: &Options, user: HashMap<String, JsonValue>, auto: &Auto, cha
         }
     }
     // Nível do inimigo (ConfigTab `UpdateLevel`): o posto, senão o que o tipo
-    // de boss fixa (Pinnacle/Uber = 82), senão o da personagem.
+    // de boss fixa (placeholder por nível do Admin), senão o da personagem.
     let user_level = input.get("enemyLevel").and_then(|v| v.as_f64()).filter(|v| *v > 0.);
     let mut fixed_level = None;
     for o in &opts.list {
@@ -128,9 +156,18 @@ pub fn values(opts: &Options, user: HashMap<String, JsonValue>, auto: &Auto, cha
             continue;
         }
         let Some(rec) = input.get(var).and_then(|v| apply.get(val_key(v))) else { continue };
-        if rec.get("placeholdersByLevel").is_some() {
-            // Sentinela do Admin = 84; outro valor = fixo pelo boss.
-            if let Some(l) = rec["placeholders"]["enemyLevel"].as_f64().filter(|l| *l != 84.) {
+        if let Some(by) = rec.get("placeholdersByLevel") {
+            // O Admin correu o PoB com a personagem em cada nível: se o tipo de
+            // boss fixa o nível do inimigo (PoE1 Pinnacle = 84, Uber = 85 em
+            // qualquer nível), o placeholder do NOSSO nível é numérico; sem
+            // fixar (Boss normal) é "" e fica o da personagem. Antes lia-se o
+            // `placeholders` (corrido a 84) e o 84 era tomado por sentinela →
+            // Pinnacle caía no nível da personagem (F1: ChillieBlock 79 ≠ 84).
+            let key = (char_level as i64).clamp(1, max_enemy_level as i64).to_string();
+            let at = by.get(&key).or_else(|| {
+                by.as_object().and_then(|m| m.iter().filter_map(|(k, v)| Some((k.parse::<i64>().ok()?, v))).max_by_key(|x| x.0).map(|x| x.1))
+            });
+            if let Some(l) = at.and_then(|p| p["enemyLevel"].as_f64()) {
                 fixed_level = Some(l);
             }
         }
