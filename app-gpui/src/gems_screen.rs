@@ -1235,8 +1235,8 @@ fn edit_panel(
                     .child(SharedString::from(s.name.clone())),
             );
         }
-        row = row
-            .child(div().flex_1().flex().justify_end().child(support_delta_el(th, row_info.get(&key))));
+        // Delta e Remover logo a seguir ao select (não empurrados p/ o fim).
+        row = row.child(support_delta_el(th, row_info.get(&key)));
         row = row.child(action_btn(
             cx,
             th,

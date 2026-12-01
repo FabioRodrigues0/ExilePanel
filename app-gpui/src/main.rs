@@ -5892,7 +5892,8 @@ impl Render for ExileApp {
         div()
             .flex()
             .size_full()
-            .bg(th.panel_bg)
+            // Janela principal opaca (o panel_bg translúcido fica só p/ o overlay).
+            .bg(gpui::Hsla { a: 1.0, ..th.panel_bg })
             .font_family(FONT)
             .child(sidebar)
             .child(div().flex_1().overflow_hidden().child(content))
@@ -8079,7 +8080,8 @@ fn main() {
             .unwrap_or(initial_tab);
 
         // Janela PRINCIPAL: barra de título do SO (movível, não some no alt-tab),
-        // fundo transparente, app toda (sidebar + 7 ecrãs).
+        // Janela principal opaca (feedback do Fábio); o overlay do price-check
+        // continua transparente (overlay_window_options).
         let bounds = Bounds::centered(None, size(px(940.0), px(660.0)), cx);
         let price_main = price.clone();
         let main_window = cx
@@ -8087,7 +8089,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_decorations: Some(WindowDecorations::Server),
-                    window_background: WindowBackgroundAppearance::Transparent,
+                    window_background: WindowBackgroundAppearance::Opaque,
                     kind: WindowKind::Normal,
                     focus: true,
                     show: true,
