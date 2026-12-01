@@ -1,6 +1,7 @@
 pub mod bar_chart;
 pub mod components;
 pub mod contrib;
+pub mod i18n;
 pub mod node_power;
 pub mod number_input;
 pub mod option_preview;
@@ -20,6 +21,7 @@ pub mod valued_item_list;
 
 pub use bar_chart::{bar_chart, BarDatum};
 pub use components::*;
+pub use i18n::{t, tf};
 pub use contrib::{ContribEntry, ContribState, contrib_block};
 pub use item_grid::{valued_item_card, valued_item_grid};
 pub use item_icon::{item_icon, item_icon_url};

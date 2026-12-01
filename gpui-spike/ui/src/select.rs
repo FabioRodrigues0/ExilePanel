@@ -119,7 +119,7 @@ impl Select {
             options: Vec::new(),
             selected_id: String::new(),
             open: false,
-            placeholder: SharedString::from("Escolher…"),
+            placeholder: SharedString::from(crate::i18n::t("Choose…")),
             hovered_id: None,
             option_preview: None,
             preview_observing: false,
@@ -336,7 +336,7 @@ impl Render for Select {
                         .text_color(th.ramp_3)
                         .font_family(FONT)
                         .text_size(px(12.0))
-                        .child("Sem opções"),
+                        .child(crate::i18n::t("No options")),
                 );
             } else {
                 for opt in options {

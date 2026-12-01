@@ -40,16 +40,16 @@ struct EquipSlotDef {
 fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
     let mut out = Vec::new();
     let gear: &[(&str, &str)] = &[
-        ("Weapon", "Arma"),
-        ("Offhand", "Secundária"),
-        ("Helm", "Capacete"),
-        ("BodyArmour", "Peito"),
-        ("Gloves", "Luvas"),
-        ("Boots", "Botas"),
-        ("Belt", "Cinto"),
-        ("Amulet", "Amuleto"),
-        ("Ring", "Anel E"),
-        ("Ring2", "Anel D"),
+        ("Weapon", ui::t("Weapon")),
+        ("Offhand", ui::t("Secondary")),
+        ("Helm", ui::t("Helmet")),
+        ("BodyArmour", ui::t("Chest")),
+        ("Gloves", ui::t("Gloves")),
+        ("Boots", ui::t("Boots")),
+        ("Belt", ui::t("Belt")),
+        ("Amulet", ui::t("Amulet")),
+        ("Ring", ui::t("Ring L")),
+        ("Ring2", ui::t("Ring R")),
     ];
     for (slot, label) in gear {
         out.push(EquipSlotDef {
@@ -67,11 +67,11 @@ fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
         out.push(EquipSlotDef {
             key: format!("Flask#{i}"),
             label: match i {
-                0 => "Frasco 1",
-                1 => "Frasco 2",
-                2 => "Frasco 3",
-                3 => "Frasco 4",
-                _ => "Frasco 5",
+                0 => ui::t("Flask 1"),
+                1 => ui::t("Flask 2"),
+                2 => ui::t("Flask 3"),
+                3 => ui::t("Flask 4"),
+                _ => ui::t("Flask 5"),
             },
             kind: EquipSlotKind::Flask { x: i, charm: false },
             api_slot: "Flask",
@@ -92,10 +92,10 @@ fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
 
     // Viscera (PoE1 órgãos / PoE2 membros) — sempre visíveis, mesmo vazios.
     let viscera: &[(&str, &str)] = &[
-        ("IncursionHead", "Viscera cabeça"),
-        ("IncursionBody", "Viscera corpo"),
-        ("IncursionArmLeft", "Viscera braço"),
-        ("IncursionLegLeft", "Viscera perna"),
+        ("IncursionHead", ui::t("Viscera head")),
+        ("IncursionBody", ui::t("Viscera body")),
+        ("IncursionArmLeft", ui::t("Viscera arm")),
+        ("IncursionLegLeft", ui::t("Viscera leg")),
     ];
     for (slot, label) in viscera {
         out.push(EquipSlotDef {
@@ -166,13 +166,13 @@ fn jewel_current_in_socket(
     {
         return (j.id.clone(), j.name.clone(), j.mods.clone());
     }
-    (empty.to_string(), "Vazio".into(), Vec::new())
+    (empty.to_string(), ui::t("Empty").into(), Vec::new())
 }
 
 fn jewel_label_mods_by_id(app: &ExileApp, id: &str) -> (String, Vec<String>) {
     let empty = core::account::jewel_edit::EMPTY_JEWEL_ID;
     if id.is_empty() || id == empty {
-        return ("Vazio".into(), Vec::new());
+        return (ui::t("Empty").into(), Vec::new());
     }
     if let Some(j) = app
         .vc_jewel_rows
@@ -345,7 +345,7 @@ impl gpui::Render for ItemTip {
                     .gap_1()
                     .items_baseline()
                     .text_size(px(12.0))
-                    .child(div().text_color(rgb(game::BASE)).child("Nível do item:"))
+                    .child(div().text_color(rgb(game::BASE)).child(ui::t("Item level:")))
                     .child(div().text_color(rgb(white)).child(SharedString::from(il.to_string()))),
             );
         }
@@ -358,7 +358,7 @@ impl gpui::Render for ItemTip {
                     div()
                         .text_color(rgb(game::BASE))
                         .text_size(px(12.0))
-                        .child(SharedString::from(format!("Qualidade: +{q}%"))),
+                        .child(SharedString::from(ui::tf("Quality: +{}%", &[&q]))),
                 );
             }
         }
@@ -370,7 +370,7 @@ impl gpui::Render for ItemTip {
             .filter(|r| !r.value.is_empty())
             .map(|r| {
                 let core = if r.name.eq_ignore_ascii_case("Level") {
-                    format!("Nível {}", r.value)
+                    ui::tf("Level {}", &[&r.value])
                 } else {
                     format!("{} {}", r.value, r.name)
                 };
@@ -387,7 +387,7 @@ impl gpui::Render for ItemTip {
                     .w_full()
                     .text_color(rgb(game::BASE))
                     .text_size(px(12.0))
-                    .child(SharedString::from(format!("Requer {}", req_parts.join(", ")))),
+                    .child(SharedString::from(ui::tf("Requires {}", &[&req_parts.join(", ")]))),
             );
         }
 
@@ -437,7 +437,7 @@ impl gpui::Render for ItemTip {
         if it.corrupted {
             body = body.child(sep());
             body = body.child(
-                div().text_color(rgb(game::CORRUPT)).text_size(px(12.0)).child("Corrompido"),
+                div().text_color(rgb(game::CORRUPT)).text_size(px(12.0)).child(ui::t("Corrupted")),
             );
         }
 
@@ -484,19 +484,19 @@ fn rarity_color(th: &Theme, rarity: Option<&str>) -> Hsla {
 
 fn slot_label(id: &str) -> &str {
     match id {
-        "Weapon" | "Weapon1" => "Arma",
-        "Offhand" | "Weapon2" => "Secundária",
-        "Helm" => "Capacete",
-        "BodyArmour" => "Peito",
-        "Gloves" => "Luvas",
-        "Boots" => "Botas",
-        "Amulet" => "Amuleto",
-        "Ring" => "Anel E",
-        "Ring2" => "Anel D",
-        "Belt" => "Cinto",
-        "Flask" => "Frasco",
-        "Charm" => "Amuleto menor",
-        "Trinket" => "Bugiganga",
+        "Weapon" | "Weapon1" => ui::t("Weapon"),
+        "Offhand" | "Weapon2" => ui::t("Secondary"),
+        "Helm" => ui::t("Helmet"),
+        "BodyArmour" => ui::t("Chest"),
+        "Gloves" => ui::t("Gloves"),
+        "Boots" => ui::t("Boots"),
+        "Amulet" => ui::t("Amulet"),
+        "Ring" => ui::t("Ring L"),
+        "Ring2" => ui::t("Ring R"),
+        "Belt" => ui::t("Belt"),
+        "Flask" => ui::t("Flask"),
+        "Charm" => ui::t("Lesser amulet"),
+        "Trinket" => ui::t("Trinket"),
         other => other,
     }
 }
@@ -592,7 +592,7 @@ pub(crate) fn set_bar(th: &Theme, sets: &[(String, bool)], cx: &mut Context<Exil
             .text_color(th.fg_0)
             .font_family(FONT)
             .text_size(px(11.0))
-            .child("+ Duplicar")
+            .child(ui::t("+ Duplicate"))
             .on_click(cx.listener(|app, _, _, cx| app.duplicate_item_set(cx))),
     );
     bar.into_any_element()
@@ -722,7 +722,7 @@ fn doll_item_cell(
                         tip.clone(),
                         th,
                         contrib_key,
-                        "Se removeres isto perdes:",
+                        ui::t("If you remove this you lose:"),
                         host_obs,
                         cx,
                     )
@@ -842,7 +842,7 @@ pub(crate) fn doll(
     let mut main = div().flex().gap_1().items_start();
 
     // Arma: canto superior esquerdo, alta (até à base das luvas).
-    main = main.child(cell("Weapon", "Arma", wpn_w, wpn_h, cx));
+    main = main.child(cell("Weapon", ui::t("Weapon"), wpn_w, wpn_h, cx));
 
     // Coluna interior esquerda (encostada ao peito): Anel E ao nível do Anel D
     // (centro do peito); Luvas logo por baixo, encostada ao anel.
@@ -853,9 +853,9 @@ pub(crate) fn doll(
             .gap_0()
             .items_end()
             .child(spacer(ring_top))
-            .child(cell("Ring", "Anel E", sm, sm, cx))
+            .child(cell("Ring", ui::t("Ring L"), sm, sm, cx))
             .child(spacer(GAP))
-            .child(cell("Gloves", "Luvas", sq.0, sq.1, cx)),
+            .child(cell("Gloves", ui::t("Gloves"), sq.0, sq.1, cx)),
     );
 
     // Coluna central: Elmo · Peito · Cinto (cinto = largura do peito).
@@ -865,9 +865,9 @@ pub(crate) fn doll(
             .flex_col()
             .gap_1()
             .items_center()
-            .child(cell("Helm", "Elmo", sq.0, sq.1, cx))
-            .child(cell("BodyArmour", "Peito", tall.0, tall.1, cx))
-            .child(cell("Belt", "Cinto", belt.0, belt.1, cx)),
+            .child(cell("Helm", ui::t("Helm"), sq.0, sq.1, cx))
+            .child(cell("BodyArmour", ui::t("Chest"), tall.0, tall.1, cx))
+            .child(cell("Belt", ui::t("Belt"), belt.0, belt.1, cx)),
     );
 
     // Coluna interior direita: Amuleto (topo do peito) · Anel D · Botas
@@ -881,9 +881,9 @@ pub(crate) fn doll(
             .child(spacer(body_top))
             .child(cell("Amulet", "Amu", sm, sm, cx))
             .child(spacer(GAP))
-            .child(cell("Ring2", "Anel D", sm, sm, cx))
+            .child(cell("Ring2", ui::t("Ring R"), sm, sm, cx))
             .child(spacer(GAP))
-            .child(cell("Boots", "Botas", sq.0, sq.1, cx)),
+            .child(cell("Boots", ui::t("Boots"), sq.0, sq.1, cx)),
     );
 
     // Escudo/secundária: canto superior direito, alto (até à base das botas).
@@ -914,7 +914,7 @@ pub(crate) fn doll(
         .collect();
     if !flasks.is_empty() {
         col = col.child(
-            div().pt_1().w_full().text_center().text_color(th.ramp_3).font_family(FONT).text_size(px(10.0)).child("Frascos"),
+            div().pt_1().w_full().text_center().text_color(th.ramp_3).font_family(FONT).text_size(px(10.0)).child(ui::t("Flasks")),
         );
         let mut row = div().flex().flex_wrap().justify_center().w_full().gap_1();
         for f in flasks {
@@ -926,10 +926,10 @@ pub(crate) fn doll(
     // ── Fila de Viscera (slots de órgão PoE1: "Incursion*"). Sempre visível
     // como 4 slots (Cabeça/Corpo/Braço/Perna), preenchidos se existir item.
     let viscera: &[(&str, &str)] = &[
-        ("IncursionHead", "Cabeça"),
-        ("IncursionBody", "Corpo"),
-        ("IncursionArmLeft", "Braço"),
-        ("IncursionLegLeft", "Perna"),
+        ("IncursionHead", ui::t("Head")),
+        ("IncursionBody", ui::t("Body")),
+        ("IncursionArmLeft", ui::t("Arm")),
+        ("IncursionLegLeft", ui::t("Leg")),
     ];
     col = col.child(
         div().pt_1().w_full().text_center().text_color(th.ramp_3).font_family(FONT).text_size(px(10.0)).child("Viscera"),
@@ -1007,7 +1007,7 @@ fn item_detail(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child("Qualidade"),
+                .child(ui::t("Quality")),
         )
         .child(qstepper(
             cx,
@@ -1102,7 +1102,7 @@ fn item_detail(
         let _ = &key;
         let state = sel_contrib.unwrap_or(ContribState::Pending);
         card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
-        card = card.child(contrib_block(th, "Se removeres isto perdes:", &state));
+        card = card.child(contrib_block(th, ui::t("If you remove this you lose:"), &state));
     }
 
     // Zona de upgrades do stash (dono: t86) — filtra a última pesquisa por slot.
@@ -1203,7 +1203,7 @@ pub(crate) fn sync_slot_selects(
             };
             sel.update(cx, |s, cx| {
                 s.set_theme(theme.clone());
-                s.set_placeholder("— vazio —");
+                s.set_placeholder(ui::t("— empty —"));
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
             });
@@ -1294,7 +1294,7 @@ fn render_equipar_tab(
             .font_family(FONT)
             .text_size(px(11.0))
             .pb_1()
-            .child("EQUIPAR"),
+            .child(ui::t("EQUIP")),
     );
 
     for def in equip_slot_defs(game) {
@@ -1413,7 +1413,7 @@ pub(crate) fn sync_jewel_selects(
 
     let mut opts: Vec<SelectOption> = vec![SelectOption::new(
         core::account::jewel_edit::EMPTY_JEWEL_ID,
-        "Vazio",
+        ui::t("Empty"),
     )];
     // Dedup por id (socketed + stash).
     let mut seen = std::collections::HashSet::new();
@@ -1453,7 +1453,7 @@ pub(crate) fn sync_jewel_selects(
             let scope = key.clone();
             sel.update(cx, |s, cx| {
                 s.set_theme(theme.clone());
-                s.set_placeholder("Vazio");
+                s.set_placeholder(ui::t("Empty"));
                 s.set_options(opts.clone(), cx);
                 s.set_selected(selected, cx);
             });
@@ -1517,7 +1517,7 @@ fn render_tree_jewels_section(
             .font_family(FONT)
             .text_size(px(11.0))
             .pb_1()
-            .child("JEWELS DA ÁRVORE"),
+            .child(ui::t("TREE JEWELS")),
     );
 
     // `list_jewel_sockets` já devolve só alocados; filtro defensivo na UI.
@@ -1529,7 +1529,7 @@ fn render_tree_jewels_section(
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child("Sem sockets de jewel alocados nesta árvore."),
+                    .child(ui::t("No jewel sockets allocated in this tree.")),
             )
             .into_any_element();
     }
@@ -1537,7 +1537,7 @@ fn render_tree_jewels_section(
     let host = cx.entity();
     for row in rows {
         let key = format!("Jewel#{}", row.socket_index);
-        let label = format!("Socket {}", row.socket_index + 1);
+        let label = ui::tf("Socket {}", &[&(row.socket_index + 1)]);
         let tip_cand = row.jewel.clone();
 
         let mut row_el = div()
@@ -1630,7 +1630,7 @@ fn render_disponiveis_tab(
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child("DISPONÍVEIS"),
+                    .child(ui::t("AVAILABLE")),
             )
             .child(
                 // Botão "Adicionar item" — MVP: abre prompt para colar texto do item
@@ -1647,7 +1647,7 @@ fn render_disponiveis_tab(
                     .font_family(FONT)
                     .text_size(px(11.0))
                     .hover(|s| s.bg(th.bg_hover))
-                    .child("+ Adicionar item")
+                    .child(ui::t("+ Add item"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.add_item_from_clipboard(cx);
                     })),
@@ -1673,9 +1673,9 @@ fn render_disponiveis_tab(
             format!("equip:{}", iid)
         };
         let contrib_header: SharedString = if is_equip {
-            "Se removeres isto perdes:".into()
+            ui::t("If you remove this you lose:").into()
         } else {
-            "Se equipares isto:".into()
+            ui::t("If you equip this:").into()
         };
 
         let mut row = div()
@@ -1826,7 +1826,7 @@ pub fn render(
                 .text_color(th.c_rare)
                 .font_family(FONT)
                 .text_size(px(20.0))
-                .child("Items"),
+                .child(ui::t("Items")),
         )
         .child(set_bar(th, &load_sets(&active), cx));
 
@@ -1836,7 +1836,7 @@ pub fn render(
                 div()
                     .text_color(th.ramp_3)
                     .text_size(px(12.0))
-                    .child("Abre uma build no separador Builds."),
+                    .child(ui::t("Open a build in the Builds tab.")),
             )
             .into_any_element();
     }
@@ -1846,7 +1846,7 @@ pub fn render(
                 div()
                     .text_color(th.ramp_3)
                     .text_size(px(12.0))
-                    .child("Sem equipamento."),
+                    .child(ui::t("No equipment.")),
             )
             .into_any_element();
     }
@@ -1868,7 +1868,7 @@ pub fn render(
         .font_family(FONT);
 
     // Abas no topo da coluna do meio
-    let tab_labels = ["Equipar", "Disponíveis"];
+    let tab_labels = [ui::t("Equip"), ui::t("Available")];
     let mut mid_tabs = div().flex().gap_1().mb_2();
     for (idx, label) in tab_labels.iter().enumerate() {
         let is_active = items_subtab == idx as u8;
@@ -1931,7 +1931,7 @@ pub fn render(
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child("Seleciona um item para editar — ou vê upgrades abaixo."),
+                    .child(ui::t("Select an item to edit — or see upgrades below.")),
             )
             .child(crate::upgrades_panel::suggested_panel(
                 th, game, stash_tabs, upgrades, cx,

@@ -48,7 +48,7 @@ pub fn contrib_block(
             sec = sec.child(
                 div()
                     .text_color(theme.ramp_3)
-                    .child(SharedString::from("Contribuição…")),
+                    .child(SharedString::from(crate::i18n::t("Contribution…"))),
             );
             return sec.into_any_element();
         }
@@ -57,7 +57,7 @@ pub fn contrib_block(
                 sec = sec.child(
                     div()
                         .text_color(theme.ramp_3)
-                        .child(SharedString::from("sem efeito mensurável")),
+                        .child(SharedString::from(crate::i18n::t("no measurable effect"))),
                 );
                 return sec.into_any_element();
             }

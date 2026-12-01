@@ -146,7 +146,7 @@ pub fn render(
     // GEAR (interativo, vem de fora): só as artes (boneco), numa moldura com
     // o tamanho da grelha — não estica na horizontal.
     root = root
-        .child(section_heading(th, "EQUIPAMENTO"))
+        .child(section_heading(th, ui::t("EQUIPMENT")))
         .child(div().flex().items_start().child(inventory_card(th, gear)));
 
     // SKILLS (interativo, vem de fora).
@@ -155,7 +155,7 @@ pub fn render(
         .child(skills_card);
 
     if let Some(def) = defences_card(th, r) {
-        root = root.child(section_heading(th, "DEFESAS")).child(def);
+        root = root.child(section_heading(th, ui::t("DEFENCES"))).child(def);
     }
 
     // Debug (screenshots sem input): `EXILEPANEL_DEBUG_STAT_TIP=<stat>` mostra
@@ -246,7 +246,7 @@ fn header_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> AnyElemen
                     .text_color(th.ramp_2)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child(format!("Nv {} · {}{}", r.level, r.class, asc)),
+                    .child(ui::tf("Lv {} · {}{}", &[&r.level, &r.class, &asc])),
             ),
     );
 
@@ -377,7 +377,7 @@ fn offensive_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> Option
                 .text_color(th.ramp_2)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child("Dano por tipo"),
+                .child(ui::t("Damage by type")),
         );
         let mut dmg_row = div().flex().flex_wrap().gap_2();
         for dmg in &sk.damage {
@@ -434,7 +434,7 @@ fn offensive_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> Option
 /// lado a lado, como no PoB Redux). Mostra só os que existem.
 fn top_stat_row(th: &Theme, r: &CalcResult) -> AnyElement {
     let specs: &[(&str, &str, Hsla)] = &[
-        ("TotalEHP", "Effective HP", th.fg_0),
+        ("TotalEHP", ui::t("Effective HP"), th.fg_0),
         ("Life", "Life", th.c_life),
         ("EnergyShield", "Energy Shield", th.c_es),
         ("Mana", "Mana", th.c_mana),
@@ -481,14 +481,14 @@ fn resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
 /// no topo). `None` se nenhuma stat existir.
 fn defences_card(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     let specs: &[(&str, &str, Hsla, bool)] = &[
-        ("Armour", "Armadura", th.ramp_1, false),
-        ("Evasion", "Evasão", th.ok, false),
-        ("Block", "Bloqueio", th.c_rare, true),
-        ("SpellBlock", "Bloq. Feitiço", th.c_rare, true),
-        ("SpellSuppressionChance", "Supressão", th.c_magic, true),
+        ("Armour", ui::t("Armour"), th.ramp_1, false),
+        ("Evasion", ui::t("Evasion"), th.ok, false),
+        ("Block", ui::t("Block"), th.c_rare, true),
+        ("SpellBlock", ui::t("Spell block"), th.c_rare, true),
+        ("SpellSuppressionChance", ui::t("Suppression"), th.c_magic, true),
         ("Ward", "Ward", th.c_magic, false),
         ("Spirit", "Spirit", th.c_currency, false),
-        ("PhysicalDamageReduction", "Red. Físico", th.ramp_1, true),
+        ("PhysicalDamageReduction", ui::t("Phys. red."), th.ramp_1, true),
     ];
     let mut grid = div().flex().flex_wrap().gap_2();
     let mut has = false;

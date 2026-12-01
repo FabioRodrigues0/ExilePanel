@@ -129,7 +129,7 @@ impl ExileApp {
         );
         let data = match self.select_preview_cache.get(&key) {
             Some(load) => load.to_data(),
-            None => pending_preview("A calcular…", "…", "…"),
+            None => pending_preview(ui::t("Calculating…"), "…", "…"),
         };
         Some(option_preview(theme, &data).into_any_element())
     }
@@ -299,7 +299,7 @@ impl ExileApp {
                                 granted_effect_id: c.granted_effect_id,
                                 natural_max_level: c.natural_max_level,
                             })
-                            .ok_or_else(|| "candidato desconhecido".to_string())?;
+                            .ok_or_else(|| ui::t("unknown candidate").to_string())?;
                         let level = gem_level.min(gem.natural_max_level.max(1));
                         if req_bg.ctx == core::select_preview::PreviewContext::GemAdd {
                             core::gem_edit::preview_add_deltas(

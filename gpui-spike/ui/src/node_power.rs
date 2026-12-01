@@ -16,9 +16,9 @@ pub fn path_summary_line(
         return div().into_any_element();
     }
     let label = if allocated_node {
-        format!("Ancorados ({count} pts)")
+        crate::i18n::tf("Anchored ({} pts)", &[&count])
     } else {
-        format!("Caminho ({count} pts)")
+        crate::i18n::tf("Path ({} pts)", &[&count])
     };
     let (text, color) = match head_delta {
         Some((stat, delta)) => {

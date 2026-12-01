@@ -52,7 +52,7 @@ pub fn upgrade_list(
         UpgradeListState::NotSearched => {
             col = col.child(muted_hint(
                 theme,
-                "À espera do scan automático dos stashes…",
+                crate::i18n::t("Waiting for the automatic stash scan…"),
             ));
         }
         UpgradeListState::Loading {
@@ -60,12 +60,12 @@ pub fn upgrade_list(
             cards,
             total,
         } => {
-            let label = format!("A procurar upgrades… {progress}");
+            let label = crate::i18n::tf("Looking for upgrades… {}", &[&progress]);
             col = col.child(spinner(theme, Some(label.as_str())));
             if *total > 0 {
                 col = col.child(badge(
                     theme,
-                    format!("{total} já encontrados"),
+                    crate::i18n::tf("{} found so far", &[&total]),
                     Some(theme.c_rare),
                 ));
                 for card in cards {
@@ -76,7 +76,7 @@ pub fn upgrade_list(
         UpgradeListState::Empty => {
             col = col.child(muted_hint(
                 theme,
-                "Nenhum upgrade encontrado na última pesquisa.",
+                crate::i18n::t("No upgrade found in the last search."),
             ));
         }
         UpgradeListState::Error(e) => {

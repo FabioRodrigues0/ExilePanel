@@ -66,12 +66,12 @@ pub fn option_preview(theme: &Theme, data: &OptionPreviewData) -> impl IntoEleme
                 div()
                     .text_color(th.ramp_3)
                     .text_size(px(11.5))
-                    .child(SharedString::from("A calcular…")),
+                    .child(SharedString::from(crate::i18n::t("Calculating…"))),
             );
         }
         ContribState::None => {}
         ContribState::Ready(_) => {
-            root = root.child(contrib_block(&th, "Delta na build", &data.deltas));
+            root = root.child(contrib_block(&th, crate::i18n::t("Build delta"), &data.deltas));
         }
     }
 

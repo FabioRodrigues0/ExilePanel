@@ -84,7 +84,7 @@ pub fn normalize_rows(rows: &[BreakdownRow]) -> Vec<BreakdownRow> {
             };
             out.push(BreakdownRow {
                 kind: kind.into(),
-                source: format!("Árvore passiva ({} nós)", passives.len()).into(),
+                source: crate::i18n::tf("Passive tree ({} nodes)", &[&passives.len()]).into(),
                 value: total,
             });
             out.extend(
@@ -122,7 +122,7 @@ pub fn totals_line(rows: &[BreakdownRow]) -> String {
                 "more ×{:.2}",
                 l.iter().fold(1.0, |a, r| a * (1.0 + r.value / 100.0))
             ),
-            "BASE" => format!("base {}", signed(l.iter().map(|r| r.value).sum(), 2)),
+            "BASE" => crate::i18n::tf("base {}", &[&signed(l.iter().map(|r| r.value).sum(), 2)]),
             _ => format!("inc {}%", signed(l.iter().map(|r| r.value).sum(), 1)),
         });
     }
@@ -169,7 +169,7 @@ pub fn stat_breakdown(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child("Sem contribuições detalhadas para este valor."),
+                .child(crate::i18n::t("No detailed contributions for this value.")),
         );
     }
     for r in norm.iter().take(MAX_ROWS) {
@@ -213,7 +213,7 @@ pub fn stat_breakdown(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(10.0))
-                .child(format!("+{} outras origens", norm.len() - MAX_ROWS)),
+                .child(crate::i18n::tf("+{} other sources", &[&(norm.len() - MAX_ROWS)])),
         );
     }
 

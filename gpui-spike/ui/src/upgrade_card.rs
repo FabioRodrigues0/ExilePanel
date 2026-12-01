@@ -62,7 +62,7 @@ pub fn upgrade_card(theme: &Theme, data: &UpgradeCardData) -> impl IntoElement {
                 .text_color(theme.ramp_3)
                 .font_family(FONT)
                 .text_size(px(10.0))
-                .child(format!("substitui: {repl}")),
+                .child(crate::i18n::tf("replaces: {}", &[&repl])),
         );
     }
     head_text = head_text.child(meta);
@@ -118,10 +118,7 @@ pub fn upgrade_card(theme: &Theme, data: &UpgradeCardData) -> impl IntoElement {
                 .text_color(theme.warn)
                 .font_family(FONT)
                 .text_size(px(10.0))
-                .child(format!(
-                    "mods mapeados {}/{} ({}%)",
-                    data.lines_matched, data.lines_total, pct
-                )),
+                .child(crate::i18n::tf("mods mapped {}/{} ({}%)", &[&data.lines_matched, &data.lines_total, &pct])),
         );
     }
 

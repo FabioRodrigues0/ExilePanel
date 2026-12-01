@@ -161,14 +161,14 @@ pub fn for_slot(
             .text_color(th.ramp_2)
             .font_family(FONT)
             .text_size(px(11.0))
-            .child("Upgrades do stash"),
+            .child(ui::t("Stash upgrades")),
     );
 
     match snap {
         UpgradesLoad::Idle => {
             col = col.child(muted_hint(
                 th,
-                "A app procura upgrades sozinha quando as tabs estão prontas.",
+                ui::t("The app looks for upgrades on its own once the tabs are ready."),
             ));
             col = col.child(
                 div()
@@ -177,11 +177,11 @@ pub fn for_slot(
                     .on_click(cx.listener(|app, _, _, cx| {
                         start_items_upgrade_search(app, cx);
                     }))
-                    .child(button(th, "Actualizar upgrades", true)),
+                    .child(button(th, ui::t("Refresh upgrades"), true)),
             );
         }
         UpgradesLoad::Loading { progress, items } => {
-            let label = format!("A procurar upgrades… {progress}");
+            let label = ui::tf("Looking for upgrades… {}", &[&progress]);
             col = col.child(spinner(th, Some(label.as_str())));
             col = append_slot_upgrade_cards(col, th, slot, items, cx);
         }
@@ -199,13 +199,13 @@ pub fn for_slot(
             if filtered.is_empty() {
                 col = col.child(muted_hint(
                     th,
-                    "Nenhum upgrade para este slot na última pesquisa.",
+                    ui::t("No upgrade for this slot in the last search."),
                 ));
             } else {
                 col = col.child(
                     badge(
                         th,
-                        format!("{} neste slot", filtered.len()),
+                        ui::tf("{} in this slot", &[&filtered.len()]),
                         Some(th.ok),
                     ),
                 );
@@ -240,7 +240,7 @@ fn append_slot_upgrade_cards(
     }
     col = col.child(badge(
         th,
-        format!("{} neste slot", filtered.len()),
+        ui::tf("{} in this slot", &[&filtered.len()]),
         Some(th.ok),
     ));
     let host = cx.entity();
@@ -351,11 +351,7 @@ pub fn slot_upgrade_badge(
     cx: &mut Context<ExileApp>,
 ) -> Option<AnyElement> {
     let data = slot_badge_data(slot, snap)?;
-    let tip_title = SharedString::from(format!(
-        "{} · melhor {}",
-        data.count,
-        data.best_gain_label
-    ));
+    let tip_title = SharedString::from(ui::tf("{} · best {}", &[&data.count, &data.best_gain_label]));
     let tip_lines = data.tip_lines.clone();
     let th_tip = th.clone();
     let _ = cx; // tooltip usa App, não Context<ExileApp>
@@ -388,7 +384,7 @@ fn list_state_from_load(
 ) -> UpgradeListState {
     if game != "poe1" || matches!(tabs, TabsLoad::BlockedPoE2) {
         return UpgradeListState::Blocked(SharedString::from(
-            "API de stash PoE2 ainda fechada — upgrades só em PoE1 por agora.",
+            ui::t("PoE2 stash API still closed — upgrades only in PoE1 for now."),
         ));
     }
     match upgrades {
@@ -442,23 +438,23 @@ pub fn suggested_panel(
         .gap_2()
         .max_h(px(520.0))
         .overflow_y_scroll()
-        .child(upgrade_list(th, "Upgrades sugeridos", &state));
+        .child(upgrade_list(th, ui::t("Suggested upgrades"), &state));
 
     if waiting_tabs && matches!(upgrades, UpgradesLoad::Idle) {
         box_ = box_.child(spinner(
             th,
-            Some("A carregar tabs do stash — o scan corre sozinho…"),
+            Some(ui::t("Loading stash tabs — the scan runs on its own…")),
         ));
     } else if matches!(tabs, TabsLoad::Loading) {
-        box_ = box_.child(spinner(th, Some("A carregar tabs do stash…")));
+        box_ = box_.child(spinner(th, Some(ui::t("Loading stash tabs…"))));
     }
 
     let can_search = game == "poe1" && !matches!(tabs, TabsLoad::BlockedPoE2);
     if can_search {
         let btn_label = if upgrades.is_running() {
-            "A procurar…"
+            ui::t("Searching…")
         } else {
-            "Actualizar upgrades"
+            ui::t("Refresh upgrades")
         };
         box_ = box_.child(
             div()

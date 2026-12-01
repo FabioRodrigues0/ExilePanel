@@ -88,6 +88,15 @@ const NAV_ITEMS: &[(&str, &str)] = &[
     ("⚙", "Settings"),
 ];
 
+/// Nome mostrado de uma tab (o de `NAV_ITEMS` é a chave interna, não traduzir
+/// lá — o dispatch compara por nome).
+fn nav_label(key: &'static str) -> &'static str {
+    match key {
+        "Árvore" => ui::t("Tree"),
+        k => ui::t(k),
+    }
+}
+
 /// Índice de uma tab pelo nome (0 se não existir). Desacopla a ordem da sidebar
 /// da identidade do ecrã.
 pub(crate) fn nav_index(label: &str) -> usize {
@@ -1076,7 +1085,8 @@ type CalcSlot = Arc<Mutex<Option<Result<CalcResult, String>>>>;
 
 /// Rodapé da árvore enquanto o node power espera pelo cálculo base (comparado
 /// por igualdade p/ relançar o scan no fim do `start_calc`).
-const TREE_SCAN_WAITING_CALC: &str = "a calcular a build — node power começa a seguir";
+// Chave i18n (comparada com o estado, por isso traduz-se onde se usa).
+const TREE_SCAN_WAITING_CALC: &str = "calculating the build — node power starts next";
 
 /// Slot de um pedido de contribuição em voo (resulta em Vec<StatDelta> ou erro).
 type ContribSlot = Arc<Mutex<Option<Result<Vec<StatDelta>, String>>>>;
@@ -1349,8 +1359,8 @@ impl ExileApp {
         let game = auth::game();
         if let Ok(conn) = core::db::open_file(auth::user_db_path()) {
             match core::account::character::delete_character(&conn, &game, &name) {
-                Ok(_) => self.builds_status = Some(format!("Build '{name}' apagada.")),
-                Err(e) => self.builds_status = Some(format!("Erro a apagar: {e}")),
+                Ok(_) => self.builds_status = Some(ui::tf("Build '{}' deleted.", &[&name])),
+                Err(e) => self.builds_status = Some(ui::tf("Error deleting: {}", &[&e])),
             }
         }
         self.pending_delete = None;
@@ -1380,7 +1390,7 @@ impl ExileApp {
             return;
         }
         self.busy = true;
-        self.builds_status = Some("A abrir o browser para ligares a conta GGG…".into());
+        self.builds_status = Some(ui::t("Opening the browser to link your GGG account…").into());
         let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
         let worker = slot.clone();
         std::thread::spawn(move || {
@@ -1412,9 +1422,9 @@ impl ExileApp {
                             };
                             // Outra conta → lista/stashes da anterior já não servem.
                             app.reset_game_state(cx);
-                            app.builds_status = Some("Conta ligada.".into());
+                            app.builds_status = Some(ui::t("Account linked.").into());
                         }
-                        Err(e) => app.builds_status = Some(format!("Login falhou: {e}")),
+                        Err(e) => app.builds_status = Some(ui::tf("Login failed: {}", &[&e])),
                     }
                     cx.notify();
                 });
@@ -1428,7 +1438,7 @@ impl ExileApp {
         auth::logout();
         self.account = None;
         self.reset_game_state(cx);
-        self.builds_status = Some("Sessão terminada.".into());
+        self.builds_status = Some(ui::t("Signed out.").into());
     }
 
     /// Importa a build do código PoB que está no clipboard (sem precisar de campo
@@ -1438,18 +1448,18 @@ impl ExileApp {
             return;
         }
         let Some(code) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            self.builds_status = Some("Clipboard vazio — copia o código PoB primeiro.".into());
+            self.builds_status = Some(ui::t("Clipboard empty — copy the PoB code first.").into());
             cx.notify();
             return;
         };
         let code = code.trim().to_string();
         if code.is_empty() {
-            self.builds_status = Some("Clipboard vazio — copia o código PoB primeiro.".into());
+            self.builds_status = Some(ui::t("Clipboard empty — copy the PoB code first.").into());
             cx.notify();
             return;
         }
         self.busy = true;
-        self.builds_status = Some("A importar build do PoB…".into());
+        self.builds_status = Some(ui::t("Importing PoB build…").into());
         let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
         let worker = slot.clone();
         std::thread::spawn(move || {
@@ -1485,7 +1495,7 @@ impl ExileApp {
                 match link {
                     Ok(_) => Ok(name.clone()),
                     // A build fica guardada mesmo sem ligar (relink depois).
-                    Err(e) => Err(format!("build '{name}' importada mas não ligada: {e}")),
+                    Err(e) => Err(ui::tf("build '{}' imported but not linked: {}", &[&name, &e])),
                 }
             })();
             if let Ok(mut g) = worker.lock() {
@@ -1503,7 +1513,7 @@ impl ExileApp {
                     app.reload_builds();
                     match res {
                         Ok(name) => {
-                            app.builds_status = Some(format!("Build '{name}' importada."));
+                            app.builds_status = Some(ui::tf("Build '{}' imported.", &[&name]));
                             app.invalidate_tree_for(&name);
                             app.invalidate_read_models();
                             app.open_build(name, cx);
@@ -1524,7 +1534,7 @@ impl ExileApp {
             return;
         }
         self.busy = true;
-        self.builds_status = Some(format!("A importar '{name}' da conta…"));
+        self.builds_status = Some(ui::tf("Importing '{}' from the account…", &[&name]));
         let game = auth::game();
         let slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
         let worker = slot.clone();
@@ -1548,7 +1558,7 @@ impl ExileApp {
                 let _ = touch_last_opened(&conn, &game, &name);
                 match link {
                     Ok(_) => Ok(name.clone()),
-                    Err(e) => Err(format!("'{name}' importada mas não ligada: {e}")),
+                    Err(e) => Err(ui::tf("'{}' imported but not linked: {}", &[&name, &e])),
                 }
             })();
             if let Ok(mut g) = worker.lock() {
@@ -1566,7 +1576,7 @@ impl ExileApp {
                     app.reload_builds();
                     match res {
                         Ok(name) => {
-                            app.builds_status = Some(format!("'{name}' importada."));
+                            app.builds_status = Some(ui::tf("'{}' imported.", &[&name]));
                             app.invalidate_tree_for(&name);
                             app.invalidate_read_models();
                             app.collapse_api_list(cx); // fecha a lista da conta
@@ -1642,7 +1652,7 @@ impl ExileApp {
                 .items_center()
                 .justify_center()
                 .size_full()
-                .child(spinner(th, Some("A carregar personagens…")))
+                .child(spinner(th, Some(ui::t("Loading characters…"))))
                 .into_any_element(),
             CharLoad::Err(e) => div()
                 .p_3()
@@ -1657,7 +1667,7 @@ impl ExileApp {
                         .font_family(FONT)
                         .text_size(px(15.0))
                         .pb_1()
-                        .child(format!("Personagens ({})", chars.len())),
+                        .child(ui::tf("Characters ({})", &[&chars.len()])),
                 );
                 for c in chars {
                     let league = c.league.clone().unwrap_or_default();
@@ -1686,7 +1696,7 @@ impl ExileApp {
                                             .text_color(th.ramp_3)
                                             .font_family(FONT)
                                             .text_size(px(11.0))
-                                            .child(format!("Nv {} {}", c.level, c.class)),
+                                            .child(ui::tf("Lv {} {}", &[&c.level, &c.class])),
                                     ),
                             )
                             .child(
@@ -1719,12 +1729,12 @@ impl ExileApp {
                     div()
                         .font_family(FONT)
                         .text_color(th.fg_0)
-                        .child(format!("Conta GGG: {name}")),
+                        .child(ui::tf("GGG account: {}", &[&name])),
                 )
                 .child(builds_btn(
                     th,
                     "logout",
-                    "Terminar sessão",
+                    ui::t("Sign out"),
                     !busy,
                     cx.listener(|app, _, _, cx| app.do_logout(cx)),
                 )),
@@ -1736,12 +1746,12 @@ impl ExileApp {
                     div()
                         .font_family(FONT)
                         .text_color(th.ramp_3)
-                        .child("Sem conta ligada"),
+                        .child(ui::t("No account linked")),
                 )
                 .child(builds_btn(
                     th,
                     "login",
-                    "Ligar conta GGG",
+                    ui::t("Link GGG account"),
                     !busy,
                     cx.listener(|app, _, _, cx| app.start_login(cx)),
                 )),
@@ -1756,7 +1766,7 @@ impl ExileApp {
                 .child(div().flex().items_center().gap_2().child(builds_btn(
                     th,
                     "imp-pob",
-                    "Importar código PoB (do clipboard)",
+                    ui::t("Import PoB code (from clipboard)"),
                     !busy,
                     cx.listener(|app, _, _, cx| app.import_pob_from_clipboard(cx)),
                 )));
@@ -1766,7 +1776,7 @@ impl ExileApp {
                 div().child(builds_btn(
                     th,
                     "load-api",
-                    "Carregar personagens da conta",
+                    ui::t("Load account characters"),
                     !busy,
                     cx.listener(|app, _, _, cx| {
                         app.api_list_open = true;
@@ -1780,7 +1790,7 @@ impl ExileApp {
             } else {
                 match &self.char_load {
                     CharLoad::Idle | CharLoad::Loading => {
-                        div().child(spinner(th, Some("A carregar personagens…")))
+                        div().child(spinner(th, Some(ui::t("Loading characters…"))))
                     }
                     CharLoad::Err(e) => div().text_color(th.bad).font_family(FONT).child(e.clone()),
                     CharLoad::Done(chars) => {
@@ -1804,11 +1814,7 @@ impl ExileApp {
                                     .font_family(FONT)
                                     .text_size(px(12.0))
                                     .text_color(th.ramp_3)
-                                    .child(format!(
-                                        "Personagens da conta ({}/{})",
-                                        shown.len(),
-                                        chars.len()
-                                    )),
+                                    .child(ui::tf("Account characters ({}/{})", &[&shown.len(), &chars.len()])),
                             )
                             .child(div().w(px(200.0)).child(match &self.api_filter_input {
                                 Some(inp) => inp.clone().into_any_element(),
@@ -1833,12 +1839,12 @@ impl ExileApp {
                                     .border_b_1()
                                     .border_color(th.line_0)
                                     .child(div().font_family(FONT).text_color(th.fg_0).child(
-                                        format!("{}  ·  Nv {} {}", c.name, c.level, c.class),
+                                        ui::tf("{}  ·  Lv {} {}", &[&c.name, &c.level, &c.class]),
                                     ))
                                     .child(builds_btn(
                                         th,
                                         SharedString::from(format!("imp-api-{name}")),
-                                        "Importar",
+                                        ui::t("Import"),
                                         !busy,
                                         cx.listener(move |app, _, _, cx| {
                                             app.import_api_char(name.clone(), cx)
@@ -1855,7 +1861,7 @@ impl ExileApp {
                             .child(builds_btn(
                                 th,
                                 "api-close",
-                                "Fechar lista",
+                                ui::t("Close list"),
                                 true,
                                 cx.listener(|app, _, _, cx| app.collapse_api_list(cx)),
                             ))
@@ -1885,7 +1891,11 @@ impl ExileApp {
                 div()
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .text_color(if msg.contains("falh") || msg.contains("não lig") {
+                    .text_color(if {
+                        // Erros nas duas línguas (as mensagens passam pelo i18n).
+                        let m = msg.to_lowercase();
+                        ["falh", "não lig", "erro", "fail", "not linked", "error"].iter().any(|k| m.contains(k))
+                    } {
                         th.bad
                     } else {
                         th.ramp_3
@@ -1915,11 +1925,7 @@ impl ExileApp {
                     .font_family(FONT)
                     .text_color(th.c_rare)
                     .text_size(px(14.0))
-                    .child(format!(
-                        "Builds guardadas ({}/{})",
-                        visible.len(),
-                        self.builds.len()
-                    )),
+                    .child(ui::tf("Saved builds ({}/{})", &[&visible.len(), &self.builds.len()])),
             )
             .child(div().w(px(240.0)).child(match &self.builds_filter_input {
                 Some(inp) => inp.clone().into_any_element(),
@@ -1942,9 +1948,9 @@ impl ExileApp {
                     .text_size(px(12.0))
                     .text_color(th.ramp_3)
                     .child(if self.builds.is_empty() {
-                        "Nenhuma ainda — importa da conta ou por código PoB.".to_string()
+                        ui::t("None yet — import from the account or by PoB code.").to_string()
                     } else {
-                        "Sem resultados para a pesquisa.".to_string()
+                        ui::t("No results for the search.").to_string()
                     }),
             );
         }
@@ -1953,11 +1959,11 @@ impl ExileApp {
             let when = b
                 .last_opened
                 .clone()
-                .map(|t| format!("aberta {}", short_date(&t)))
+                .map(|t| ui::tf("opened {}", &[&(short_date(&t))]))
                 .or_else(|| {
                     b.imported_at
                         .clone()
-                        .map(|t| format!("importada {}", short_date(&t)))
+                        .map(|t| ui::tf("imported {}", &[&(short_date(&t))]))
                 })
                 .unwrap_or_default();
             let league = b.league.clone().unwrap_or_default();
@@ -1999,7 +2005,7 @@ impl ExileApp {
                         .font_family(FONT)
                         .text_size(px(11.0))
                         .text_color(th.ramp_3)
-                        .child(format!("Nv {} {}  ·  {league}", b.level, b.class)),
+                        .child(ui::tf("Lv {} {}  ·  {}", &[&b.level, &b.class, &league])),
                 );
 
             // Lado direito: confirmação de apagar OU data + botão 🗑.
@@ -2014,7 +2020,7 @@ impl ExileApp {
                             .font_family(FONT)
                             .text_size(px(11.0))
                             .text_color(th.bad)
-                            .child("Apagar?"),
+                            .child(ui::t("Delete?")),
                     )
                     .child(
                         div()
@@ -2029,7 +2035,7 @@ impl ExileApp {
                             .on_click(
                                 cx.listener(move |app, _, _, cx| app.delete_build(yes.clone(), cx)),
                             )
-                            .child("Sim"),
+                            .child(ui::t("Yes")),
                     )
                     .child(
                         div()
@@ -2045,7 +2051,7 @@ impl ExileApp {
                                 app.pending_delete = None;
                                 cx.notify();
                             }))
-                            .child("Não"),
+                            .child(ui::t("No")),
                     )
             } else {
                 let del = name.clone();
@@ -2210,7 +2216,7 @@ impl ExileApp {
             core::db::open_file(auth::user_db_path()).and_then(|conn| list_saved(&conn, &game));
         self.calc_load = match res {
             Ok(list) if list.is_empty() => {
-                CalcLoad::Err("sem personagens importadas — importa uma na app".into())
+                CalcLoad::Err(ui::t("no imported characters — import one in the app").into())
             }
             Ok(list) => CalcLoad::Pick(list),
             Err(e) => CalcLoad::Err(e),
@@ -2301,7 +2307,7 @@ impl ExileApp {
                     app.invalidate_read_models();
                     app.sync_price_main_skill(cx);
                     // O scan da árvore estava à espera do cálculo → relança.
-                    if app.tree_scan_status.as_deref() == Some(TREE_SCAN_WAITING_CALC) {
+                    if app.tree_scan_status.as_deref() == Some(ui::t(TREE_SCAN_WAITING_CALC)) {
                         app.tree_scan_status = None;
                         let err = match &app.calc_load {
                             CalcLoad::Err(e) => Some(e.clone()),
@@ -2310,7 +2316,7 @@ impl ExileApp {
                         if matches!(app.calc_load, CalcLoad::Done(_)) {
                             app.start_tree_power_scan(cx);
                         } else if let Some(e) = err {
-                            app.tree_scan_status = Some(format!("sem cálculo — {e}"));
+                            app.tree_scan_status = Some(ui::tf("no calculation — {}", &[&e]));
                         }
                     }
                     cx.notify();
@@ -2818,12 +2824,12 @@ impl ExileApp {
                     self.start_calc(name, cx);
                 }
             }
-            self.tree_scan_status = Some(TREE_SCAN_WAITING_CALC.into());
+            self.tree_scan_status = Some(ui::t(TREE_SCAN_WAITING_CALC).into());
             cx.notify();
             return;
         }
         let Some(name) = self.active_char_name(cx) else {
-            self.tree_scan_status = Some("sem personagem activa".into());
+            self.tree_scan_status = Some(ui::t("no active character").into());
             cx.notify();
             return;
         };
@@ -3019,7 +3025,7 @@ impl ExileApp {
                         let any_heat = !app.tree_power_heat_rows().is_empty();
                         if !any_heat && total > 0 {
                             app.tree_scan_status =
-                                Some("node power: sem variação mensurável".into());
+                                Some(ui::t("node power: no measurable change").into());
                         }
                     }
                     cx.notify();
@@ -3146,7 +3152,7 @@ impl ExileApp {
 
         if auth::game() != "poe1" {
             self.stashes.upgrades = UpgradesLoad::Err(
-                "stash só funciona em PoE1 por agora (API GGG PoE1-only) — troca o jogo em Settings"
+                ui::t("stash only works in PoE1 for now (GGG API PoE1-only) — switch the game in Settings")
                     .into(),
             );
             cx.notify();
@@ -3154,13 +3160,13 @@ impl ExileApp {
         }
         let Some(name) = self.active_char_name(cx) else {
             self.stashes.upgrades =
-                UpgradesLoad::Err("abre uma build antes de procurar upgrades".into());
+                UpgradesLoad::Err(ui::t("open a build before looking for upgrades").into());
             cx.notify();
             return;
         };
         if tab_ids.is_empty() {
             self.stashes.upgrades =
-                UpgradesLoad::Err("sem tabs de equipamento para varrer (só currency/maps?)".into());
+                UpgradesLoad::Err(ui::t("no gear tabs to scan (only currency/maps?)").into());
             cx.notify();
             return;
         }
@@ -3408,10 +3414,7 @@ impl ExileApp {
                     Err(_) => break,
                 };
                 let progress = if snap.to_score > 0 && snap.done_tabs < snap.total_tabs {
-                    format!(
-                        "{}/{} tabs ({}/{} itens)",
-                        snap.done_tabs, snap.total_tabs, snap.scored, snap.to_score
-                    )
+                    ui::tf("{}/{} tabs ({}/{} items)", &[&snap.done_tabs, &snap.total_tabs, &snap.scored, &snap.to_score])
                 } else {
                     format!("{}/{} tabs", snap.done_tabs, snap.total_tabs)
                 };
@@ -3452,9 +3455,7 @@ impl ExileApp {
                             true
                         }
                         None if stalled => {
-                            let msg = format!(
-                                "o scan parou de responder após 90s ({progress}) — tenta Actualizar upgrades"
-                            );
+                            let msg = ui::tf("the scan stopped responding after 90s ({}) — try Refresh upgrades", &[&progress]);
                             if snap.items.is_empty() {
                                 app.stashes.upgrades = UpgradesLoad::Err(msg);
                             } else {
@@ -3492,7 +3493,7 @@ impl ExileApp {
         if auth::game() != "poe1" {
             if force {
                 self.stashes.upgrades = UpgradesLoad::Err(
-                    "stash só funciona em PoE1 por agora (API GGG PoE1-only) — troca o jogo em Settings"
+                    ui::t("stash only works in PoE1 for now (GGG API PoE1-only) — switch the game in Settings")
                         .into(),
                 );
                 cx.notify();
@@ -3502,7 +3503,7 @@ impl ExileApp {
         let Some(name) = self.active_char_name(cx) else {
             if force {
                 self.stashes.upgrades =
-                    UpgradesLoad::Err("abre uma build antes de procurar upgrades".into());
+                    UpgradesLoad::Err(ui::t("open a build before looking for upgrades").into());
                 cx.notify();
             }
             return;
@@ -3512,7 +3513,7 @@ impl ExileApp {
             TabsLoad::BlockedPoE2 => {
                 if force || matches!(self.stashes.upgrades, UpgradesLoad::Idle) {
                     self.stashes.upgrades = UpgradesLoad::Err(
-                        "API de stash PoE2 ainda fechada — upgrades precisam de tabs (PoE1).".into(),
+                        ui::t("PoE2 stash API still closed — upgrades need tabs (PoE1).").into(),
                     );
                     cx.notify();
                 }
@@ -3958,7 +3959,7 @@ impl ExileApp {
         };
         let r = self
             .with_user_db(|conn| f(conn, &ch))
-            .unwrap_or_else(|| Err("DB local indisponível".to_string()));
+            .unwrap_or_else(|| Err(ui::t("Local DB unavailable").to_string()));
         match r {
             Ok(()) => self.start_calc(ch, cx),
             Err(e) => {
@@ -3993,7 +3994,7 @@ impl ExileApp {
                 let gslot = self.game_db.borrow();
                 let game_db = gslot
                     .as_ref()
-                    .ok_or_else(|| "DB de jogo indisponível".to_string())?;
+                    .ok_or_else(|| ui::t("Game DB unavailable").to_string())?;
                 core::account::jewel_edit::set_tree_jewel_by_id(
                     user,
                     game_db,
@@ -4004,7 +4005,7 @@ impl ExileApp {
                     &extra,
                 )
             })
-            .unwrap_or_else(|| Err("DB local indisponível".to_string()));
+            .unwrap_or_else(|| Err(ui::t("Local DB unavailable").to_string()));
         match r {
             Ok(()) => {
                 self.invalidate_tree_for(&ch);
@@ -4025,7 +4026,7 @@ impl ExileApp {
     /// item mostra-se e é gerível, mas não soma DPS.
     pub(crate) fn add_item_from_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            self.calc_load = CalcLoad::Err("Clipboard vazio — copia o item no jogo primeiro.".into());
+            self.calc_load = CalcLoad::Err(ui::t("Clipboard empty — copy the item in game first.").into());
             cx.notify();
             return;
         };
@@ -4033,7 +4034,7 @@ impl ExileApp {
         let parsed = match core::price_check::parser::parse_item_text(&text, &game) {
             Ok(p) => p,
             Err(e) => {
-                self.calc_load = CalcLoad::Err(format!("Não parece um item do jogo: {e}"));
+                self.calc_load = CalcLoad::Err(ui::tf("Doesn't look like a game item: {}", &[&e]));
                 cx.notify();
                 return;
             }
@@ -4103,7 +4104,7 @@ impl ExileApp {
                 .items_center()
                 .justify_center()
                 .size_full()
-                .child(spinner(th, Some(&format!("A calcular {name}…"))))
+                .child(spinner(th, Some(&ui::tf("Calculating {}…", &[&name]))))
                 .into_any_element(),
             CalcLoad::Pick(list) => {
                 let mut col = div().flex().flex_col().gap_1().p_3().child(
@@ -4112,7 +4113,7 @@ impl ExileApp {
                         .font_family(FONT)
                         .text_size(px(15.0))
                         .pb_1()
-                        .child("Calculator — escolhe personagem"),
+                        .child(ui::t("Calculator — pick a character")),
                 );
                 for c in list {
                     let name = c.name.clone();
@@ -4143,7 +4144,7 @@ impl ExileApp {
                                     .text_color(th.ramp_3)
                                     .font_family(FONT)
                                     .text_size(px(11.0))
-                                    .child(format!("Nv {} {}", c.level, c.class)),
+                                    .child(ui::tf("Lv {} {}", &[&c.level, &c.class])),
                             ),
                     );
                 }
@@ -4169,15 +4170,10 @@ impl ExileApp {
                                 .text_color(th.ramp_2)
                                 .font_family(FONT)
                                 .text_size(px(12.0))
-                                .child(format!(
-                                    "Nv {} {}{}",
-                                    r.level,
-                                    r.class,
-                                    r.ascendancy
+                                .child(ui::tf("Lv {} {}{}", &[&r.level, &r.class, &(r.ascendancy
                                         .as_ref()
                                         .map(|a| format!(" / {a}"))
-                                        .unwrap_or_default()
-                                )),
+                                        .unwrap_or_default())])),
                         ),
                 );
                 // Stats-chave (as que existirem no mapa).
@@ -4233,7 +4229,7 @@ impl ExileApp {
                                     .text_color(th.ramp_3)
                                     .font_family(FONT)
                                     .text_size(px(11.0))
-                                    .child(format!("Nv {} · {}", sk.level, sk.kind)),
+                                    .child(ui::tf("Lv {} · {}", &[&sk.level, &sk.kind])),
                             ),
                     );
                 }
@@ -4265,7 +4261,7 @@ impl ExileApp {
                 .items_center()
                 .justify_center()
                 .size_full()
-                .child(spinner(th, Some(&format!("A calcular {name}…"))))
+                .child(spinner(th, Some(&ui::tf("Calculating {}…", &[&name]))))
                 .into_any_element(),
             CalcLoad::Err(e) => div()
                 .p_3()
@@ -4283,14 +4279,14 @@ impl ExileApp {
                         .text_color(th.c_rare)
                         .font_family(FONT)
                         .text_size(px(16.0))
-                        .child("Overview"),
+                        .child(ui::t("Overview")),
                 )
                 .child(
                     div()
                         .text_color(th.ramp_3)
                         .font_family(FONT)
                         .text_size(px(12.0))
-                        .child("Abre uma build no separador Builds."),
+                        .child(ui::t("Open a build in the Builds tab.")),
                 )
                 .into_any_element(),
         }
@@ -4357,22 +4353,19 @@ impl ExileApp {
         self.save_settings();
     }
 
-    fn language_select_options(current: &str) -> Vec<SelectOption> {
-        let mut opts = vec![
-            SelectOption::new("en", "English"),
-            SelectOption::new("pt", "Português"),
-        ];
-        if !current.is_empty() && !opts.iter().any(|o| o.id == current) {
-            opts.push(SelectOption::new(current.to_string(), current.to_string()));
-        }
-        opts
+    fn language_select_options() -> Vec<SelectOption> {
+        ui::i18n::LANGUAGES
+            .iter()
+            .map(|(code, name)| SelectOption::new(*code, *name))
+            .collect()
     }
 
     /// Cria o Select de idioma uma vez; nas entradas seguintes só actualiza
     /// tema e selecção (set_selected com o mesmo id não fecha o menu).
     fn sync_language_select(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme.clone();
-        let lang = self.settings.language.clone();
+        // "pt" (versões antigas) → "pt-PT".
+        let lang = ui::i18n::normalize(&self.settings.language).to_string();
         if let Some(sel) = self.language_select.clone() {
             sel.update(cx, |s, cx| {
                 s.set_theme(theme);
@@ -4380,11 +4373,11 @@ impl ExileApp {
             });
             return;
         }
-        let opts = Self::language_select_options(&lang);
+        let opts = Self::language_select_options();
         let sel = Select::new(cx);
         sel.update(cx, |s, cx| {
             s.set_theme(theme);
-            s.set_placeholder("Idioma…");
+            s.set_placeholder(ui::t("Language…"));
             s.set_options(opts, cx);
             s.set_selected(lang, cx);
         });
@@ -4397,8 +4390,10 @@ impl ExileApp {
                 return;
             }
             app.settings.language = lang;
+            // Global: o render seguinte (todas as janelas) já sai nesta língua.
+            ui::i18n::set_language(&app.settings.language);
             app.save_settings();
-            cx.notify();
+            cx.refresh_windows();
         })
         .detach();
         self.language_select = Some(sel);
@@ -4433,7 +4428,7 @@ impl ExileApp {
         if !current.is_empty() && !opts.iter().any(|o| o.id == current) {
             opts.insert(
                 0,
-                SelectOption::new(current.clone(), format!("{current} (não está na lista)")),
+                SelectOption::new(current.clone(), ui::tf("{} (not in the list)", &[&current])),
             );
         }
         opts
@@ -4454,7 +4449,7 @@ impl ExileApp {
             let sel = Select::new(cx);
             sel.update(cx, |s, cx| {
                 s.set_theme(theme);
-                s.set_placeholder("Escolher liga…");
+                s.set_placeholder(ui::t("Choose league…"));
                 s.set_options(opts, cx);
                 s.set_selected(league, cx);
             });
@@ -4486,7 +4481,7 @@ impl ExileApp {
                 return;
             }
             if cached.is_empty() {
-                self.leagues_load = LeaguesLoad::Err("Lista de ligas vazia".into());
+                self.leagues_load = LeaguesLoad::Err(ui::t("League list empty").into());
             } else {
                 self.leagues_load = LeaguesLoad::Ready;
                 self.sync_league_select(cx);
@@ -4547,7 +4542,7 @@ impl ExileApp {
                         Ok(_) => {
                             if still_here {
                                 app.leagues_load =
-                                    LeaguesLoad::Err("Lista de ligas vazia".into());
+                                    LeaguesLoad::Err(ui::t("League list empty").into());
                             }
                         }
                         Err(e) => {
@@ -4631,7 +4626,7 @@ impl ExileApp {
                     .font_family(FONT)
                     .text_size(px(15.0))
                     .pb_1()
-                    .child("Settings"),
+                    .child(ui::t("Settings")),
             )
             .child({
                 let mut row = div().flex().flex_col().gap_1().pb_2().child(
@@ -4639,7 +4634,7 @@ impl ExileApp {
                         .text_color(th.ramp_2)
                         .font_family(FONT)
                         .text_size(px(12.0))
-                        .child("Tema (cores) — muda a app toda ao vivo"),
+                        .child(ui::t("Theme (colours) — changes the whole app live")),
                 );
                 let mut chips = div().flex().gap_2().flex_wrap();
                 for (name, _) in Theme::presets() {
@@ -4707,7 +4702,7 @@ impl ExileApp {
                         div()
                             .text_color(th.ramp_2)
                             .font_family(FONT)
-                            .child("Jogo"),
+                            .child(ui::t("Game")),
                     )
                     .child(
                         div()
@@ -4744,14 +4739,14 @@ impl ExileApp {
                         div()
                             .text_color(th.ramp_2)
                             .font_family(FONT)
-                            .child("Idioma"),
+                            .child(ui::t("Language")),
                     )
                     .child(div().w(px(240.0)).child(lang_control))
             })
             .child({
                 let league_control: AnyElement = match &self.leagues_load {
                     LeaguesLoad::Loading | LeaguesLoad::Idle => {
-                        spinner(th, Some("A carregar ligas…")).into_any_element()
+                        spinner(th, Some(ui::t("Loading leagues…"))).into_any_element()
                     }
                     LeaguesLoad::Ready => match &self.league_select {
                         Some(sel) => sel.clone().into_any_element(),
@@ -4786,7 +4781,7 @@ impl ExileApp {
                                 div()
                                     .text_color(th.ramp_2)
                                     .font_family(FONT)
-                                    .child("Liga"),
+                                    .child(ui::t("League")),
                             )
                             .child(div().w(px(240.0)).child(league_control)),
                     );
@@ -4798,21 +4793,19 @@ impl ExileApp {
                             .text_color(th.warn)
                             .font_family(FONT)
                             .text_size(px(11.0))
-                            .child(format!(
-                                "Dropdown indisponível ({msg}). Escreve a liga à mão."
-                            )),
+                            .child(ui::tf("Dropdown unavailable ({}). Type the league by hand.", &[&msg])),
                     );
                 }
                 col
             })
-            .child(ro_row("Hotkey", self.settings.hotkey.clone()))
+            .child(ro_row(ui::t("Hotkey"), self.settings.hotkey.clone()))
             .child(
                 div()
                     .pt_2()
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child("Clica Jogo/Price-check p/ alternar (grava já). Idioma e liga: dropdown (liga: fallback texto se o fetch falhar). Hotkey: só leitura."),
+                    .child(ui::t("Click Game/Price-check to toggle (saved immediately). Language and league: dropdown (league: text fallback if the fetch fails). Hotkey: read-only.")),
             )
     }
 
@@ -4862,7 +4855,7 @@ impl ExileApp {
                                 .text_color(th.ramp_2)
                                 .font_family(FONT)
                                 .text_size(px(10.0))
-                                .child(format!("Raio: {r:.0}")),
+                                .child(ui::tf("Radius: {}", &[&format!("{:.0}", r)])),
                         );
                     }
                     for m in sj.mods.iter().take(14) {
@@ -4894,7 +4887,7 @@ impl ExileApp {
                                 .text_color(th.c_currency)
                                 .font_family(FONT)
                                 .text_size(px(13.0))
-                                .child("Jewel Socket (vazio)"),
+                                .child(ui::t("Jewel Socket (empty)")),
                         )
                         .child(
                             div()
@@ -4938,12 +4931,9 @@ impl ExileApp {
                         .text_size(px(10.0))
                         .child(if c.conqueror.is_empty() {
                             // Só mods de raio «Transformed…» (sem Timeless).
-                            format!("Transformado por {}", c.by_jewel)
+                            ui::tf("Transformed by {}", &[&c.by_jewel])
                         } else {
-                            format!(
-                                "Conquistado por {} ({}, seed {})",
-                                c.by_jewel, c.conqueror, c.seed
-                            )
+                            ui::tf("Conquered by {} ({}, seed {})", &[&c.by_jewel, &c.conqueror, &c.seed])
                         }),
                 );
             if c.pending_notable {
@@ -4953,7 +4943,7 @@ impl ExileApp {
                         .text_color(th.c_magic)
                         .font_family(FONT)
                         .text_size(px(11.0))
-                        .child("Notable depende do seed (ver no jogo). Pool possível:"),
+                        .child(ui::t("Notable depends on the seed (check in game). Possible pool:")),
                 );
                 for name in c.pool_names.iter().take(12) {
                     panel = panel.child(
@@ -4971,7 +4961,7 @@ impl ExileApp {
                         .text_color(th.ramp_3)
                         .font_family(FONT)
                         .text_size(px(11.0))
-                        .child("Delta: — (depende do seed)"),
+                        .child(ui::t("Delta: — (depends on the seed)")),
                 );
             } else {
                 for s in n.stats.iter().take(12) {
@@ -4993,9 +4983,9 @@ impl ExileApp {
                     };
                     let single_state = self.tree_power_state(&single_key);
                     let single_header = if allocated {
-                        "Tirar só este nó:"
+                        ui::t("Remove only this node:")
                     } else {
-                        "Alocar só este nó:"
+                        ui::t("Allocate only this node:")
                     };
                     panel = panel.child(
                         div()
@@ -5011,9 +5001,9 @@ impl ExileApp {
                         };
                         let path_state = self.tree_power_state(&path_key);
                         let path_header = if allocated {
-                            format!("Ao clicar: remove {count} nós:")
+                            ui::tf("On click: removes {} nodes:", &[&count])
                         } else {
-                            format!("Ao clicar: aloca o caminho ({count} pontos):")
+                            ui::tf("On click: allocates the path ({} points):", &[&count])
                         };
                         panel = panel.child(
                             div()
@@ -5028,7 +5018,7 @@ impl ExileApp {
 
         let allocated = n.allocated;
         let title = if allocated {
-            format!("{}  ·  alocado", n.name)
+            ui::tf("{}  ·  allocated", &[&n.name])
         } else {
             n.name.clone()
         };
@@ -5054,14 +5044,14 @@ impl ExileApp {
             .map(|k| self.tree_power_state(k))
             .unwrap_or(ContribState::None);
         let single_header = if allocated {
-            "Tirar só este nó:"
+            ui::t("Remove only this node:")
         } else {
-            "Alocar só este nó:"
+            ui::t("Allocate only this node:")
         };
         let path_header = if allocated {
-            format!("Ao clicar: remove {count} nós (este + os que dependem dele):")
+            ui::tf("On click: removes {} nodes (this one + those that depend on it):", &[&count])
         } else {
-            format!("Ao clicar: aloca o caminho ({count} pontos):")
+            ui::tf("On click: allocates the path ({} points):", &[&count])
         };
         let head_delta = match &path_state {
             ContribState::Ready(e) if !e.is_empty() => {
@@ -5116,9 +5106,7 @@ impl ExileApp {
                     .text_color(th.c_unique)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child(format!(
-                        "Pode ser alocado sem ligação ({leap_lbl})"
-                    )),
+                    .child(ui::tf("Can be allocated without a connection ({})", &[&leap_lbl])),
             );
         }
         if let Some(cj) = &n.cluster_of {
@@ -5128,7 +5116,7 @@ impl ExileApp {
                     .text_color(th.c_magic)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child(format!("Cluster: {cj}")),
+                    .child(ui::tf("Cluster: {}", &[&cj])),
             );
         }
         for s in n.stats.iter().take(10) {
@@ -5160,9 +5148,9 @@ impl ExileApp {
             ));
         } else {
             let note = if allocated {
-                "Ao clicar: remove só este nó (1 ponto)."
+                ui::t("On click: removes only this node (1 point).")
             } else {
-                "Ao clicar: aloca só este nó (1 ponto)."
+                ui::t("On click: allocates only this node (1 point).")
             };
             panel = panel.child(
                 div()
@@ -5183,9 +5171,9 @@ impl ExileApp {
         let summary = self.passive_tree.stats_summary.clone();
         let n = summary.len();
         let header = if open {
-            format!("▾ Resumo de stats ({n})")
+            ui::tf("▾ Stats summary ({})", &[&n])
         } else {
-            format!("▸ Resumo de stats ({n})")
+            ui::tf("▸ Stats summary ({})", &[&n])
         };
         let mut panel = div()
             .absolute()
@@ -5233,7 +5221,7 @@ impl ExileApp {
                         .text_color(th.ramp_3)
                         .font_family(FONT)
                         .text_size(px(11.0))
-                        .child("Sem stats (abre uma personagem com árvore)."),
+                        .child(ui::t("No stats (open a character with a tree).")),
                 );
             } else {
                 for line in summary.iter().take(40) {
@@ -5253,7 +5241,7 @@ impl ExileApp {
                             .text_color(th.ramp_3)
                             .font_family(FONT)
                             .text_size(px(10.0))
-                            .child(format!("… e mais {}", n - 40)),
+                            .child(ui::tf("… and {} more", &[&(n - 40)])),
                     );
                 }
             }
@@ -5283,7 +5271,7 @@ impl ExileApp {
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child("Ecrã por migrar (ver GPUI_SCREEN_MAP.md)"),
+                    .child(ui::t("Screen not migrated yet (see GPUI_SCREEN_MAP.md)")),
             )
     }
 
@@ -5312,7 +5300,7 @@ impl ExileApp {
             );
 
         let active = self.active_tab;
-        let nav_item = |icon: &str, label: &str, cx: &mut Context<Self>| {
+        let nav_item = |icon: &str, label: &'static str, cx: &mut Context<Self>| {
             let idx = nav_index(label);
             let is_active = idx == active;
             let bg_color = if is_active { th.bg_2 } else { th.bg_0 };
@@ -5339,7 +5327,7 @@ impl ExileApp {
                     cx.notify();
                 }))
                 .child(div().w(px(16.0)).child(icon.to_string()))
-                .child(div().child(label.to_string()))
+                .child(div().child(nav_label(label)))
         };
 
         // Todos menos Settings (fica colado em baixo).
@@ -5391,7 +5379,7 @@ impl Render for ExileApp {
             let input = TextEdit::new(cx);
             input.update(cx, |f, _| {
                 f.set_theme(theme);
-                f.set_placeholder("Pesquisar build (nome ou classe)…");
+                f.set_placeholder(ui::t("Search build (name or class)…"));
             });
             cx.subscribe(&input, |app, _inp, ev, cx| {
                 let s = match ev {
@@ -5411,7 +5399,7 @@ impl Render for ExileApp {
                 let input = TextEdit::new(cx);
                 input.update(cx, |f, cx| {
                     f.set_theme(theme);
-                    f.set_placeholder("Nome da liga (ex. Forbidden Rites)");
+                    f.set_placeholder(ui::t("League name (e.g. Forbidden Rites)"));
                     f.set_text(league, cx);
                 });
                 cx.subscribe(&input, |app, _inp, ev, cx| {
@@ -5441,7 +5429,7 @@ impl Render for ExileApp {
             let input = TextEdit::new(cx);
             input.update(cx, |f, _| {
                 f.set_theme(theme);
-                f.set_placeholder("Pesquisar personagem…");
+                f.set_placeholder(ui::t("Search character…"));
             });
             cx.subscribe(&input, |app, _inp, ev, cx| {
                 let s = match ev {
@@ -5569,7 +5557,7 @@ impl Render for ExileApp {
                         .size_full()
                         .items_center()
                         .justify_center()
-                        .child(spinner(&self.theme, Some("A carregar a árvore…")))
+                        .child(spinner(&self.theme, Some(ui::t("Loading the tree…"))))
                         .into_any_element()
                 } else if let Some(err) = &self.tree_load_err {
                     div()
@@ -5590,8 +5578,8 @@ impl Render for ExileApp {
                 let (used, asc_used) = self.passive_tree.point_counts();
                 let pts_label = match core::passive_path::available_main_points(self.tree_char_level)
                 {
-                    Some(avail) => format!("Pontos: {used} / {avail}"),
-                    None => format!("Pontos: {used} (disponíveis: n/d)"),
+                    Some(avail) => ui::tf("Points: {} / {}", &[&used, &avail]),
+                    None => ui::tf("Points: {} (available: n/a)", &[&used]),
                 };
                 let asc_label = format!(
                     "Asc: {asc_used}/{}",
@@ -5608,7 +5596,7 @@ impl Render for ExileApp {
                     && self.tree_scan_total > 0
                     && heat_rows.is_empty()
                 {
-                    Some("node power: sem variação mensurável".into())
+                    Some(ui::t("node power: no measurable change").into())
                 } else {
                     None
                 };
@@ -5763,7 +5751,7 @@ impl Render for ExileApp {
                                     .text_color(self.theme.fg_0)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(self.theme.bg_3))
-                                    .child("Repor")
+                                    .child(ui::t("Reset"))
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
@@ -5805,7 +5793,7 @@ impl Render for ExileApp {
                                     .child(if show_power {
                                         "Power ✓"
                                     } else {
-                                        "Mostrar power"
+                                        ui::t("Show power")
                                     })
                                     .tooltip(move |_w, app| {
                                         let th = th_tip.clone();
@@ -5885,7 +5873,7 @@ fn overview_skills_card(
             .text_color(th.ramp_3)
             .font_family(FONT)
             .text_size(px(12.0))
-            .child("Sem skills de dano.")
+            .child(ui::t("No damage skills."))
             .into_any_element();
     }
     let n = skills.len();
@@ -5940,7 +5928,7 @@ fn overview_skills_card(
                     .text_color(th.bg_0)
                     .font_family(FONT)
                     .text_size(px(9.0))
-                    .child("MAIN SKILL"),
+                    .child(ui::t("MAIN SKILL")),
             );
         }
         left = left.child(
@@ -5948,7 +5936,7 @@ fn overview_skills_card(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child(format!("Nv {} · {}", s.level, s.kind)),
+                .child(ui::tf("Lv {} · {}", &[&s.level, &s.kind])),
         );
         row = row.child(left);
         if is_main {
@@ -6367,9 +6355,9 @@ fn trade_search_button(
             price.update(app, |pc, cx| pc.start_trade_search(item, cx));
         })
         .child(if dirty {
-            "🔍 Pesquisar de novo (filtros mudaram)"
+            ui::t("🔍 Search again (filters changed)")
         } else {
-            "🔍 Pesquisar no Trade"
+            ui::t("🔍 Search on Trade")
         })
         .into_any_element()
 }
@@ -6566,7 +6554,7 @@ fn gem_hover_card(
     let corr_label = if item.corrupted {
         "Corrupted".to_string()
     } else {
-        "Não corrupted".to_string()
+        ui::t("Not corrupted").to_string()
     };
     card = card.child(sep(th)).child(toggle_row(
         th,
@@ -6595,13 +6583,13 @@ fn item_hover_body(
             .p_3()
             .text_color(th.bad)
             .font_family(FONT)
-            .child(format!("Falha a parsear item: {err}"))
+            .child(ui::tf("Failed to parse item: {}", &[&err]))
             .into_any_element(),
         (None, None) => div()
             .p_3()
             .text_color(th.ramp_2)
             .font_family(FONT)
-            .child("Copia um item no jogo (Ctrl+C)…")
+            .child(ui::t("Copy an item in game (Ctrl+C)…"))
             .into_any_element(),
     }
 }
@@ -7393,7 +7381,7 @@ impl Render for TreePowerTip {
             .text_color(self.th.fg_0)
             .font_family(FONT)
             .child(
-                "Realça os nós pela variação de DPS se alocados/removidos",
+                ui::t("Highlights nodes by DPS change if allocated/removed"),
             )
     }
 }
@@ -7437,9 +7425,9 @@ fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
             .text_color(th.ramp_3)
             .font_family(FONT)
             .text_size(px(11.0))
-            .child("Sem pesquisa ainda.")
+            .child(ui::t("No search yet."))
             .into_any_element(),
-        TradeLoad::Loading => spinner(th, Some("A pesquisar no Trade…")).into_any_element(),
+        TradeLoad::Loading => spinner(th, Some(ui::t("Searching Trade…"))).into_any_element(),
         TradeLoad::Err(e) => div()
             .text_color(th.bad)
             .font_family(FONT)
@@ -7455,7 +7443,7 @@ fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
                     .text_color(th.ramp_2)
                     .font_family(FONT)
                     .text_size(px(12.0))
-                    .child(format!("Resultados ({})", listings.len())),
+                    .child(ui::tf("Results ({})", &[&listings.len()])),
             );
             if let Some(url) = ts.web_url.clone() {
                 head = head.child(
@@ -7475,7 +7463,7 @@ fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
                         .on_click(move |_ev, _window, _app| {
                             let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
                         })
-                        .child("🔗 Abrir no site"),
+                        .child(ui::t("🔗 Open on the site")),
                 );
             }
             let mut col = div().flex().flex_col().gap_1().child(head);
@@ -7538,7 +7526,7 @@ fn delta_extra(th: &Theme, delta: &DeltaLoad, item: &Option<ParsedItem>) -> Opti
     match delta {
         DeltaLoad::Idle => None,
         DeltaLoad::Computing => {
-            Some(spinner(th, Some("A calcular delta vs equipado…")).into_any_element())
+            Some(spinner(th, Some(ui::t("Calculating delta vs equipped…"))).into_any_element())
         }
         DeltaLoad::Err(e) => Some(
             div()
@@ -7587,7 +7575,7 @@ fn delta_extra(th: &Theme, delta: &DeltaLoad, item: &Option<ParsedItem>) -> Opti
                         .unwrap_or_else(|| cmp.slot_label.clone());
                     card = card.child(extra_head(
                         th,
-                        format!("vs {} — {}", cmp.character, replaced),
+                        ui::tf("vs {} — {}", &[&cmp.character, &replaced]),
                     ));
                     for (_, s) in leftovers {
                         card = card.child(kv_row(
@@ -7620,7 +7608,7 @@ fn delta_extra(th: &Theme, delta: &DeltaLoad, item: &Option<ParsedItem>) -> Opti
                     }
                     card = card.child(extra_head(
                         th,
-                        format!("impacto na build — {}", b.character),
+                        ui::tf("build impact — {}", &[&b.character]),
                     ));
                     for (label, sd) in rows {
                         let color = if sd.delta > 0.0 {
@@ -7668,14 +7656,14 @@ fn is_local_defence_stat(stat: &str) -> bool {
 /// "DPS". A ordem de aparição segue a dos deltas (já ordenados por ganho).
 fn build_stat_display(stat: &str) -> Option<&'static str> {
     Some(match stat {
-        "CombinedDPS" => "DPS total",
-        "EffectiveDPS" => "DPS efetivo",
-        "TotalDot" => "Dano por tempo (DoT)",
+        "CombinedDPS" => ui::t("Total DPS"),
+        "EffectiveDPS" => ui::t("Effective DPS"),
+        "TotalDot" => ui::t("Damage over time (DoT)"),
         "TotalEHP" => "EHP",
-        "Life" => "Vida",
-        "EnergyShield" => "Escudo de energia",
+        "Life" => ui::t("Life"),
+        "EnergyShield" => ui::t("Energy shield"),
         "Mana" => "Mana",
-        "Spirit" => "Espírito",
+        "Spirit" => ui::t("Spirit"),
         _ => return None,
     })
 }
@@ -7773,7 +7761,7 @@ impl Render for OverlayView {
             .flex()
             .gap_2()
             .child(tab("Trade", show_trades, true, &th, cx))
-            .child(tab("Impacto", !show_trades, false, &th, cx));
+            .child(tab(ui::t("Impact"), !show_trades, false, &th, cx));
 
         let content = if show_trades {
             trade_el
@@ -7784,7 +7772,7 @@ impl Render for OverlayView {
                     .py_1()
                     .text_color(th.ramp_2)
                     .text_size(px(12.0))
-                    .child("Sem build ativa para comparar.")
+                    .child(ui::t("No active build to compare."))
                     .into_any_element()
             })
         };
@@ -8000,6 +7988,7 @@ fn game_window_center() -> Option<(f32, f32)> {
 
 fn main() {
     crate::perf::init();
+    ui::i18n::set_language(&auth::settings().language);
     application().run(|cx: &mut App| {
         let _startup = crate::perf::span("app.init");
         if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(FONTIN)]) {

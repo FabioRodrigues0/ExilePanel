@@ -454,7 +454,7 @@ pub fn spinner(theme: &Theme, label: Option<&str>) -> impl IntoElement {
                 .font_family(FONT)
                 .text_size(px(11.0))
                 .text_color(theme.ramp_2)
-                .child(label.unwrap_or("A carregar...").to_string()),
+                .child(label.unwrap_or(crate::i18n::t("Loading...")).to_string()),
         )
 }
 

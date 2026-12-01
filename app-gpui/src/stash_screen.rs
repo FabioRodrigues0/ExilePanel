@@ -238,7 +238,7 @@ impl StashScreen {
     pub fn start_wealth_calc(&mut self, cx: &mut Context<ExileApp>) {
         if auth::game() != "poe1" {
             self.wealth = WealthLoad::Err(
-                "stash só funciona em PoE1 por agora (API oficial da GGG é PoE1-only) — troca o jogo em Settings"
+                ui::t("stash only works in PoE1 for now (the official GGG API is PoE1-only) — switch the game in Settings")
                     .into(),
             );
             cx.notify();
@@ -307,7 +307,7 @@ impl StashScreen {
     pub fn start_sell_eval(&mut self, tab_id: String, tab_name: String, cx: &mut Context<ExileApp>) {
         if auth::game() != "poe1" {
             self.sell = SellLoad::Err(
-                "stash só funciona em PoE1 por agora (API oficial da GGG é PoE1-only)".into(),
+                ui::t("stash only works in PoE1 for now (the official GGG API is PoE1-only)").into(),
             );
             cx.notify();
             return;
@@ -461,7 +461,7 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
             app.stashes.start_wealth_calc(cx);
             cx.notify();
         }))
-        .child(button(th, "Calcular valor", true));
+        .child(button(th, ui::t("Calculate value"), true));
 
     let mut box_ = panel_container(th)
         .gap_2()
@@ -470,7 +470,7 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_label(th, "Valor da conta"))
+                .child(section_label(th, ui::t("Account value")))
                 .child(calc_btn),
         );
 
@@ -478,7 +478,7 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
         WealthLoad::Loading => {
             box_ = box_.child(spinner(
                 th,
-                Some("A calcular… (pode levar minutos — rate limit GGG)"),
+                Some(ui::t("Calculating… (may take minutes — GGG rate limit)")),
             ));
         }
         WealthLoad::Err(e) => {
@@ -506,10 +506,7 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
                     &snap.primary_currency,
                     snap.total_secondary,
                     &snap.secondary_currency,
-                    Some(SharedString::from(format!(
-                        "último snapshot · {}",
-                        snap.taken_at
-                    ))),
+                    Some(SharedString::from(ui::tf("last snapshot · {}", &[&snap.taken_at]))),
                 ));
                 box_ = box_.child(priced_items_list(
                     th,
@@ -519,7 +516,7 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
             } else {
                 box_ = box_.child(muted_hint(
                     th,
-                    "Sem snapshot — clica «Calcular valor» (PoE1).",
+                    ui::t("No snapshot — click «Calculate value» (PoE1)."),
                 ));
             }
         }
@@ -613,7 +610,7 @@ fn priced_items_list(th: &Theme, items: &[PricedItem], currency: &str) -> AnyEle
         .flex_col()
         .gap_1()
         .mt_1()
-        .child(section_label(th, "Items (agregados)"))
+        .child(section_label(th, ui::t("Items (aggregated)")))
         .child(valued_item_list(th, "stash-items-breakdown", &rows, 180.0));
     if items.len() > 40 {
         col = col.child(muted_hint(
@@ -630,7 +627,7 @@ fn tabs_breakdown(th: &Theme, r: &CurrencyValueResult) -> AnyElement {
         .flex_col()
         .gap_0p5()
         .mt_2()
-        .child(section_label(th, "Por tab"));
+        .child(section_label(th, ui::t("By tab")));
     for t in r.tabs.iter().filter(|t| t.value > 0.0).take(20) {
         col = col.child(kv_row(
             th,
@@ -644,10 +641,10 @@ fn tabs_breakdown(th: &Theme, r: &CurrencyValueResult) -> AnyElement {
 fn history_section(th: &Theme, screen: &StashScreen) -> AnyElement {
     let mut box_ = panel_container(th)
         .gap_2()
-        .child(section_label(th, "Histórico"));
+        .child(section_label(th, ui::t("History")));
 
     if screen.history.is_empty() {
-        box_ = box_.child(muted_hint(th, "Ainda sem snapshots nesta liga."));
+        box_ = box_.child(muted_hint(th, ui::t("No snapshots in this league yet.")));
         return box_.into_any_element();
     }
 
@@ -683,12 +680,12 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
 
     match &screen.tabs {
         TabsLoad::Idle | TabsLoad::Loading => {
-            left = left.child(spinner(th, Some("A carregar…")));
+            left = left.child(spinner(th, Some(ui::t("Loading…"))));
         }
         TabsLoad::BlockedPoE2 => {
             left = left.child(muted_hint(
                 th,
-                "API stash PoE2 fechada — troca para PoE1 em Settings.",
+                ui::t("PoE2 stash API closed — switch to PoE1 in Settings."),
             ));
         }
         TabsLoad::Err(e) => {
@@ -746,15 +743,15 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
         .child(section_label(th, title))
         .child(muted_hint(
             th,
-            "Rares: piso da base (ninja) + price-check guardado — estimativa por mods pausada.",
+            ui::t("Rares: base floor (ninja) + saved price-check — mod-based estimate paused."),
         ));
 
     match &screen.sell {
         SellLoad::Idle => {
-            right = right.child(muted_hint(th, "Escolhe uma tab à esquerda."));
+            right = right.child(muted_hint(th, ui::t("Pick a tab on the left.")));
         }
         SellLoad::Loading => {
-            right = right.child(spinner(th, Some("A avaliar tab…")));
+            right = right.child(spinner(th, Some(ui::t("Valuing tab…"))));
         }
         SellLoad::Err(e) => {
             right = right.child(error_text(th, e.clone()));
@@ -773,12 +770,12 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
                     ))
                     .child(badge(
                         th,
-                        format!("{priced} com valor"),
+                        ui::tf("{} valued", &[&priced]),
                         Some(th.ok),
                     ))
                     .child(badge(
                         th,
-                        format!("{} sem valor", r.unpriced),
+                        ui::tf("{} without value", &[&r.unpriced]),
                         Some(th.warn),
                     )),
             );

@@ -117,9 +117,9 @@ pub fn game_db_path() -> PathBuf {
 /// (o user tem de entrar uma vez pela app Tauri).
 pub async fn access_token(client: &reqwest::Client) -> Result<String, String> {
     let raw = std::fs::read_to_string(tokens_path())
-        .map_err(|_| "sem login — entra uma vez pela app para autorizar a conta GGG".to_string())?;
+        .map_err(|_| ui::t("not logged in — sign in once in the app to authorise the GGG account").to_string())?;
     let mut ts: TokenSet =
-        serde_json::from_str(&raw).map_err(|e| format!("token ilegível: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| ui::tf("unreadable token: {}", &[&e]))?;
 
     if ts.expires_at > now_secs() + MARGIN_SECS {
         return Ok(ts.access_token);
@@ -136,19 +136,16 @@ pub async fn access_token(client: &reqwest::Client) -> Result<String, String> {
         ])
         .send()
         .await
-        .map_err(|e| format!("refresh do token falhou: {e}"))?;
+        .map_err(|e| ui::tf("token refresh failed: {}", &[&e]))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "refresh do token: HTTP {} (talvez precises de re-login na app)",
-            resp.status()
-        ));
+        return Err(ui::tf("token refresh: HTTP {} (you may need to log in again in the app)", &[&resp.status()]));
     }
 
     let tr: TokenResponse = resp
         .json()
         .await
-        .map_err(|e| format!("resposta de refresh ilegível: {e}"))?;
+        .map_err(|e| ui::tf("unreadable refresh response: {}", &[&e]))?;
 
     ts.access_token = tr.access_token;
     ts.refresh_token = tr.refresh_token;
@@ -199,7 +196,7 @@ fn open_browser(url: &str) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(url)
         .spawn()
-        .map_err(|e| format!("não consegui abrir o browser (xdg-open): {e}"))?;
+        .map_err(|e| ui::tf("couldn't open the browser (xdg-open): {}", &[&e]))?;
     Ok(())
 }
 
@@ -211,7 +208,7 @@ struct CallbackResult {
 /// Servidor TCP mínimo (uma ligação) à espera do redirect do OAuth.
 fn wait_for_callback() -> Result<CallbackResult, String> {
     let listener = TcpListener::bind(("127.0.0.1", CALLBACK_PORT))
-        .map_err(|e| format!("não consegui abrir localhost:{CALLBACK_PORT}: {e}"))?;
+        .map_err(|e| ui::tf("couldn't open localhost:{}: {}", &[&CALLBACK_PORT, &e]))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + CALLBACK_TIMEOUT;
     loop {
@@ -223,7 +220,7 @@ fn wait_for_callback() -> Result<CallbackResult, String> {
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
-                    return Err("timeout à espera da autorização (120s)".into());
+                    return Err(ui::t("timed out waiting for authorisation (120s)").into());
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -298,7 +295,7 @@ pub async fn login() -> Result<String, String> {
         .await
         .map_err(|e| format!("listener OAuth falhou: {e}"))??;
     if callback.state != expected_state {
-        return Err("state OAuth não corresponde — autoriza outra vez".into());
+        return Err(ui::t("OAuth state mismatch — authorise again").into());
     }
 
     // Troca code → tokens.
@@ -316,16 +313,16 @@ pub async fn login() -> Result<String, String> {
         ])
         .send()
         .await
-        .map_err(|e| format!("pedido de token falhou: {e}"))?;
+        .map_err(|e| ui::tf("token request failed: {}", &[&e]))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("pedido de token falhou ({status}): {body}"));
+        return Err(ui::tf("token request failed ({}): {}", &[&status, &body]));
     }
     let tr: TokenResponse = resp
         .json()
         .await
-        .map_err(|e| format!("resposta de token inválida: {e}"))?;
+        .map_err(|e| ui::tf("invalid token response: {}", &[&e]))?;
 
     // Perfil (nome da conta).
     let prof = client
@@ -334,7 +331,7 @@ pub async fn login() -> Result<String, String> {
         .header("Authorization", format!("Bearer {}", tr.access_token))
         .send()
         .await
-        .map_err(|e| format!("pedido de perfil falhou: {e}"))?;
+        .map_err(|e| ui::tf("profile request failed: {}", &[&e]))?;
     let profile: Option<ProfileResponse> = if prof.status().is_success() {
         prof.json().await.ok()
     } else {

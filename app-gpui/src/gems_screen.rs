@@ -171,7 +171,7 @@ impl gpui::Render for GemTip {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(0xd20000u32))
-                        .child("Corrompida"),
+                        .child(ui::t("Corrupted")),
                 )
             });
 
@@ -188,7 +188,7 @@ impl gpui::Render for GemTip {
 
         // Tags ("Chaos, Support") — senão o papel (Skill/Suporte).
         let tags = if self.tags.is_empty() {
-            if self.support { "Suporte".to_string() } else { "Skill".to_string() }
+            if self.support { ui::t("Support").to_string() } else { "Skill".to_string() }
         } else {
             self.tags.clone()
         };
@@ -201,7 +201,7 @@ impl gpui::Render for GemTip {
                 .gap_1()
                 .text_size(px(12.0))
                 .text_color(prop)
-                .child("Nível:")
+                .child(ui::t("Level:"))
                 .child(div().text_color(white).child(SharedString::from(self.level.to_string()))),
         );
         if self.quality > 0 {
@@ -211,7 +211,7 @@ impl gpui::Render for GemTip {
                     .gap_1()
                     .text_size(px(12.0))
                     .text_color(prop)
-                    .child("Qualidade:")
+                    .child(ui::t("Quality:"))
                     .child(div().text_color(white).child(SharedString::from(format!("+{}%", self.quality)))),
             );
         }
@@ -230,7 +230,7 @@ impl gpui::Render for GemTip {
         // Requisitos: "Requer Nível X, 100 Str, …".
         let mut req_parts: Vec<String> = Vec::new();
         if let Some(rl) = self.req_level {
-            req_parts.push(format!("Nível {rl}"));
+            req_parts.push(ui::tf("Level {}", &[&rl]));
         }
         for (v, lbl) in self.req.iter().zip(["Str", "Dex", "Int"]) {
             if *v > 0 {
@@ -242,7 +242,7 @@ impl gpui::Render for GemTip {
                 div()
                     .text_size(px(12.0))
                     .text_color(prop)
-                    .child(SharedString::from(format!("Requer {}", req_parts.join(", ")))),
+                    .child(SharedString::from(ui::tf("Requires {}", &[&req_parts.join(", ")]))),
             );
         }
 
@@ -467,7 +467,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             .text_color(th.ramp_3)
             .font_family(FONT)
             .text_size(px(12.0))
-            .child("Sem cálculo para esta skill.")
+            .child(ui::t("No calculation for this skill."))
             .into_any_element();
     };
     let s = |k: &str| sk.stats.get(k).map(|x| x.value);
@@ -506,20 +506,14 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             ),
     );
     // Linha meta: kind · nível · qualidade · slot.
-    let meta = format!(
-        "{} · nível {}{}{}",
-        sk.kind,
-        sk.level,
-        if sk.quality > 0 {
-            format!(" · {}% qual", sk.quality)
+    let meta = ui::tf("{} · level {}{}{}", &[&sk.kind, &sk.level, &if sk.quality > 0 {
+            ui::tf(" · {}% qual", &[&sk.quality])
         } else {
             String::new()
-        },
-        sk.source
+        }, &sk.source
             .as_ref()
             .map(|x| format!(" · {x}"))
-            .unwrap_or_default(),
-    );
+            .unwrap_or_default()]);
     card = card.child(
         div()
             .text_color(th.ramp_3)
@@ -540,12 +534,12 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     };
 
     // DAMAGE: golpe por tipo (min–max, breakdown do tipo) + DPS/totais.
-    let mut dmg = StatColumn::new("Damage");
+    let mut dmg = StatColumn::new(ui::t("Damage"));
     for d in &sk.damage {
         let lbl = if d.damage_type == "Chaos" {
-            "Dano de Chaos".to_string()
+            ui::t("Chaos damage").to_string()
         } else {
-            format!("Dano {}", d.damage_type.to_lowercase())
+            ui::tf("{} damage", &[&d.damage_type.to_lowercase()])
         };
         dmg.push(line(
             &d.damage_type,
@@ -555,28 +549,28 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         ));
     }
     for (k, lbl) in [
-        ("AverageHit", "Dano médio por golpe"),
-        ("AverageDamage", "Dano médio (com crit)"),
-        ("EffectiveAverageDamage", "Dano médio efetivo vs inimigo"),
-        ("DPS", "Dano por segundo (golpe)"),
-        ("DPSWithHit", "DPS com chance de acerto"),
-        ("EffectiveDPS", "DPS efetivo vs inimigo"),
-        ("TotemDPS", "DPS total de totens"),
+        ("AverageHit", ui::t("Average damage per hit")),
+        ("AverageDamage", ui::t("Average damage (with crit)")),
+        ("EffectiveAverageDamage", ui::t("Effective average damage vs enemy")),
+        ("DPS", ui::t("Damage per second (hit)")),
+        ("DPSWithHit", ui::t("DPS with hit chance")),
+        ("EffectiveDPS", ui::t("Effective DPS vs enemy")),
+        ("TotemDPS", ui::t("Total totem DPS")),
     ] {
         if let Some(v) = s(k) {
             dmg.push(line(k, lbl, fmt(v), dps).strong());
         }
     }
     for (k, lbl) in [
-        ("DoubleDamageChance", "Chance de dano duplo"),
-        ("TripleDamageChance", "Chance de dano triplo"),
+        ("DoubleDamageChance", ui::t("Double damage chance")),
+        ("TripleDamageChance", ui::t("Triple damage chance")),
     ] {
         if let Some(v) = s(k) {
             dmg.push(line(k, lbl, format!("{}%", fmt(v)), plain));
         }
     }
     if let Some(v) = s("ProjectileCount") {
-        dmg.push(line("ProjectileCount", "Projéteis", fmt(v), plain));
+        dmg.push(line("ProjectileCount", ui::t("Projectiles"), fmt(v), plain));
     }
 
     // AILMENT: por ailment DPS / chance / duração (os sem dano só chance e
@@ -601,7 +595,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         if let Some(ch) = ch {
             ail.push(line(
                 &format!("{k}Chance"),
-                &format!("Chance de {} por golpe", l.to_lowercase()),
+                &ui::tf("{} chance per hit", &[&l.to_lowercase()]),
                 format!("{}%", fmt(ch)),
                 if dps_v.is_some() { plain } else { dmg_color(th, c) },
             ));
@@ -609,7 +603,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         if let Some(du) = s(&format!("{k}Duration")) {
             ail.push(line(
                 &format!("{k}Duration"),
-                &format!("Duração de {}", l.to_lowercase()),
+                &ui::tf("{} duration", &[&l.to_lowercase()]),
                 format!("{}s", fmt(du)),
                 plain,
             ));
@@ -618,70 +612,70 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     for dt in ["Physical", "Fire", "Cold", "Lightning", "Chaos"] {
         let k = format!("{dt}Dot");
         if let Some(v) = s(&k) {
-            ail.push(line(&k, &format!("DoT {} (por seg)", dt.to_lowercase()), fmt(v), dmg_color(th, dt)));
+            ail.push(line(&k, &ui::tf("{} DoT (per sec)", &[&dt.to_lowercase()]), fmt(v), dmg_color(th, dt)));
         }
     }
     if let Some(v) = s("TotalDot") {
         ail.push(line("TotalDot", "DoT total", fmt(v), dps));
     }
     if let Some(v) = s("CombinedDPS") {
-        ail.push(line("CombinedDPS", "DPS combinado (golpes + ailments + DoT)", fmt(v), dps).strong());
+        ail.push(line("CombinedDPS", ui::t("Combined DPS (hits + ailments + DoT)"), fmt(v), dps).strong());
     }
     if let Some(v) = s("CombinedAvg") {
-        ail.push(line("CombinedAvg", "Dano médio combinado (golpe + ailments)", fmt(v), dps).strong());
+        ail.push(line("CombinedAvg", ui::t("Combined average damage (hit + ailments)"), fmt(v), dps).strong());
     }
     card = card.child(stat_columns(th, "gem-dmg", &[dmg, ail]));
 
     // USAGE | CRITICAL.
-    let mut usage = StatColumn::new("Usage");
+    let mut usage = StatColumn::new(ui::t("Usage"));
     if let Some(v) = s("Speed") {
-        let lbl = if sk.kind == "attack" { "Ataques por segundo" } else { "Casts por segundo" };
+        let lbl = if sk.kind == "attack" { ui::t("Attacks per second") } else { ui::t("Casts per second") };
         usage.push(line("Speed", lbl, fmt(v), plain));
         if v > 0.0 {
-            usage.push(StatLine::new("Tempo", format!("{}s", fmt(1.0 / v)), plain));
+            usage.push(StatLine::new(ui::t("Time"), format!("{}s", fmt(1.0 / v)), plain));
         }
     }
     for (k, lbl) in [
         ("Cooldown", "Cooldown"),
-        ("Duration", "Duração"),
-        ("DurationSecondary", "Duração secundária"),
+        ("Duration", ui::t("Duration")),
+        ("DurationSecondary", ui::t("Secondary duration")),
     ] {
         if let Some(v) = s(k) {
             usage.push(line(k, lbl, format!("{}s", fmt(v)), plain));
         }
     }
-    let mut crit = StatColumn::new("Critical");
+    let mut crit = StatColumn::new(ui::t("Critical"));
     if let Some(v) = s("CritChance") {
-        crit.push(line("CritChance", "Chance de crítico", format!("{}%", fmt(v)), plain));
+        crit.push(line("CritChance", ui::t("Critical chance"), format!("{}%", fmt(v)), plain));
     }
     if let Some(v) = s("CritMultiplier") {
-        crit.push(line("CritMultiplier", "Multiplicador de crítico", format!("{}%", fmt(v)), plain));
+        crit.push(line("CritMultiplier", ui::t("Critical multiplier"), format!("{}%", fmt(v)), plain));
     }
     card = card.child(stat_columns(th, "gem-use", &[usage, crit]));
 
     // ACCURACY | COST & RESERVATION.
-    let mut acc = StatColumn::new("Accuracy");
+    let mut acc = StatColumn::new(ui::t("Accuracy"));
     if let Some(v) = s("Accuracy") {
-        acc.push(line("Accuracy", "Accuracy", fmt(v), plain));
+        acc.push(line("Accuracy", ui::t("Accuracy"), fmt(v), plain));
     }
     if let Some(v) = s("HitChance") {
-        acc.push(line("HitChance", "Chance de acerto", format!("{}%", fmt(v)), plain));
+        acc.push(line("HitChance", ui::t("Hit chance"), format!("{}%", fmt(v)), plain));
     }
-    let mut cost = StatColumn::new("Cost & reservation");
+    let mut cost = StatColumn::new(ui::t("Cost & reservation"));
     let mut ck: Vec<&String> = sk.stats.keys().filter(|k| k.starts_with("Cost")).collect();
     ck.sort();
     for k in ck {
         if let Some(v) = s(k) {
-            cost.push(line(k, &format!("Custo ({})", &k[4..]), fmt(v), plain));
+            cost.push(line(k, &ui::tf("Cost ({})", &[&&k[4..]]), fmt(v), plain));
         }
     }
     for (k, lbl, pct) in [
-        ("ReservationMana", "Reserva de mana", false),
-        ("ReservationManaPercent", "Reserva de mana", true),
-        ("ReservationSpirit", "Reserva de Spirit", false),
-        ("ReservationSpiritPercent", "Reserva de Spirit", true),
-        ("ReservationLife", "Reserva de vida", false),
-        ("ReservationLifePercent", "Reserva de vida", true),
+        ("ReservationMana", ui::t("Mana reservation"), false),
+        ("ReservationManaPercent", ui::t("Mana reservation"), true),
+        ("ReservationSpirit", ui::t("Spirit reservation"), false),
+        ("ReservationSpiritPercent", ui::t("Spirit reservation"), true),
+        ("ReservationLife", ui::t("Life reservation"), false),
+        ("ReservationLifePercent", ui::t("Life reservation"), true),
     ] {
         if let Some(v) = s(k) {
             cost.push(line(k, lbl, if pct { format!("{}%", fmt(v)) } else { fmt(v) }, plain));
@@ -870,13 +864,13 @@ pub(crate) fn sync_support_swap_selects(
                 total,
                 list,
             } if swap_mode_matches(mode, sup.group, sup.position) => (
-                format!("A pontuar… {done}/{total}"),
+                ui::tf("Scoring… {}/{}", &[&done, &total]),
                 cand_options(list),
             ),
             SupportCandState::Ready { mode, list }
                 if swap_mode_matches(mode, sup.group, sup.position) =>
             {
-                ("Trocar support…".into(), cand_options(list))
+                (ui::t("Swap support…").into(), cand_options(list))
             }
             _ => (sup.name.clone(), Vec::new()),
         };
@@ -1059,7 +1053,7 @@ fn edit_panel(
             cx,
             th,
             "gems-reset".into(),
-            "Repor",
+            ui::t("Reset"),
             |app, cx| app.reset_skills_to_imported(cx),
         ));
     }
@@ -1105,7 +1099,7 @@ fn edit_panel(
             cx,
             th,
             format!("gem-rm-{group}-{j}"),
-            "Remover",
+            ui::t("Remove"),
             move |app, cx| {
                 let game = crate::auth::game();
                 app.apply_edit(cx, move |c, ch| {
@@ -1120,7 +1114,7 @@ fn edit_panel(
         cx,
         th,
         format!("gem-add-{group}"),
-        "＋ adicionar support",
+        ui::t("＋ add support"),
         {
             let equipped = equipped_geids.clone();
             let main_geid = main_geid.clone();
@@ -1154,9 +1148,9 @@ fn edit_panel(
         .is_some_and(|m| matches!(m, SupportCandMode::Add { group: g } if *g == group));
     if show_add_list {
         let progress = if scanning {
-            format!("A pontuar supports… {done}/{total}")
+            ui::tf("Scoring supports… {}/{}", &[&done, &total])
         } else {
-            format!("{} candidatos (por delta de dano)", list.len())
+            ui::tf("{} candidates (by damage delta)", &[&list.len()])
         };
         panel = panel.child(
             div()
@@ -1169,7 +1163,7 @@ fn edit_panel(
                 .text_size(px(11.0))
                 .child(SharedString::from(progress)),
         );
-        panel = panel.child(action_btn(cx, th, "gem-cand-cancel".into(), "Fechar lista", |app, _| {
+        panel = panel.child(action_btn(cx, th, "gem-cand-cancel".into(), ui::t("Close list"), |app, _| {
             app.cancel_support_cand();
         }));
 
@@ -1293,7 +1287,7 @@ pub fn render(
         .border_color(th.line_1)
         .font_family(FONT)
         .text_color(th.fg_0)
-        .child(div().text_color(th.c_rare).font_family(FONT).text_size(px(20.0)).pb_1().child("Gems"))
+        .child(div().text_color(th.c_rare).font_family(FONT).text_size(px(20.0)).pb_1().child(ui::t("Gems")))
         .child(crate::items_screen::set_bar(th, sets, cx));
 
     if active.is_none() {
@@ -1301,14 +1295,14 @@ pub fn render(
             div()
                 .text_color(th.ramp_3)
                 .text_size(px(12.0))
-                .child("Abre uma build no separador Builds."),
+                .child(ui::t("Open a build in the Builds tab.")),
         );
     } else if groups.is_empty() {
         left = left.child(
             div()
                 .text_color(th.ramp_3)
                 .text_size(px(12.0))
-                .child("Sem skills importadas."),
+                .child(ui::t("No imported skills.")),
         );
     }
 
@@ -1359,7 +1353,7 @@ pub fn render(
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .child("Nv"),
+                    .child(ui::t("Lv")),
             )
             .child(stepper(
                 cx,
@@ -1539,7 +1533,7 @@ pub fn render(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(12.0))
-                .child(SharedString::from(format!("A calcular {n}…")))
+                .child(SharedString::from(ui::tf("Calculating {}…", &[&n])))
                 .into_any_element(),
             CalcLoad::Err(e) => div()
                 .p_3()
@@ -1553,7 +1547,7 @@ pub fn render(
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(12.0))
-                .child("A preparar cálculo…")
+                .child(ui::t("Preparing calculation…"))
                 .into_any_element(),
         };
         col.child(detail).into_any_element()
@@ -1563,7 +1557,7 @@ pub fn render(
             .text_color(th.ramp_3)
             .font_family(FONT)
             .text_size(px(13.0))
-            .child("Clica numa skill para ver o cálculo de dano.")
+            .child(ui::t("Click a skill to see its damage calculation."))
             .into_any_element()
     };
 
