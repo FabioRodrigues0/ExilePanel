@@ -81,6 +81,12 @@ impl NumberInput {
     }
 
     /// Current raw buffer text.
+    /// Esvazia o campo (mostra o placeholder).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.buffer.clear();
+        cx.notify();
+    }
+
     pub fn text(&self) -> &str {
         &self.buffer
     }

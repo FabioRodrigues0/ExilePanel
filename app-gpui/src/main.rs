@@ -6,6 +6,7 @@
 
 mod auth;
 mod brand_icon;
+mod config_screen;
 mod gems_screen;
 mod icons;
 mod items_screen;
@@ -82,6 +83,7 @@ const NAV_ITEMS: &[(&str, &str)] = &[
     ("📊", "Overview"),
     ("🛡", "Items"),
     ("💎", "Gems"),
+    ("🎛", "Config"),
     ("💰", "Price Check"),
     ("📦", "Stashes"),
     ("🌳", "Árvore"),
@@ -242,6 +244,11 @@ struct ExileApp {
     vc_gem_icons: Option<HashMap<String, String>>,
     /// Cor/atributo das gems (granted_effect_id → skills.color), por personagem.
     vc_gem_colors: Option<HashMap<String, i64>>,
+    /// Ecrã Config: campos numéricos por opção (criados fora do render),
+    /// fingerprint e "mostrar todas".
+    pub(crate) config_inputs: HashMap<String, Entity<ui::NumberInput>>,
+    pub(crate) config_inputs_fp: String,
+    pub(crate) config_show_all: bool,
     /// Gems: candidata em hover no select de troca de cada support
     /// (chave `group:position` → nome, delta, %), p/ o delta no fim da linha.
     pub(crate) support_swap_hover: HashMap<String, (String, f64, f64)>,
@@ -1286,6 +1293,9 @@ impl ExileApp {
             vc_gem_groups: None,
             vc_gem_icons: None,
             vc_gem_colors: None,
+            config_inputs: HashMap::new(),
+            config_inputs_fp: String::new(),
+            config_show_all: false,
             support_swap_hover: HashMap::new(),
             vc_jewel_rows: None,
             tree_cache: HashMap::new(),
@@ -5380,7 +5390,7 @@ impl Render for ExileApp {
         // Lazy-load por ecrã (por NOME, independente da ordem da sidebar).
         let cur = NAV_ITEMS.get(self.active_tab).map(|x| x.1).unwrap_or("");
         let ready = match cur {
-            "Overview" | "Items" | "Gems" => matches!(self.calc_load, CalcLoad::Done(_)),
+            "Overview" | "Items" | "Gems" | "Config" => matches!(self.calc_load, CalcLoad::Done(_)),
             "Stashes" => matches!(self.stashes.tabs, stash_screen::TabsLoad::Done(_)),
             "Árvore" => !self.tree_loading
                 && self
@@ -5398,7 +5408,7 @@ impl Render for ExileApp {
         }
         // Overview/Items/Gems operam sobre a personagem ativa; se nada calculado
         // ainda, calcula a ativa (ou a mais recente) ao entrar no Overview.
-        if (cur == "Overview" || cur == "Items" || cur == "Gems")
+        if (cur == "Overview" || cur == "Items" || cur == "Gems" || cur == "Config")
             && matches!(self.calc_load, CalcLoad::Idle)
         {
             if let Some(name) = self.active_char_name(cx) {
@@ -5516,6 +5526,11 @@ impl Render for ExileApp {
                     .into_any_element()
                 }
 
+            "Config" => {
+                config_screen::sync_config_inputs(self, cx);
+                config_screen::render(&self.theme, &self.calc_load, self.config_show_all, &self.config_inputs, cx)
+                    .into_any_element()
+            }
             "Gems" => {
                 let active = self.active_char_name(cx);
                 self.ensure_skills_snapshot(active.as_deref());

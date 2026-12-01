@@ -31,7 +31,7 @@ pub mod skills;
 #[path = "calc_mods.rs"]
 mod mods;
 #[path = "calc_config.rs"]
-mod config;
+pub mod config;
 use mods::{Cfg, ModDb, GLOBAL};
 
 /// `query_row` com o statement em cache da ligação (`prepare_cached`). O

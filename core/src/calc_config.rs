@@ -68,6 +68,46 @@ pub fn load_input(conn: &rusqlite::Connection, game: &str, name: &str) -> HashMa
     .unwrap_or_default()
 }
 
+/// Grava uma opção da Configuração da personagem (`character_config.input`,
+/// JSON var → valor). `value` None/null remove a opção (volta ao automático /
+/// default); `var` vazio limpa tudo. Igual ao comando da app Tauri.
+pub fn save_input(
+    conn: &rusqlite::Connection,
+    game: &str,
+    name: &str,
+    var: &str,
+    value: Option<JsonValue>,
+) -> Result<(), String> {
+    let mut input: serde_json::Map<String, JsonValue> = conn
+        .query_row(
+            "SELECT input FROM character_config WHERE game = ?1 AND character = ?2",
+            (game, name),
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if var.is_empty() {
+        input.clear();
+    } else {
+        match value {
+            Some(v) if !v.is_null() => {
+                input.insert(var.to_string(), v);
+            }
+            _ => {
+                input.remove(var);
+            }
+        }
+    }
+    conn.execute(
+        "INSERT INTO character_config (game, character, input) VALUES (?1, ?2, ?3)
+         ON CONFLICT(game, character) DO UPDATE SET input = excluded.input",
+        (game, name, JsonValue::Object(input).to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // Valores automáticos (var → valor, motivo): o que a build tem liga a
 // opção sozinha (ex. Charged Staff gasta Power Charges → "usePowerCharges").
 // O que o utilizador pôs manda sempre.
