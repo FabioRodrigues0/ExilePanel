@@ -516,16 +516,18 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     };
 
     // Cabeçalho: nome + part à esquerda; à direita, maiores, os números que
-    // importam (feedback do Fábio): dano médio, combinado e DPS total.
+    // importam (feedback do Fábio): dano médio, combinado e DPS total. Tudo vs
+    // o inimigo configurado: os valores antes da mitigação (DPS, AverageDamage,
+    // AverageHit) não aparecem, senão o hit parecia maior do que o total.
     let first = |ks: &[(&'static str, &'static str)]| ks.iter().find_map(|(k, l)| s(k).map(|v| (*k, *l, v)));
     let mut head_stats: Vec<StatLine> = Vec::new();
-    if let Some((k, l, v)) = first(&[("AverageDamage", "Avg damage"), ("AverageHit", "Avg damage")]) {
+    if let Some((k, l, v)) = first(&[("EffectiveAverageDamage", "Avg damage")]) {
         head_stats.push(line(k, ui::t(l), fmt(v), dps));
     }
     if let Some((k, l, v)) = first(&[("CombinedDPS", "Combined DPS"), ("CombinedAvg", "Combined avg")]) {
         head_stats.push(line(k, ui::t(l), fmt(v), dps));
     }
-    if let Some((k, l, v)) = first(&[("TotemDPS", "Total DPS"), ("EffectiveDPS", "Total DPS"), ("DPS", "Total DPS")]) {
+    if let Some((k, l, v)) = first(&[("TotemDPS", "Total DPS"), ("EffectiveDPS", "Total DPS")]) {
         head_stats.push(line(k, ui::t(l), fmt(v), dps));
     }
     card = card.child(
@@ -656,13 +658,11 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     }
 
     // ── DAMAGE | ATTACK/CAST RATE | CRITS.
+    // Só valores vs o inimigo configurado: o hit visível é o mesmo número que o
+    // Total DPS do cabeçalho e que a parcela de hit do Combined.
     let mut dmg = StatColumn::new(ui::t("Damage"));
     for (k, lbl) in [
         ("EffectiveAverageDamage", "Skill average hit (vs enemy)"),
-        ("AverageHit", "Average damage per hit"),
-        ("AverageDamage", "Average damage (with crit)"),
-        ("DPS", "Damage per second (hit)"),
-        ("DPSWithHit", "DPS with hit chance"),
         ("EffectiveDPS", "Effective DPS vs enemy"),
         ("TotemDPS", "Total totem DPS"),
     ] {
@@ -939,7 +939,7 @@ pub(crate) fn attr_color(th: &Theme, color: Option<i64>) -> gpui::Hsla {
 
 /// Stat de DPS de referência de uma lista de deltas (contribuição).
 fn headline_delta(entries: &[ui::ContribEntry]) -> Option<&ui::ContribEntry> {
-    ["CombinedDPS", "TotalDPS", "EffectiveDPS", "DPS", "CombinedAvg", "AverageDamage"]
+    ["CombinedDPS", "TotalDPS", "EffectiveDPS", "CombinedAvg", "EffectiveAverageDamage"]
         .iter()
         .find_map(|k| entries.iter().find(|e| e.stat == *k))
         .or_else(|| entries.first())

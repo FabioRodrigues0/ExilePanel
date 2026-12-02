@@ -641,8 +641,6 @@ fn skill_dps_stat(sk: &SkillOut) -> Option<(&'static str, f64)> {
     for key in [
         "CombinedDPS",
         "EffectiveDPS",
-        "AverageDamage",
-        "DPS",
         "EffectiveAverageDamage",
     ] {
         if let Some(st) = sk.stats.get(key) {
