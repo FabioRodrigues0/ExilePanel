@@ -1240,7 +1240,16 @@ fn calculate_with(
     if let Some(p) = cfg.input.get("resistancePenalty").and_then(|v| v.as_f64()) {
         c.res_penalty = p;
     }
-    let cfg_applied = config::apply(&cfg_opts, &cfg, &mut db);
+    // Recompensas de quest numa só fonte: as linhas `quest` do import da API,
+    // se houver; senão a secção "Quest Rewards" da Configuração (builds do PoB).
+    let api_quests = conn
+        .query_row_c(
+            "SELECT EXISTS(SELECT 1 FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'quest' AND active = 1)",
+            (game, name),
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    let cfg_applied = config::apply(&cfg_opts, &cfg, &mut db, api_quests);
     db.skill_types = skills::cached(&SKILL_TYPE_NAMES, game.to_string(), || {
         game_db
             .prepare_cached("SELECT name, value FROM pob_flags WHERE game = ?1 AND kind = 'SkillType'")
@@ -1326,6 +1335,9 @@ fn calculate_with(
     let mut items: HashMap<String, ItemInfo> = HashMap::new();
     // Charms equipados e slots de charm das bases (cinto) — EmptyCharms.
     let (mut charms, mut charm_slots) = (0., 0.);
+    // Defesas dos itens em uso por slot do PoB (CalcDefence `slotCfg`):
+    // (slot, [armour, evasion, energy shield, ward]).
+    let mut slot_defences: Vec<(&'static str, [f64; 4])> = vec![];
     {
         let mut stmt = conn
             .prepare_cached(
@@ -1399,6 +1411,18 @@ fn calculate_with(
             if in_use {
                 if let (Some(w), true) = (&weapon, hand > 0) {
                     hands.push((hand, label.clone(), base.clone(), w.clone()));
+                }
+                let pob_slot = match slot.as_str() {
+                    "Helm" => Some("Helmet"),
+                    "BodyArmour" => Some("Body Armour"),
+                    "Gloves" => Some("Gloves"),
+                    "Boots" => Some("Boots"),
+                    "Weapon" | "Weapon2" => Some("Weapon 1"),
+                    "Offhand" | "Offhand2" => Some("Weapon 2"),
+                    _ => None,
+                };
+                if let Some(ps) = pob_slot.filter(|_| d[..4].iter().any(|x| *x > 0)) {
+                    slot_defences.push((ps, [d[0] as f64, d[1] as f64, d[2] as f64, d[3] as f64]));
                 }
                 let label = format!("{slot}: {label}");
                 for (k, n) in [
@@ -1908,8 +1932,10 @@ fn calculate_with(
     // ---- "X% increased bonuses gained from Equipped Rings and Amulets" ----
     // (CalcPerform.lua: anéis = mods BASE/INC agrupados por parâmetros e
     // escalados; CalcSetup.lua: amuleto = cada mod escalado; ScaleAddMod
-    // corta a inteiro). Mods SocketedIn ficam de fora.
-    for bs in ["Ring 1", "Ring 2", "Ring 3", "Amulet"] {
+    // corta a inteiro). Mods SocketedIn ficam de fora. O amuleto não entra
+    // aqui (CalcPerform: `slot ~= "Amulet"`): o PoB escala-o uma só vez no
+    // CalcSetup — o "Focus / Quiver / Amulet" abaixo.
+    for bs in ["Ring 1", "Ring 2", "Ring 3"] {
         let eff = db.sum("INC", &[&format!("EffectOfBonusesFrom{bs}")]) / 100.;
         if eff <= 0. {
             continue;
@@ -2170,8 +2196,11 @@ fn calculate_with(
     let (str_life, str_phys) = (bonus("Strength", "NoStrBonusToLife"), bonus("Strength", ""));
     let (dex_acc, dex_eva) = (bonus("Dexterity", ""), bonus("Dexterity", "NoDexBonusToEvasion"));
     let (int_mana, int_es) = (bonus("Intelligence", "NoIntBonusToMana"), bonus("Intelligence", "NoIntBonusToES"));
+    // PoE2 (CalcPerform): DoubledInherentAttributeBonuses ×2 em todos os
+    // bónus inerentes; HalvesLifeFromStrength = 1 Life por Str em vez de 2.
+    let inherent = if game == "poe2" && db.flag("DoubledInherentAttributeBonuses", GLOBAL) { 2. } else { 1. };
     if dex_acc {
-        db.add("Accuracy", "BASE", dex * c.accuracy_per_dex, "Dexterity");
+        db.add("Accuracy", "BASE", dex * c.accuracy_per_dex * inherent, "Dexterity");
     }
     db.add("CritMultiplier", "BASE", c.crit_multi_base, "Base");
     // CalcSetup: ailments de críticos têm +X% DoT multi de base (PoE1 50).
@@ -2204,10 +2233,11 @@ fn calculate_with(
             ],
         );
         if str_life {
-            db.add("Life", "BASE", str_ * 2., "Strength");
+            let per = if db.flag("HalvesLifeFromStrength", GLOBAL) { 1. } else { 2. };
+            db.add("Life", "BASE", str_ * per * inherent, "Strength");
         }
         if int_mana {
-            db.add("Mana", "BASE", int * 2., "Intelligence");
+            db.add("Mana", "BASE", int * 2. * inherent, "Intelligence");
         }
     } else {
         if str_phys {
@@ -2333,27 +2363,11 @@ fn calculate_with(
     // ---- Rage (CalcPerform.lua): stacks da Configuração (Multiplier:RageStack)
     // limitados ao máximo → RageEffect = 1% more dano de ataque (ou feitiço)
     // por stack + Multiplier:RageEffect/Rage pros "Every Rage also grants...".
-    if db.flag("Condition:CanGainRage", GLOBAL) || db.sum("BASE", &["RageRegen"]) > 0. {
-        let n = ["MaximumRage"];
-        let base = c.game_k.get("BaseMaximumRage").copied().unwrap_or(30.);
-        let max = ((base + db.sum_c("BASE", &n, GLOBAL)) * (1. + db.sum("INC", &n) / 100.) * db.more_c(&n, GLOBAL)).floor();
-        let min = db.sum("BASE", &["MinimumRage"]).min(max);
-        let cfg_stacks = db.sum_c("BASE", &["Multiplier:RageStack"], GLOBAL);
-        let stacks = cfg_stacks.min(max).max(if min > 0. { min } else { 0. });
-        let e = ["RageEffect"];
-        let effect = db
-            .override_c("RageEffect", GLOBAL)
-            .unwrap_or_else(|| (stacks * (1. + db.sum("INC", &e) / 100.) * db.more_c(&e, GLOBAL)).floor());
-        // Os mods da Configuração não contam como "Multiplier:" depois disto.
-        db.multipliers.insert("RageEffect".into(), effect);
-        db.multipliers.insert("Rage".into(), stacks);
-        let flag = if db.flag("Condition:RageSpellDamage", GLOBAL) { mf::SPELL } else { mf::ATTACK };
-        if effect != 0. {
-            db.add_full("Damage", "MORE", effect, "Rage", flag, 0, 0);
-        }
-        if stacks > 0. && stacks >= max {
-            db.conditions.insert("HaveMaximumRage".into(), true);
-        }
+    // Aqui ainda sem os buffs das skills (as defesas abaixo já leem o Rage);
+    // `rage` volta a correr depois deles em `combat_buffs`, como o
+    // `doActorMisc` do PoB (ex. Berserk: `RageEffect` INC).
+    db.set_stat("BaseMaximumRage", c.game_k.get("BaseMaximumRage").copied().unwrap_or(30.));
+    if let Some((stacks, max, _)) = rage(&mut db) {
         stats.insert("Rage".into(), Stat { value: stacks, breakdown: vec![Contribution { source: format!("Configuration (max. {max})"), mod_type: "BASE".into(), value: stacks }] });
     }
 
@@ -2447,76 +2461,50 @@ fn calculate_with(
     }
 
     // ---- Defesas (CalcDefence.lua; os INC globais aplicam-se à soma) ----
-    let armour = db
-        .calc(
-            &["Armour"],
-            &[
-                "Armour",
-                "ArmourAndEvasion",
-                "ArmourAndEnergyShield",
-                "Defences",
-            ],
-            0.,
-        )
-        .2
-        .round();
-    put(
-        &mut stats,
-        "Armour",
-        armour,
-        &[
-            "Armour",
-            "ArmourAndEvasion",
-            "ArmourAndEnergyShield",
-            "Defences",
-        ],
-        &db,
-    );
-    let evasion = db
-        .calc(
-            &["Evasion"],
-            &[
-                "Evasion",
-                "ArmourAndEvasion",
-                "EvasionAndEnergyShield",
-                "Defences",
-            ],
-            0.,
-        )
-        .2
-        .round();
-    put(
-        &mut stats,
-        "Evasion",
-        evasion,
-        &[
-            "Evasion",
-            "ArmourAndEvasion",
-            "EvasionAndEnergyShield",
-            "Defences",
-        ],
-        &db,
-    );
-    let es = pool(
-        &db,
-        &["EnergyShield"],
-        &["EnergyShield", "ArmourAndEnergyShield", "EvasionAndEnergyShield", "Defences"],
-        "EnergyShield",
-    )
-    .round();
-    put(
-        &mut stats,
-        "EnergyShield",
-        es,
-        &[
-            "EnergyShield",
-            "ArmourAndEnergyShield",
-            "EvasionAndEnergyShield",
-            "Defences",
-        ],
-        &db,
-    );
-    let ward = db.calc(&["Ward"], &["Ward", "Defences"], 0.).2.round();
+    // Mods só dum slot (tag SlotName: "70% increased Energy Shield from
+    // Equipped Helmet"): o PoB calcula cada item com `slotCfg.slotName`, aqui
+    // soma-se a diferença desse item: base × ((1+INC_slot)×MORE_slot −
+    // (1+INC)×MORE), INC/MORE_slot = com os mods desse slot.
+    let by_slot = |db: &mut ModDb, i: usize, names: &[&str], keep: f64| -> (f64, Vec<Contribution>) {
+        let (mut extra, mut bd) = (0., vec![]);
+        let global = (1. + db.sum("INC", names) / 100.) * db.more_c(names, GLOBAL);
+        for (slot, d) in &slot_defences {
+            if d[i] <= 0. {
+                continue;
+            }
+            db.slot_name = Some(slot.to_string());
+            let here = (1. + db.sum("INC", names) / 100.) * db.more_c(names, GLOBAL);
+            if here != global {
+                extra += d[i] * keep * (here - global);
+                for (m, v) in db.of("INC", names, GLOBAL).chain(db.of("MORE", names, GLOBAL)) {
+                    if m.tags.iter().any(|t| t["type"] == "SlotName") {
+                        bd.push(Contribution { source: format!("{} ({slot})", m.source), mod_type: m.kind.clone(), value: v });
+                    }
+                }
+            }
+            db.slot_name = None;
+        }
+        (extra, bd)
+    };
+    let armour_names = ["Armour", "ArmourAndEvasion", "ArmourAndEnergyShield", "Defences"];
+    let evasion_names = ["Evasion", "ArmourAndEvasion", "EvasionAndEnergyShield", "Defences"];
+    let es_names = ["EnergyShield", "ArmourAndEnergyShield", "EvasionAndEnergyShield", "Defences"];
+    let slot_armour = by_slot(&mut db, 0, &armour_names, 1.);
+    let slot_evasion = by_slot(&mut db, 1, &evasion_names, 1.);
+    let slot_es = by_slot(&mut db, 2, &es_names, conv_keep.get("EnergyShield").copied().unwrap_or(1.));
+    let slot_ward = by_slot(&mut db, 3, &["Ward", "Defences"], 1.);
+    let armour = (db.calc(&["Armour"], &armour_names, 0.).2 + slot_armour.0).round();
+    put(&mut stats, "Armour", armour, &armour_names, &db);
+    let evasion = (db.calc(&["Evasion"], &evasion_names, 0.).2 + slot_evasion.0).round();
+    put(&mut stats, "Evasion", evasion, &evasion_names, &db);
+    let es = (pool(&db, &["EnergyShield"], &es_names, "EnergyShield") + slot_es.0).max(0.).round();
+    put(&mut stats, "EnergyShield", es, &es_names, &db);
+    let ward = (db.calc(&["Ward"], &["Ward", "Defences"], 0.).2 + slot_ward.0).round();
+    for (k, (_, bd)) in [("Armour", slot_armour), ("Evasion", slot_evasion), ("EnergyShield", slot_es)] {
+        if let Some(st) = stats.get_mut(k) {
+            st.breakdown.extend(bd);
+        }
+    }
     for (k, v) in [("Life", life), ("Mana", mana), ("Armour", armour), ("Evasion", evasion), ("EnergyShield", es), ("Ward", ward)] {
         db.set_stat(k, v);
     }
@@ -2525,6 +2513,9 @@ fn calculate_with(
     }
     if ward > 0. {
         put(&mut stats, "Ward", ward, &["Ward"], &db);
+        if let Some(st) = stats.get_mut("Ward") {
+            st.breakdown.extend(slot_ward.1);
+        }
     }
 
     // ---- Resistências ----
@@ -2653,6 +2644,9 @@ fn calculate_with(
             })
             .collect();
         bd.extend(db.breakdown(&["BlockChance"]));
+        // `output.BlockChance` do PoB, pros PerStat ("1% increased Damage per
+        // 1% Chance to Block").
+        db.set_stat("BlockChance", total.min(block_max));
         stats.insert(
             "Block".into(),
             Stat {
@@ -3267,6 +3261,23 @@ fn calculate_with(
     if std::env::var("TIME").is_ok() {
         eprintln!("[TIME] skills::compute = {} ms", _t_sk.elapsed().as_millis());
     }
+    // Rage final (a de `combat_buffs`, já com os buffs das skills — que também
+    // podem dar o Condition:CanGainRage).
+    {
+        if let Some((stacks, max, effect)) = rage(&mut db) {
+            stats.insert("Rage".into(), Stat { value: stacks, breakdown: vec![Contribution { source: format!("Configuration (max. {max})"), mod_type: "BASE".into(), value: stacks }] });
+            let mut bd = vec![Contribution { source: "Rage".into(), mod_type: "BASE".into(), value: stacks }];
+            bd.extend(db.breakdown(&["RageEffect"]));
+            stats.insert("RageEffect".into(), Stat { value: effect, breakdown: bd });
+            if let Some(m) = stats.get_mut("MaximumRage") {
+                if m.value != max {
+                    m.value = max;
+                    m.breakdown = vec![base_line("Base", db.stat("BaseMaximumRage"))];
+                    m.breakdown.extend(db.breakdown(&["MaximumRage"]));
+                }
+            }
+        }
+    }
 
     // ---- Reservas (CalcDefence `doActorLifeManaSpiritReservation`): soma
     // das skills (uma vez por skill, não por parte); Low{pool} automático
@@ -3366,6 +3377,47 @@ fn calculate_with(
     })
 }
 
+// Rage (CalcPerform.lua `doActorMisc`): stacks da Configuração
+// (Multiplier:RageStack) limitados ao máximo → RageEffect = floor(Rage ×
+// mod(RageEffect)) = 1% more dano de ataque (ou feitiço) por ponto +
+// Multiplier:RageEffect/Rage pros "Every Rage also grants...". Pode correr
+// mais de uma vez (antes e depois dos buffs das skills): a cada vez
+// substitui o MORE "Rage" e os multiplicadores. → (stacks, máximo, efeito).
+pub(crate) fn rage(db: &mut ModDb) -> Option<(f64, f64, f64)> {
+    if !(db.flag("Condition:CanGainRage", GLOBAL) || db.sum("BASE", &["RageRegen"]) > 0.) {
+        return None;
+    }
+    let n = ["MaximumRage"];
+    let base = db.stat("BaseMaximumRage");
+    let max = ((base + db.sum_c("BASE", &n, GLOBAL)) * (1. + db.sum("INC", &n) / 100.) * db.more_c(&n, GLOBAL)).floor();
+    let min = db.sum("BASE", &["MinimumRage"]).min(max);
+    let cfg_stacks = db.sum_c("BASE", &["Multiplier:RageStack"], GLOBAL);
+    let stacks = cfg_stacks.min(max).max(if min > 0. { min } else { 0. });
+    let e = ["RageEffect"];
+    let effect = db
+        .override_c("RageEffect", GLOBAL)
+        .unwrap_or_else(|| (stacks * (1. + db.sum("INC", &e) / 100.) * db.more_c(&e, GLOBAL)).floor());
+    // Os mods da Configuração não contam como "Multiplier:" depois disto.
+    db.multipliers.insert("RageEffect".into(), effect);
+    db.multipliers.insert("Rage".into(), stacks);
+    db.set_stat("Rage", stacks);
+    db.set_stat("RageEffect", effect);
+    let flag = if db.flag("Condition:RageSpellDamage", GLOBAL) { mf::SPELL } else { mf::ATTACK };
+    // Segunda passagem: o MORE da primeira é atualizado no lugar (tirá-lo
+    // mudaria as posições dos mods de cada linha).
+    let prev = db.mods.iter_mut().find(|m| m.source == "Rage" && m.name == "Damage" && m.kind == "MORE" && m.tags.is_empty());
+    if let Some(m) = prev {
+        m.value = effect;
+        m.flags = flag;
+    } else if effect != 0. {
+        db.add_full("Damage", "MORE", effect, "Rage", flag, 0, 0);
+    }
+    if stacks > 0. && stacks >= max {
+        db.conditions.insert("HaveMaximumRage".into(), true);
+    }
+    Some((stacks, max, effect))
+}
+
 // Buffs de combate (CalcPerform.lua `doActorMisc`; Arcane Surge no PoE2 em
 // CalcDefence): a Configuração / mods ligam Condition:X e aqui entra o efeito.
 // Corre depois dos buffs das skills (calc_skills::compute).
@@ -3463,6 +3515,8 @@ pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
             );
         }
     }
+    // Rage outra vez, agora com os buffs das skills (Berserk: RageEffect INC).
+    rage(db);
 }
 
 // Bónus duma forma animal (CalcPerform.lua, `mainSkill.skillTypes`).

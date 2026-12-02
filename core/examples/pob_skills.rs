@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 const FIELDS: &[&str] = &[
     "AverageHit", "AverageDamage", "Speed", "CritChance", "CritMultiplier", "HitChance", "TotalDPS",
-    "CombinedDPS", "CombinedAvg", "IgniteDPS", "PoisonDPS", "TotalPoisonDPS", "BleedDPS", "ImpaleDPS", "TotalDot", "ManaCost",
+    "CombinedDPS", "CombinedAvg", "IgniteDPS", "PoisonDPS", "TotalPoisonDPS", "BleedDPS", "ImpaleDPS", "TotalDot", "CorruptingBloodDPS", "ManaCost",
 ];
 
 // Mesma grandeza com outro nome/unidade no EP (ver calc_vs_pob).

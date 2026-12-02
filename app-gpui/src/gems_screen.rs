@@ -693,6 +693,9 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     if let Some(v) = s("TotalDot") {
         dmg.push(line("TotalDot", ui::t("DoT total"), fmt(v), dps));
     }
+    if let Some(v) = s("CorruptingBloodDPS") {
+        dmg.push(line("CorruptingBloodDPS", ui::t("Corrupting Blood DPS"), fmt(v), dps));
+    }
     if let Some(v) = s("CombinedDPS") {
         dmg.push(line("CombinedDPS", ui::t("Combined DPS (hits + ailments + DoT)"), fmt(v), dps).strong());
     }

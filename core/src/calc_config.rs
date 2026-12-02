@@ -18,13 +18,18 @@ use std::collections::{HashMap, HashSet};
 
 pub struct Options {
     pub list: Vec<JsonValue>,
+    // Vars da secção "Quest Rewards" (cabeçalho `{section}` seguido das
+    // opções, até à secção seguinte).
+    pub quest_vars: HashSet<String>,
 }
 
 // A secção "Quest Rewards" (recompensas de quest da campanha) é aplicada como
 // no PoB: os `Stat` são checks default-on (ex. Act 4 Eye of Hinekora Silent
 // Hall = 5% increased Maximum Mana), as `Options` são listas default "Nothing"
-// e a escolhida vem no var guardado pelo PoB. Não a saltamos (o PoB2 guarda-as
-// na Configuração, não na API).
+// e a escolhida vem no var guardado pelo PoB. Uma só fonte: o import da API
+// da GGG já traz as recompensas como linhas `quest` da personagem; com elas a
+// secção não se aplica (`apply`, `skip_quests`). Builds do PoB (sem linhas
+// `quest`) continuam a usar a Configuração.
 // Estático por jogo (lista de opções do Admin, ~JSON grande) — era relido e
 // re-parsed em cada cálculo (~1,9 s no samply). Cache limpa com o resto.
 static OPTIONS_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::sync::Arc<Options>>>> = std::sync::OnceLock::new();
@@ -53,7 +58,16 @@ fn load_uncached(game_db: &rusqlite::Connection, game: &str) -> Options {
                 .map(|rows| rows.flatten().filter_map(|s| serde_json::from_str(&s).ok()).collect::<Vec<JsonValue>>())
         })
         .unwrap_or_default();
-    Options { list }
+    let mut quest_vars = HashSet::new();
+    let mut section = "";
+    for o in &list {
+        if let (Some(sec), None) = (o["section"].as_str(), o.get("var")) {
+            section = sec;
+        } else if let Some(var) = o["var"].as_str().filter(|_| section == "Quest Rewards") {
+            quest_vars.insert(var.to_string());
+        }
+    }
+    Options { list, quest_vars }
 }
 
 // O que o utilizador pôs (JSON {var: valor}), guardado por personagem.
@@ -186,6 +200,20 @@ pub fn values(opts: &Options, user: HashMap<String, JsonValue>, auto: &Auto, cha
             input.insert(k.clone(), v.clone());
         }
     }
+    // Valor de lista que só difere nos espaços (o XML do PoB normaliza os
+    // atributos: "…Gained\n\t+1 Charm Slot" chega "…Gained  +1 Charm Slot")
+    // → o valor da lista tal como está no Admin.
+    for o in &opts.list {
+        let (Some(var), Some(list)) = (o["var"].as_str(), o["list"].as_array()) else { continue };
+        let Some(JsonValue::String(cur)) = input.get(var) else { continue };
+        if list.iter().any(|x| x["val"].as_str() == Some(cur.as_str())) {
+            continue;
+        }
+        let want = squash_ws(cur);
+        if let Some(val) = list.iter().find(|x| x["val"].as_str().is_some_and(|s| squash_ws(s) == want)) {
+            input.insert(var.into(), val["val"].clone());
+        }
+    }
     // Nível do inimigo (ConfigTab `UpdateLevel`): o posto, senão o que o tipo
     // de boss fixa (placeholder por nível do Admin), senão o da personagem.
     let user_level = input.get("enemyLevel").and_then(|v| v.as_f64()).filter(|v| *v > 0.);
@@ -240,6 +268,10 @@ pub fn values(opts: &Options, user: HashMap<String, JsonValue>, auto: &Auto, cha
     Values { auto: auto.clone(), input, placeholder, user, enemy_level }
 }
 
+fn squash_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // As chaves de `apply` das listas são o valor em texto.
 fn val_key(v: &JsonValue) -> String {
     match v {
@@ -265,12 +297,20 @@ pub struct Applied {
 }
 
 // `BuildModList`: os mods das opções ligadas pro jogador (`db`) e o inimigo.
-pub fn apply(opts: &Options, v: &Values, db: &mut ModDb) -> Applied {
+// `skip_quests`: a personagem já tem as recompensas de quest (linhas `quest`
+// da API) → a secção "Quest Rewards" não conta outra vez.
+pub fn apply(opts: &Options, v: &Values, db: &mut ModDb, skip_quests: bool) -> Applied {
     let mut notes = vec![];
+    if skip_quests && opts.quest_vars.iter().any(|q| v.user.contains_key(q)) {
+        notes.push("Quest rewards come from the character (game API): the Configuration's Quest Rewards are not applied.".into());
+    }
     for o in &opts.list {
         let (Some(var), Some(kind), Some(apply)) = (o["var"].as_str(), o["type"].as_str(), o.get("apply")) else {
             continue;
         };
+        if skip_quests && opts.quest_vars.contains(var) {
+            continue;
+        }
         let label = o["label"].as_str().unwrap_or(var).trim_end_matches(':').trim_end_matches('?');
         let source = format!("Config: {label}");
         let (rec, slot): (&JsonValue, Option<f64>) = match kind {

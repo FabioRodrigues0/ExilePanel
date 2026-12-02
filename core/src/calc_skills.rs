@@ -2313,6 +2313,27 @@ fn skill(
         }
     }
 
+    // ---- CalcOffence.lua `WarcryDamageAppliesToSkill` (stat
+    // "modifiers_to_warcry_damage_also_apply_to_this", ex. o Corrupted Cry
+    // dos suportes Corrupting Cry): os Damage INC/MORE com o keyword Warcry
+    // passam a valer pra esta skill — cópia sem o keyword Warcry. ----
+    if db.flag("WarcryDamageAppliesToSkill", GLOBAL) {
+        const WARCRY: i64 = 0x4;
+        let wcfg = Cfg { keyword_flags: WARCRY, ..GLOBAL };
+        let mut copies: Vec<super::mods::Mod> = vec![];
+        for kind in ["INC", "MORE"] {
+            for (m, _) in db.of(kind, &["Damage"], wcfg) {
+                if m.keyword_flags & WARCRY != 0 {
+                    let mut c = m.clone();
+                    c.keyword_flags &= !WARCRY;
+                    c.used = Default::default();
+                    copies.push(c);
+                }
+            }
+        }
+        db.mods.extend(copies);
+    }
+
     // ---- Cooldown (CalcOffence.lua `calcSkillCooldown`) ----
     let cooldown: Option<(f64, Vec<Contribution>)> = {
         let base = extra(&main, "cooldown").unwrap_or(0.) + db.sum_c("BASE", &["CooldownRecovery"], cfg);
@@ -4305,8 +4326,16 @@ fn skill(
             } else {
                 instance
             };
+            // CalcOffence: `dotIsCorruptingBlood` (Corrupting Cry, Bloodbarrier…)
+            // → TotalDot = 0 e o DoT conta como `CorruptingBloodDPS` (somado
+            // ao CombinedDPS, ao lado do Bleed — não é o ailment).
+            let key = if db.flag("dotIsCorruptingBlood", cfg) || flags_set.contains("dotIsCorruptingBlood") {
+                "CorruptingBloodDPS"
+            } else {
+                "TotalDot"
+            };
             stats.insert(
-                "TotalDot".into(),
+                key.into(),
                 Stat {
                     value: dot_total,
                     breakdown: vec![],
@@ -4499,7 +4528,7 @@ fn skill(
                     ("Poison", stats.get("PoisonDPS").map_or(0., |s| s.value)),
                     ("Ignite", stats.get("IgniteDPS").map_or(0., |s| s.value)),
                     ("Impale", impale_dps),
-                    ("Skill DoT", dot_total),
+                    (if stats.contains_key("CorruptingBloodDPS") { "Corrupting Blood" } else { "Skill DoT" }, dot_total),
                 ]
                 .into_iter()
                 .filter(|(_, v)| *v > 0.)

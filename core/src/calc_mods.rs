@@ -145,6 +145,10 @@ pub struct ModDb {
     // Início dos mods da skill em cálculo (`mods[skill_start..]` = o
     // `skillModList` do PoB; os anteriores = o `modDB` pai). 0 = sem skill.
     pub skill_start: usize,
+    // `slotCfg.slotName` do CalcDefence (defesas por item): com ele as tags
+    // SlotName ("X% increased Armour from Equipped Body Armour") contam; sem
+    // ele (o resto do cálculo) não, como o PoB sem `cfg.slotName`.
+    pub slot_name: Option<String>,
     depth: Cell<u8>,
     // Índice nome → posições em `mods` (o PoB guarda os mods por nome numa
     // tabela). Antes cada pergunta (`of`/`sum_c`/…) percorria TODOS os mods —
@@ -167,6 +171,7 @@ const SUPPORTED: &[&str] = &[
     "Global", "GlobalEffect", "IgnoreCond", "Condition", "ActorCondition", "Multiplier", "MultiplierThreshold",
     "PerStat", "PercentStat", "StatThreshold", "Limit", "SkillName", "SkillId", "SkillPart",
     "SkillType", "GemTag", "BaseFlag", "SocketedIn", "ModFlagOr", "KeywordFlagAnd", "DistanceRamp",
+    "SlotName",
 ];
 
 // `ModStore:ScaleAddMod`: valor escalado como o PoB arredonda — mods de
@@ -280,6 +285,7 @@ pub fn describe_tags(tags: &[JsonValue]) -> String {
             }
             "SkillName" => format!("skill {}", vars(t, "skillName", "skillNameList").join("/")),
             "SkillType" | "SkillId" | "GemTag" | "BaseFlag" | "SocketedIn" => "only certain skills".into(),
+            "SlotName" => format!("{neg}from equipped {}", vars(t, "slotName", "slotNameList").join("/")),
             _ => continue,
         };
         out.push(s);
@@ -557,6 +563,13 @@ impl ModDb {
                 }
                 "BaseFlag" => {
                     let m = skill?.base_flags.contains(t["baseFlag"].as_str()?);
+                    if m == neg {
+                        return None;
+                    }
+                }
+                "SlotName" => {
+                    let slot = self.slot_name.as_deref()?;
+                    let m = vars(t, "slotName", "slotNameList").iter().any(|x| *x == slot);
                     if m == neg {
                         return None;
                     }
