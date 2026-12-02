@@ -188,12 +188,34 @@ pub struct TableRow {
     pub label: SharedString,
     pub cells: Vec<SharedString>,
     pub strong: bool,
+    /// Breakdown por célula (mesmo índice que `cells`; vazio = sem tooltip):
+    /// de onde vem o valor (ex. a origem de cada "Added Min").
+    pub tips: Vec<Vec<BreakdownRow>>,
+}
+
+impl TableRow {
+    pub fn new(label: impl Into<SharedString>, cells: Vec<SharedString>) -> Self {
+        Self { label: label.into(), cells, strong: false, tips: Vec::new() }
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    /// Breakdown de cada célula (tooltip como o das [`StatLine`]).
+    pub fn tips(mut self, tips: Vec<Vec<BreakdownRow>>) -> Self {
+        self.tips = tips;
+        self
+    }
 }
 
 /// Tabela compacta (ex. "Skill Hit Damage" por tipo de dano, como no PoB):
 /// rótulo à esquerda, colunas de largura igual com valores à direita; o
-/// cabeçalho de cada coluna leva a sua cor (tipo de dano).
-pub fn stat_table(th: &Theme, headers: &[(SharedString, Hsla)], rows: &[TableRow]) -> AnyElement {
+/// cabeçalho de cada coluna leva a sua cor (tipo de dano). Células com
+/// breakdown (`TableRow::tips`) mostram a origem num tooltip; `id_prefix` tem
+/// de ser único no ecrã (ids dos tooltips).
+pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)], rows: &[TableRow]) -> AnyElement {
     let cell = |txt: SharedString, color: Hsla, size: f32| {
         div()
             .flex_1()
@@ -229,8 +251,24 @@ pub fn stat_table(th: &Theme, headers: &[(SharedString, Hsla)], rows: &[TableRow
             .h(px(20.0))
             .when(i % 2 == 1, |d| d.bg(th.bg_2))
             .child(label(r.label.clone()));
-        for c in &r.cells {
-            row = row.child(cell(c.clone(), if r.strong { th.c_rare } else { th.fg_0 }, if r.strong { 12.5 } else { 12.0 }));
+        for (ci, c) in r.cells.iter().enumerate() {
+            let color = if r.strong { th.c_rare } else { th.fg_0 };
+            let el = cell(c.clone(), color, if r.strong { 12.5 } else { 12.0 });
+            match r.tips.get(ci).filter(|t| !t.is_empty() && !c.is_empty()) {
+                Some(tip) => {
+                    let head = headers.get(ci).map(|h| h.0.to_string()).unwrap_or_default();
+                    let title = if head.is_empty() { r.label.to_string() } else { format!("{} ({head})", r.label) };
+                    row = row.child(
+                        el.border_b_1()
+                            .border_color(th.line_1)
+                            .id(SharedString::from(format!("{id_prefix}-{i}-{ci}")))
+                            .cursor_default()
+                            .hover(|s| s.bg(th.bg_hover))
+                            .tooltip(stat_breakdown_tooltip(th.clone(), title, c.to_string(), color, tip.clone())),
+                    );
+                }
+                None => row = row.child(el),
+            }
         }
         table = table.child(row);
     }

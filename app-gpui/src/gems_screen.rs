@@ -616,39 +616,42 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             std::iter::once(all.into()).chain(types.iter().map(|t| f(t).into())).collect()
         };
         let num = |k: String| s(&k).map(fmt).unwrap_or_default();
+        // Origem de cada flat (item, gem, árvore…) por tipo; "All types" sem.
+        let origin = |k: &str| -> Vec<Vec<ui::BreakdownRow>> {
+            std::iter::once(vec![])
+                .chain(types.iter().map(|t| sk.stats.get(&format!("{t}{k}")).map(breakdown_rows).unwrap_or_default()))
+                .collect()
+        };
         let rows = vec![
-            TableRow { label: ui::t("Added Min").into(), cells: cells(String::new(), &|t| num(format!("{t}AddedMin"))), strong: false },
-            TableRow { label: ui::t("Added Max").into(), cells: cells(String::new(), &|t| num(format!("{t}AddedMax"))), strong: false },
-            TableRow {
-                label: ui::t("Total Increased").into(),
-                cells: cells(pct(all_inc), &|t| tstat(t).map(|st| pct(inc_of(st) - all_inc)).unwrap_or_default()),
-                strong: false,
-            },
-            TableRow {
-                label: ui::t("Total More").into(),
-                cells: cells(pct((all_more - 1.0) * 100.0), &|t| {
+            TableRow::new(ui::t("Added Min"), cells(String::new(), &|t| num(format!("{t}AddedMin")))).tips(origin("AddedMin")),
+            TableRow::new(ui::t("Added Max"), cells(String::new(), &|t| num(format!("{t}AddedMax")))).tips(origin("AddedMax")),
+            TableRow::new(
+                ui::t("Total Increased"),
+                cells(pct(all_inc), &|t| tstat(t).map(|st| pct(inc_of(st) - all_inc)).unwrap_or_default()),
+            ),
+            TableRow::new(
+                ui::t("Total More"),
+                cells(pct((all_more - 1.0) * 100.0), &|t| {
                     tstat(t).map(|st| pct((more_of(st) / all_more - 1.0) * 100.0)).unwrap_or_default()
                 }),
-                strong: false,
-            },
-            TableRow {
-                label: ui::t("Effective DPS Mod").into(),
-                cells: cells(String::new(), &|t| s(&format!("{t}EffectiveDPSMod")).map(times).unwrap_or_default()),
-                strong: false,
-            },
-            TableRow {
-                label: ui::t("Skill Hit Damage").into(),
-                cells: cells(String::new(), &|t| {
+            ),
+            TableRow::new(
+                ui::t("Effective DPS Mod"),
+                cells(String::new(), &|t| s(&format!("{t}EffectiveDPSMod")).map(times).unwrap_or_default()),
+            ),
+            TableRow::new(
+                ui::t("Skill Hit Damage"),
+                cells(String::new(), &|t| {
                     sk.damage
                         .iter()
                         .find(|d| d.damage_type == t)
                         .map(|d| format!("{}–{}", fmt(d.min), fmt(d.max)))
                         .unwrap_or_default()
                 }),
-                strong: true,
-            },
+            )
+            .strong(),
         ];
-        card = card.child(section_box(th, ui::t("Skill hit damage"), stat_table(th, &headers, &rows)));
+        card = card.child(section_box(th, ui::t("Skill hit damage"), stat_table(th, "gems-hit-table", &headers, &rows)));
     }
 
     // ── DAMAGE | ATTACK/CAST RATE | CRITS.
