@@ -3402,7 +3402,7 @@ fn skill(
             let crit_mult = 1. + crit_bonus / 100.;
             let lvl = c.enemy_level.max(1.) as usize;
             let threshold = c.monster_ailment_threshold.get(lvl - 1).copied().unwrap_or(0.);
-            let modv = |names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
+            let modv = |db: &ModDb, names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
             let typ = |t: &str| {
                 damage
                     .iter()
@@ -3457,7 +3457,7 @@ fn skill(
                     } else {
                         let names = ["EnemyIgniteChance", "AilmentChance"];
                         let base = db.sum_c("BASE", &names, cfg);
-                        let m = modv(&names, cfg);
+                        let m = modv(&*db, &names, cfg);
                         let k = c.game_k.get("IgniteChanceMultiplier").copied().unwrap_or(20.);
                         (
                             (((hmin + hmax) / 2. / threshold * k + base) * m).min(100.),
@@ -3469,7 +3469,7 @@ fn skill(
                     let names = [n.as_str(), "AilmentChance"];
                     let v = db
                         .override_c(&n, cfg)
-                        .unwrap_or(db.sum_c("BASE", &names, cfg) * modv(&names, cfg))
+                        .unwrap_or(db.sum_c("BASE", &names, cfg) * modv(&*db, &names, cfg))
                         .min(100.);
                     (v, v)
                 };
@@ -3495,7 +3495,7 @@ fn skill(
                 } else {
                     1.
                 };
-                let rate_mod = modv(&[&format!("{ail}Faster")], cfg) / modv(&[&format!("{ail}Slower")], cfg);
+                let rate_mod = modv(&*db, &[&format!("{ail}Faster")], cfg) / modv(&*db, &[&format!("{ail}Slower")], cfg);
                 let type_mod = if matches!(dtype, "Physical" | "Chaos") { dtype } else { "Elemental" };
                 // CalcOffence: duração da skill (`{ail}DurationIsSkillDuration`)
                 // > OVERRIDE `{ail}DurationBase` (Crimson Assault: bleed 1 s)
@@ -3518,7 +3518,7 @@ fn skill(
                 if skill_dur.is_some() {
                     dur_names.push("Duration");
                 }
-                let dur = dur_base * modv(&dur_names, dot_cfg).max(0.) / rate_mod;
+                let dur = dur_base * modv(&*db, &dur_names, dot_cfg).max(0.) / rate_mod;
                 // Quantos ficam ativos ao mesmo tempo, atacando sem parar.
                 let chance = on_hit / 100. * (1. - crit / 100.) + on_crit / 100. * crit / 100.;
                 let mut stacks = hit_chance / 100. * chance;
@@ -3537,7 +3537,7 @@ fn skill(
                 let crit_avg = cmin + (cmax - cmin) * roll / 100.;
                 // Com mais stacks é mais provável haver um vindo de crítico.
                 let acrit = 100. * (1. - (1. - crit / 100.).powf(potential.max(1.)));
-                let magnitude = modv(&["AilmentMagnitude"], dot_cfg);
+                let magnitude = modv(&*db, &["AilmentMagnitude"], dot_cfg);
                 let pct = c
                     .misc
                     .get(&format!("{ail}PercentBase"))
@@ -3550,7 +3550,7 @@ fn skill(
                     0.
                 } * pct
                     * magnitude;
-                let effect = modv(&["AilmentEffect"], dot_cfg);
+                let effect = modv(&*db, &["AilmentEffect"], dot_cfg);
                 let active = stacks.min(max_stacks);
                 let cap = c.misc.get("DotDpsCap").copied().unwrap_or(35791394.);
                 // Defesa do inimigo (resistência + taken), `{ail}ToChaos`
@@ -3637,7 +3637,7 @@ fn skill(
             // PoE1 "crit confirmation roll" (CalcOffence): crítico × chance de
             // acerto quando < 100% — é esse o peso crítico dos ailments.
             let cc = (crit / 100. * if hc < 100. { hc / 100. } else { 1. }).clamp(0., 1.);
-            let modv = |names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
+            let modv = |db: &ModDb, names: &[&str], cf: Cfg| (1. + db.sum_c("INC", names, cf) / 100.) * db.more_c(names, cf);
             for (ail, dtype, from) in [
                 ("Bleed", "Physical", &["Physical"][..]),
                 ("Poison", "Chaos", &["Physical", "Chaos"][..]),
@@ -3679,6 +3679,50 @@ fn skill(
                     crit: true,
                     ..cfg
                 };
+                let rate_mod = modv(&*db, &[&format!("{ail}Faster")], dot_cfg)
+                    / modv(&*db, &[&format!("{ail}Slower")], dot_cfg).max(1e-9);
+                // Duração.
+                let skill_dur = skill_data
+                    .contains_key(&format!("{}DurationIsSkillDuration", ail.to_lowercase()))
+                    .then(|| skill_data.get("duration").copied())
+                    .flatten();
+                let dur_base = skill_dur
+                    .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
+                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
+                    .unwrap_or(match ail {
+                        "Bleed" => 5.,
+                        "Poison" => 2.,
+                        _ => 4.,
+                    });
+                let n1 = format!("Enemy{ail}Duration");
+                let mut dur_names: Vec<&str> =
+                    vec![&n1, "EnemyAilmentDuration", "DamagingAilmentDuration"];
+                if skill_dur.is_some() {
+                    dur_names.push("Duration");
+                }
+                let dur = dur_base * modv(&*db, &dur_names, dot_cfg).max(0.) / rate_mod;
+                // CalcOffence (poison): stacks < poisons por golpe (os poisons
+                // não se sobrepõem) e sem "# of Poison on enemy" na Configuração
+                // → `Condition:NonPoisonedOnly` (ex. "Poisons you inflict on
+                // non-Poisoned Enemies deal X% increased Damage"). Antes da
+                // origem, como o PoB. Sem velocidade conhecida o EP assume 1
+                // stack (como nos stacks abaixo) → não liga a condição.
+                if ail == "Poison" {
+                    let ch = (on_hit * (1. - cc) + on_crit * cc) / 100.;
+                    let per_sec = if rate > 0. && !show_average {
+                        match cooldown.as_ref() {
+                            Some((cd, _)) if *cd > 0. => 1. / cd,
+                            _ => rate,
+                        }
+                    } else {
+                        0.
+                    };
+                    let stacks = if per_sec > 0. { hc / 100. * ch * dur * per_sec } else { 1. };
+                    let on_enemy = c.config_num.get("multiplierPoisonOnEnemy").copied().unwrap_or(0.);
+                    if stacks < 1. && on_enemy == 0. {
+                        db.add("Condition:NonPoisonedOnly", "FLAG", 1., "Calculation");
+                    }
+                }
                 // Dano de origem: por tipo que alimenta o ailment, troca o
                 // scaling do golpe (tcfg) pelo de DoT (dot_cfg); mantém base e
                 // conversão (já no type_avg do golpe).
@@ -3745,7 +3789,7 @@ fn skill(
                         let m_dot = |types: &[&str]| {
                             let v = names_of(types);
                             let r: Vec<&str> = v.iter().map(String::as_str).collect();
-                            modv(&r, dcfg)
+                            modv(&*db, &r, dcfg)
                         };
                         let one = |_: &[&str]| 1.;
                         let (lo, hi) = chain(i, &mut vec![dtype], bt, cv, gn, &m_dot);
@@ -3765,11 +3809,11 @@ fn skill(
                         used.push(t);
                         continue;
                     }
-                    let hit_mod = modv(&n, *tcfg);
+                    let hit_mod = modv(&*db, &n, *tcfg);
                     if hit_mod <= 0. {
                         continue;
                     }
-                    let part = type_avg * scaled * modv(&dn, dcfg) / hit_mod;
+                    let part = type_avg * scaled * modv(&*db, &dn, dcfg) / hit_mod;
                     source += part;
                     parts.push((t, part));
                     part_info.push((t, type_avg * scaled / hit_mod, db.sum_c("INC", &dn, dcfg), db.more_c(&dn, dcfg)));
@@ -3806,29 +3850,7 @@ fn skill(
                         _ => 70.,
                     });
                 let pct = if ail == "Bleed" { pct_raw / 100. } else { pct_raw };
-                let effect = modv(&["AilmentEffect"], dot_cfg);
-                let rate_mod = modv(&[&format!("{ail}Faster")], dot_cfg)
-                    / modv(&[&format!("{ail}Slower")], dot_cfg).max(1e-9);
-                // Duração.
-                let skill_dur = skill_data
-                    .contains_key(&format!("{}DurationIsSkillDuration", ail.to_lowercase()))
-                    .then(|| skill_data.get("duration").copied())
-                    .flatten();
-                let dur_base = skill_dur
-                    .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
-                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
-                    .unwrap_or(match ail {
-                        "Bleed" => 5.,
-                        "Poison" => 2.,
-                        _ => 4.,
-                    });
-                let n1 = format!("Enemy{ail}Duration");
-                let mut dur_names: Vec<&str> =
-                    vec![&n1, "EnemyAilmentDuration", "DamagingAilmentDuration"];
-                if skill_dur.is_some() {
-                    dur_names.push("Duration");
-                }
-                let dur = dur_base * modv(&dur_names, dot_cfg).max(0.) / rate_mod;
+                let effect = modv(&*db, &["AilmentEffect"], dot_cfg);
                 // CalcOffence (PoE1): ignite — stacks potenciais (aplicados ×
                 // duração ÷ max(cooldown, tempo do golpe)), roll médio
                 // (só o ignite mais forte conta: (n − (max−1)/2)/(n+1), senão
@@ -3928,6 +3950,8 @@ fn skill(
                         value: (eff - 1.) * 100.,
                     });
                 }
+                // Um stack (o `{ail}DPS` do PoB): o mesmo breakdown sem os stacks.
+                let single_bd = bd.clone();
                 if (active - 1.).abs() > 1e-9 {
                     bd.push(Contribution {
                         source: format!("{} active stacks", round2(active)),
@@ -3978,7 +4002,7 @@ fn skill(
                 );
                 stats.insert(
                     format!("Single{ail}DPS"),
-                    Stat { value: round1(single), breakdown: vec![] },
+                    Stat { value: round1(single), breakdown: single_bd },
                 );
                 stats.insert(
                     format!("{ail}Chance"),
@@ -4046,7 +4070,7 @@ fn skill(
                     let base = c.misc.get(&format!("{ail}DurationBase")).copied().unwrap_or(2.);
                     let n1 = format!("Enemy{ail}Duration");
                     let names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", "EnemyElementalAilmentDuration"];
-                    let dur = base * modv(&names, cfg).max(0.);
+                    let dur = base * modv(&*db, &names, cfg).max(0.);
                     let mut bd = vec![Contribution { source: format!("Base {ail} duration"), mod_type: "BASE".into(), value: base }];
                     bd.extend(db.breakdown_c(&names, cfg));
                     stats.insert(format!("{ail}Duration"), Stat { value: round2(dur), breakdown: bd });
