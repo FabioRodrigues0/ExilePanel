@@ -586,6 +586,8 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
 
     // ── SKILL HIT DAMAGE (como no PoB): golpe médio em destaque + tabela por tipo.
     const PO: [&str; 5] = ["Physical", "Lightning", "Cold", "Fire", "Chaos"];
+    // Tipos com dano (pro "All types"); as colunas mostram sempre os cinco,
+    // por esta ordem — um tipo sem dano aparece a 0.
     let types: Vec<&str> = PO
         .iter()
         .copied()
@@ -593,7 +595,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         .collect();
     if !types.is_empty() {
         let tstat = |t: &str| sk.stats.get(t);
-        // "All types": INC/MORE cujas fontes estão em TODOS os tipos.
+        // "All types": INC/MORE cujas fontes estão em TODOS os tipos com dano.
         let common = |kind: &str| -> Vec<(String, f64)> {
             let Some(first) = tstat(types[0]) else { return vec![] };
             first
@@ -611,15 +613,15 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         let all_inc: f64 = common("INC").iter().map(|x| x.1).sum();
         let all_more: f64 = common("MORE").iter().fold(1.0, |m, x| m * (1.0 + x.1 / 100.0));
         let mut headers: Vec<(SharedString, gpui::Hsla)> = vec![(ui::t("All types").into(), th.ramp_2)];
-        headers.extend(types.iter().map(|t| (SharedString::from(ui::t(t)), dmg_color(th, t))));
+        headers.extend(PO.iter().map(|t| (SharedString::from(ui::t(t)), dmg_color(th, t))));
         let cells = |all: String, f: &dyn Fn(&str) -> String| -> Vec<SharedString> {
-            std::iter::once(all.into()).chain(types.iter().map(|t| f(t).into())).collect()
+            std::iter::once(all.into()).chain(PO.iter().map(|t| f(t).into())).collect()
         };
-        let num = |k: String| s(&k).map(fmt).unwrap_or_default();
+        let num = |k: String| fmt(s(&k).unwrap_or(0.0));
         // Origem de cada flat (item, gem, árvore…) por tipo; "All types" sem.
         let origin = |k: &str| -> Vec<Vec<ui::BreakdownRow>> {
             std::iter::once(vec![])
-                .chain(types.iter().map(|t| sk.stats.get(&format!("{t}{k}")).map(breakdown_rows).unwrap_or_default()))
+                .chain(PO.iter().map(|t| sk.stats.get(&format!("{t}{k}")).map(breakdown_rows).unwrap_or_default()))
                 .collect()
         };
         let rows = vec![
@@ -627,17 +629,17 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
             TableRow::new(ui::t("Added Max"), cells(String::new(), &|t| num(format!("{t}AddedMax")))).tips(origin("AddedMax")),
             TableRow::new(
                 ui::t("Total Increased"),
-                cells(pct(all_inc), &|t| tstat(t).map(|st| pct(inc_of(st) - all_inc)).unwrap_or_default()),
+                cells(pct(all_inc), &|t| pct(tstat(t).map_or(0.0, |st| inc_of(st) - all_inc))),
             ),
             TableRow::new(
                 ui::t("Total More"),
                 cells(pct((all_more - 1.0) * 100.0), &|t| {
-                    tstat(t).map(|st| pct((more_of(st) / all_more - 1.0) * 100.0)).unwrap_or_default()
+                    pct(tstat(t).map_or(0.0, |st| (more_of(st) / all_more - 1.0) * 100.0))
                 }),
             ),
             TableRow::new(
                 ui::t("Effective DPS Mod"),
-                cells(String::new(), &|t| s(&format!("{t}EffectiveDPSMod")).map(times).unwrap_or_default()),
+                cells(String::new(), &|t| times(s(&format!("{t}EffectiveDPSMod")).unwrap_or(0.0))),
             ),
             TableRow::new(
                 ui::t("Skill Hit Damage"),
@@ -645,8 +647,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
                     sk.damage
                         .iter()
                         .find(|d| d.damage_type == t)
-                        .map(|d| format!("{}–{}", fmt(d.min), fmt(d.max)))
-                        .unwrap_or_default()
+                        .map_or_else(|| format!("{}–{}", fmt(0.0), fmt(0.0)), |d| format!("{}–{}", fmt(d.min), fmt(d.max)))
                 }),
             )
             .strong(),
@@ -758,10 +759,10 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         }
         // Origem por tipo (como as linhas "Source X" do PoB) e o total com
         // o breakdown detalhado (base, inc/more de DoT, chances, DoT multis).
+        // Os cinco tipos sempre, por ordem; sem origem desse tipo → 0–0.
         for t in PO {
-            if let (Some(lo), Some(hi)) = (s(&format!("{k}Source{t}Min")), s(&format!("{k}Source{t}Max"))) {
-                col.push(StatLine::new(ui::tf("Source {}", &[&ui::t(t)]), format!("{}–{}", fmt(lo), fmt(hi)), dmg_color(th, t)));
-            }
+            let (lo, hi) = (s(&format!("{k}Source{t}Min")).unwrap_or(0.0), s(&format!("{k}Source{t}Max")).unwrap_or(0.0));
+            col.push(StatLine::new(ui::tf("Source {}", &[&ui::t(t)]), format!("{}–{}", fmt(lo), fmt(hi)), dmg_color(th, t)));
         }
         if let Some(v) = s(&format!("{k}SourceDamage")) {
             col.push(line(&format!("{k}SourceDamage"), ui::t("Source damage"), fmt(v), plain));

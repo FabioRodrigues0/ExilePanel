@@ -2430,18 +2430,20 @@ fn skill(
             // Flat adicionado (antes da efetividade), como o "Added Min/Max"
             // da tabela Skill Hit Damage do PoB.
             // Breakdown: cada mod BASE `{t}Min`/`{t}Max` que conta, pela origem
-            // (item, gem, árvore, buff…), somado por origem.
-            if amax > 0. {
+            // (item, gem, árvore, buff…), somado por origem. Sempre, pros cinco
+            // tipos (0 e sem origem quando não há flat desse tipo; `+ 0.` tira o
+            // −0 da soma vazia).
+            {
                 let origin = |n: &str| -> Vec<Contribution> {
                     db.breakdown_c(&[n], tcfg).into_iter().filter(|c| c.mod_type == "BASE" && c.value != 0.).collect()
                 };
                 stats.insert(
                     format!("{t}AddedMin"),
-                    Stat { value: round1(amin), breakdown: origin(&format!("{t}Min")) },
+                    Stat { value: round1(amin) + 0., breakdown: origin(&format!("{t}Min")) },
                 );
                 stats.insert(
                     format!("{t}AddedMax"),
-                    Stat { value: round1(amax), breakdown: origin(&format!("{t}Max")) },
+                    Stat { value: round1(amax) + 0., breakdown: origin(&format!("{t}Max")) },
                 );
             }
             let bd = &mut base_bd[i];

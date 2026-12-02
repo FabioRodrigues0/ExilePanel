@@ -213,7 +213,8 @@ impl TableRow {
 /// Tabela compacta (ex. "Skill Hit Damage" por tipo de dano, como no PoB):
 /// rótulo à esquerda, colunas de largura igual com valores à direita; o
 /// cabeçalho de cada coluna leva a sua cor (tipo de dano). Células com
-/// breakdown (`TableRow::tips`) mostram a origem num tooltip; `id_prefix` tem
+/// breakdown (`TableRow::tips`, mesmo com valor 0) mostram a origem num
+/// tooltip; sem origem não há tooltip. `id_prefix` tem
 /// de ser único no ecrã (ids dos tooltips).
 pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)], rows: &[TableRow]) -> AnyElement {
     let cell = |txt: SharedString, color: Hsla, size: f32| {
@@ -254,7 +255,7 @@ pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)],
         for (ci, c) in r.cells.iter().enumerate() {
             let color = if r.strong { th.c_rare } else { th.fg_0 };
             let el = cell(c.clone(), color, if r.strong { 12.5 } else { 12.0 });
-            match r.tips.get(ci).filter(|t| !t.is_empty() && !c.is_empty()) {
+            match r.tips.get(ci).filter(|t| !t.is_empty()) {
                 Some(tip) => {
                     let head = headers.get(ci).map(|h| h.0.to_string()).unwrap_or_default();
                     let title = if head.is_empty() { r.label.to_string() } else { format!("{} ({head})", r.label) };
