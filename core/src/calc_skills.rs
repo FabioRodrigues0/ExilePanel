@@ -1534,6 +1534,35 @@ fn non_damaging_ailments(db: &mut ModDb) {
     }
 }
 
+// PoB1: o convertido herda os mods dos tipos por onde passou.
+fn chain(
+    t: usize,
+    types: &mut Vec<&'static str>,
+    base: &[(f64, f64); 5],
+    conv: &[[f64; 5]; 5],
+    gain: &[[f64; 5]; 5],
+    m: &dyn Fn(&[&str]) -> f64,
+) -> (f64, f64) {
+    types.push(ORDER[t]);
+    let (mut amin, mut amax) = (0., 0.);
+    for o in 0..t {
+        let k = conv[o][t] + gain[o][t];
+        if k > 0. {
+            let (a, b) = chain(o, types, base, conv, gain, m);
+            amin += a * k;
+            amax += b * k;
+        }
+    }
+    let r = if base[t].1 == 0. && base[t].0 == 0. {
+        (amin, amax)
+    } else {
+        let x = m(types);
+        (base[t].0 * x + amin, base[t].1 * x + amax)
+    };
+    types.pop();
+    r
+}
+
 #[allow(clippy::too_many_arguments)]
 fn skill(
     game: &str,
@@ -2309,6 +2338,9 @@ fn skill(
     let mut lucky_note = false;
     // Golpe médio (sem crítico) por tipo + contexto, pro DPS efetivo.
     let mut type_avgs: Vec<(&'static str, f64, Cfg)> = vec![];
+    // PoE1: base por tipo e tabelas de conversão do golpe (base, conv, gain,
+    // mult) — a origem dos ailments refaz o `calcDamage` com a config de DoT.
+    let mut ail_tables: Option<([(f64, f64); 5], [[f64; 5]; 5], [[f64; 5]; 5], [f64; 5])> = None;
     // (dano médio efetivo por golpe c/ crítico, golpes/s, só média?, breakdown).
     let mut effective: Option<(f64, f64, bool, Vec<Contribution>)> = None;
     // DPS dos ailments com dano (bleed/poison/ignite), pro DPS combinado.
@@ -2576,6 +2608,9 @@ fn skill(
             }
         }
 
+        if poe1 {
+            ail_tables = Some((base, conv, gain, mult));
+        }
         // ---- Dano por tipo ----
         let modifiers = |types: &[&str], tcfg: Cfg| -> f64 {
             let mut names: Vec<String> = vec!["Damage".into()];
@@ -2588,34 +2623,6 @@ fn skill(
             let n: Vec<&str> = names.iter().map(String::as_str).collect();
             (1. + db.sum_c("INC", &n, tcfg) / 100.) * db.more_c(&n, tcfg)
         };
-        // PoB1: o convertido herda os mods dos tipos por onde passou.
-        fn chain(
-            t: usize,
-            types: &mut Vec<&'static str>,
-            base: &[(f64, f64); 5],
-            conv: &[[f64; 5]; 5],
-            gain: &[[f64; 5]; 5],
-            m: &dyn Fn(&[&str]) -> f64,
-        ) -> (f64, f64) {
-            types.push(ORDER[t]);
-            let (mut amin, mut amax) = (0., 0.);
-            for o in 0..t {
-                let k = conv[o][t] + gain[o][t];
-                if k > 0. {
-                    let (a, b) = chain(o, types, base, conv, gain, m);
-                    amin += a * k;
-                    amax += b * k;
-                }
-            }
-            let r = if base[t].1 == 0. && base[t].0 == 0. {
-                (amin, amax)
-            } else {
-                let x = m(types);
-                (base[t].0 * x + amin, base[t].1 * x + amax)
-            };
-            types.pop();
-            r
-        }
         for (i, t) in ORDER.iter().enumerate() {
             let no = flags_set.contains(&format!("DealNo{t}"))
                 || db.flag(&format!("DealNo{t}"), cfg)
@@ -3698,6 +3705,48 @@ fn skill(
                         keyword_flags: dot_cfg.keyword_flags | type_kf(t),
                         ..dot_cfg
                     };
+                    // PoE1: `calcAilmentSourceDamage` = `calcDamage(dotCfg, tipo,
+                    // typeFlags = dtype)` × parte não convertida — a mesma cadeia
+                    // de conversão/ganho do golpe (`chain`), com os mods da
+                    // config de DoT dos tipos por onde passou + o do ailment.
+                    if let Some((bt, cv, gn, ml)) = ail_tables.as_ref() {
+                        let i = ORDER.iter().position(|x| x == t).unwrap_or(0);
+                        let names_of = |types: &[&str]| -> Vec<String> {
+                            let mut v = vec!["Damage".to_string()];
+                            for x in types {
+                                let k = format!("{x}Damage");
+                                if !v.contains(&k) {
+                                    v.push(k);
+                                }
+                            }
+                            if types.iter().any(|x| matches!(*x, "Fire" | "Cold" | "Lightning")) {
+                                v.push("ElementalDamage".into());
+                            }
+                            v
+                        };
+                        let m_dot = |types: &[&str]| {
+                            let v = names_of(types);
+                            let r: Vec<&str> = v.iter().map(String::as_str).collect();
+                            modv(&r, dcfg)
+                        };
+                        let one = |_: &[&str]| 1.;
+                        let (lo, hi) = chain(i, &mut vec![dtype], bt, cv, gn, &m_dot);
+                        let (blo, bhi) = chain(i, &mut vec![dtype], bt, cv, gn, &one);
+                        let more_lo = db.more_c(&[&format!("Min{t}Damage")], dcfg);
+                        let more_hi = db.more_c(&[&format!("Max{t}Damage")], dcfg);
+                        let avg = (lo * more_lo + hi * more_hi) / 2. * ml[i];
+                        if avg <= 0. {
+                            continue;
+                        }
+                        let part = avg * scaled;
+                        let inc_v = names_of(&[t, dtype]);
+                        let inc_n: Vec<&str> = inc_v.iter().map(String::as_str).collect();
+                        source += part;
+                        parts.push((t, part));
+                        part_info.push((t, (blo + bhi) / 2. * ml[i] * scaled, db.sum_c("INC", &inc_n, dcfg), db.more_c(&inc_n, dcfg)));
+                        used.push(t);
+                        continue;
+                    }
                     let hit_mod = modv(&n, *tcfg);
                     if hit_mod <= 0. {
                         continue;
