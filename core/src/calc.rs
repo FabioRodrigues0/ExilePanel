@@ -1086,11 +1086,13 @@ pub fn calculate_ex_added(
         let keep: HashSet<i64> = r.skills.iter().map(|s| s.group).filter(|g| !moved.contains(g)).collect();
         let fixed = (std::mem::take(&mut r.buffs), keep);
         if let Ok(mut o) = calculate_set(conn, game_db, game, name, other, Some(&fixed), exclude, added) {
-            // CalcSetup `replaceWeaponSetActiveSkills`: os buffs dos grupos
-            // presos ao outro set (aura dum cetro no swap) também valem
-            // aqui — refaz este set com eles.
+            // CalcSetup `replaceWeaponSetActiveSkills` (só PoB2/PoE2): os buffs
+            // dos grupos presos ao outro set (aura dum cetro no swap) também
+            // valem aqui — refaz este set com eles. No PoE1 (PoB1 CalcSetup
+            // `group.slotEnabled`) as gems da arma inativa não estão ativas:
+            // os buffs delas não chegam ao set em uso.
             let bound_groups: HashSet<i64> = o.skills.iter().filter(|x| x.bound_set == Some(other)).map(|x| x.group).collect();
-            if o.buffs.iter().any(|b| bound_groups.contains(&b.group)) {
+            if game == "poe2" && o.buffs.iter().any(|b| bound_groups.contains(&b.group)) {
                 let extra = (o.buffs.clone(), bound_groups);
                 if let Ok(r2) = calculate_set(conn, game_db, game, name, weapon_set, Some(&extra), exclude, added) {
                     r = r2;
