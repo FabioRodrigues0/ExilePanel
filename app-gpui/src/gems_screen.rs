@@ -697,10 +697,10 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         dmg.push(line("CorruptingBloodDPS", ui::t("Corrupting Blood DPS"), fmt(v), dps));
     }
     if let Some(v) = s("CombinedDPS") {
-        dmg.push(line("CombinedDPS", ui::t("Combined DPS (hits + ailments + DoT)"), fmt(v), dps).strong());
+        dmg.push(line("CombinedDPS", ui::t("Combined DPS (effective hits + ailments + DoT)"), fmt(v), dps).strong());
     }
     if let Some(v) = s("CombinedAvg") {
-        dmg.push(line("CombinedAvg", ui::t("Combined average damage (hit + ailments)"), fmt(v), dps).strong());
+        dmg.push(line("CombinedAvg", ui::t("Combined average damage (effective hit + ailments)"), fmt(v), dps).strong());
     }
 
     let mut rate = StatColumn::new(if sk.kind == "attack" { ui::t("Attack rate") } else { ui::t("Cast rate") });
