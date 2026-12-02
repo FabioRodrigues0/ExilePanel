@@ -1267,6 +1267,9 @@ pub fn compute(
         // Buffs de combate (Onslaught, Arcane Surge...) depois dos das
         // skills, como o `doActorMisc` do PoB.
         super::combat_buffs(db, game);
+        if game == "poe1" {
+            non_damaging_ailments(db);
+        }
     }
     }
     if admin_no_extra {
@@ -1407,6 +1410,127 @@ fn apply_buffs(db: &mut ModDb, buffs: &[Buff], notes: &mut Vec<String>) {
     if !merged.is_empty() {
         let names: Vec<&str> = merged.iter().map(|b| b.name.as_str()).collect();
         notes.push(format!("Active buffs (from skills): {}.", names.join(", ")));
+    }
+}
+
+// CalcPerform.lua "Calculate maximum and apply the strongest non-damaging
+// ailments" (PoE1, depois do `doActorMisc`): o efeito de Chill/Shock/Scorch/
+// Brittle/Sap no inimigo vem do `{A}Val` do inimigo (Configuração: "Effect of
+// Shock") ou dos `{A}Base/Override/Minimum` do jogador (× Enemy{A}Effect do
+// jogador × Self{A}Effect do inimigo), limitado ao máximo, e vira mods no
+// inimigo (Shock → DamageTaken INC, Chill → ActionSpeed, Scorch →
+// ElementalResist, Brittle → SelfCritChance, Sap → Damage MORE). Genérico:
+// qualquer fonte que dê estes mods. Data.lua `nonDamagingAilment` (PoE1).
+fn non_damaging_ailments(db: &mut ModDb) {
+    use serde_json::json;
+    // (ailment, condição, máximo, precisão).
+    const AILMENTS: [(&str, &str, f64, i32); 5] = [
+        ("Chill", "Chilled", 30., 0),
+        ("Shock", "Shocked", 50., 0),
+        ("Scorch", "Scorched", 30., 0),
+        ("Brittle", "Brittle", 6., 2),
+        ("Sap", "Sapped", 20., 0),
+    ];
+    let calc_mod = |d: &ModDb, n: &str| (1. + d.sum("INC", &[n]) / 100.) * d.more_c(&[n], GLOBAL);
+    for (ail, cond, data_max, prec) in AILMENTS {
+        let (base_n, ov_n, min_n) = (format!("{ail}Base"), format!("{ail}Override"), format!("{ail}Minimum"));
+        let val_n = format!("{ail}Val");
+        let player_mods: Vec<(String, f64, String)> = db
+            .of("BASE", &[&base_n, &ov_n, &min_n], GLOBAL)
+            .map(|(m, v)| (m.name.clone(), v, m.source.clone()))
+            .collect();
+        let enemy_more = |n: &str| db.enemy.as_deref().map_or(0., |e| e.sum("BASE", &[n]));
+        let enemy_val = enemy_more(&val_n);
+        let Some(e) = db.enemy.as_deref() else { return };
+        let blocked = e.flag(&format!("Condition:Already{cond}"), GLOBAL)
+            || e.flag(&format!("{ail}Immune"), GLOBAL)
+            || e.flag("ElementalAilmentImmune", GLOBAL)
+            || e.sum("BASE", &[&format!("Avoid{ail}"), "AvoidAilments", "AvoidElementalAilments"]) >= 100.;
+        if !(enemy_val > 0. || player_mods.iter().any(|m| m.1 != 0.)) || blocked {
+            continue;
+        }
+        let enemy_eff = calc_mod(db, &format!("Enemy{ail}Effect"));
+        let self_eff = calc_mod(e, &format!("Self{ail}Effect"));
+        let (mut ov, mut minimum) = (0f64, 0f64);
+        let mut new_player: Vec<(f64, String)> = vec![];
+        let mut set_cond = false;
+        for (name, v, src) in &player_mods {
+            let scales = *name == base_n || *name == min_n;
+            let mut effect = *v;
+            if scales {
+                effect *= enemy_eff;
+            }
+            effect *= self_eff;
+            if *name == ov_n {
+                set_cond = true;
+            }
+            if scales {
+                new_player.push((effect, src.clone()));
+                if *name == min_n {
+                    minimum += effect;
+                }
+            }
+            ov = ov.max(effect).max(minimum);
+        }
+        let max = db
+            .override_c(&format!("{ail}Max"), GLOBAL)
+            .unwrap_or_else(|| data_max + db.sum("BASE", &[&format!("{ail}Max")]));
+        let p = 10f64.powi(prec);
+        let current = (ov.max(enemy_val).min(max) * p).floor() / p;
+        let can_stack = |n: &str| db.flag(n, GLOBAL);
+        let stacks_max = |n: &str| db.override_c(n, GLOBAL).unwrap_or_else(|| db.sum("BASE", &[n]));
+        let cond_tag = json!({"type": "Condition", "var": cond});
+        let mut enemy_mods: Vec<(String, &str, f64, &str, Vec<JsonValue>)> = vec![];
+        match ail {
+            "Chill" => {
+                enemy_mods.push(("ActionSpeed".into(), "INC", -current, "Chill", vec![cond_tag.clone()]));
+                if db.flag("ChillEffectIncDamageTaken", GLOBAL) {
+                    enemy_mods.push(("DamageTaken".into(), "INC", current, "Chill", vec![cond_tag.clone()]));
+                } else if db.flag("ChillEffectIncColdDamageTaken", GLOBAL) || db.flag("ChillingAreaIncColdDamageTaken", GLOBAL) {
+                    enemy_mods.push(("ColdDamageTaken".into(), "INC", current, "Chill", vec![cond_tag.clone()]));
+                }
+                if db.flag("ChillEffectLessDamageDealt", GLOBAL) {
+                    enemy_mods.push(("Damage".into(), "MORE", -current / 2., "Chill", vec![cond_tag.clone()]));
+                }
+            }
+            "Shock" | "Scorch" => {
+                let (n, v) = if ail == "Shock" { ("DamageTaken", current) } else { ("ElementalResist", -current) };
+                let kind = if ail == "Shock" { "INC" } else { "BASE" };
+                let mut tags = vec![cond_tag.clone()];
+                if can_stack(&format!("{ail}CanStack")) {
+                    let lim = stacks_max(&format!("{ail}StacksMax"));
+                    tags.push(json!({"type": "Multiplier", "var": format!("{ail}Stacks"), "limit": lim}));
+                }
+                enemy_mods.push((n.into(), kind, v, ail, tags));
+            }
+            "Brittle" => enemy_mods.push(("SelfCritChance".into(), "BASE", current, "Brittle", vec![cond_tag.clone()])),
+            _ => enemy_mods.push(("Damage".into(), "MORE", -current, "Sap", vec![cond_tag.clone()])),
+        }
+        let stacked_shock = ail == "Shock" && can_stack("ShockCanStack");
+        let shock_stacks = stacked_shock.then(|| {
+            let lim = stacks_max("ShockStacksMax");
+            current * e.sum("BASE", &["Multiplier:ShockStacks"]).min(lim)
+        });
+        for (effect, src) in new_player {
+            db.add(&ov_n, "BASE", effect, &src);
+        }
+        let Some(e) = db.enemy.as_deref_mut() else { return };
+        if set_cond {
+            e.add(&format!("Condition:{cond}"), "FLAG", 1., "Override");
+        }
+        for (n, kind, v, src, tags) in enemy_mods {
+            e.add_tagged(&n, kind, v, src, 0, 0, 0, tags);
+        }
+        e.add_tagged(&format!("Condition:Already{cond}"), "FLAG", 1., "", 0, 0, 0, vec![cond_tag]);
+        // "Update chill and shock multipliers" (Multiplier:ChillEffect/ShockEffect).
+        if matches!(ail, "Chill" | "Shock") {
+            let cur = if ail == "Shock" { shock_stacks.unwrap_or(current) } else { current };
+            let mult_n = format!("Multiplier:{ail}Effect");
+            let have = e.sum("BASE", &[&mult_n]);
+            if have < cur {
+                e.add(&mult_n, "BASE", cur - have, "");
+            }
+        }
     }
 }
 

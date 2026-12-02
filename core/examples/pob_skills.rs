@@ -49,7 +49,8 @@ fn main() {
     let xml = std::fs::read_to_string(xml_path).expect("xml");
     eng.call("load_build_xml", &json!({ "xml": xml, "name": name })).expect("load xml");
 
-    let u = core::db::open_file(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db")).unwrap();
+    // DB_USER sobrepõe a BD do utilizador (ex. uma cópia com outra Configuração).
+    let u = core::db::open_file(std::env::var("DB_USER").unwrap_or(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db"))).unwrap();
     let g = core::db::open_file(format!("{home}/.local/share/com.exilepanel.admin/exilepanel-admin.db")).unwrap();
     let r = calc::calculate(&u, &g, game, name, 0).expect("calc EP");
 

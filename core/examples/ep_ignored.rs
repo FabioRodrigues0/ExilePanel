@@ -3,7 +3,8 @@
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let home = std::env::var("HOME").unwrap();
-    let u = core::db::open_file(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db")).unwrap();
+    // DB_USER sobrepõe a BD do utilizador (ex. uma cópia com outra Configuração).
+    let u = core::db::open_file(std::env::var("DB_USER").unwrap_or(format!("{home}/.local/share/com.exilepanel.app/exilepanel.db"))).unwrap();
     let g = core::db::open_file(format!("{home}/.local/share/com.exilepanel.admin/exilepanel-admin.db")).unwrap();
     let ws = a.get(2).and_then(|w| w.parse().ok()).unwrap_or(1);
     let r = core::calc::calculate(&u, &g, &a[0], &a[1], ws).unwrap();
