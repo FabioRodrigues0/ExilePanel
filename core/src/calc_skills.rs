@@ -519,6 +519,18 @@ struct SkillMod {
 }
 
 // Tags dum mod do statMap: lista `tags` ou chaves numéricas ("1", "2"...).
+// Tags `SkillPart` dum `skill(...)` (ex. stackMultiplier do Blade Flurry só
+// na parte 2): o PoB avalia-as ao montar o skillData.
+fn skill_part_ok(tags: &[JsonValue], part: i64) -> bool {
+    tags.iter().filter(|t| t["type"] == "SkillPart").all(|t| {
+        let parts: Vec<i64> = match t.get("skillPartList").and_then(|l| l.as_array()) {
+            Some(a) => a.iter().filter_map(|x| x.as_i64()).collect(),
+            None => t["skillPart"].as_i64().into_iter().collect(),
+        };
+        parts.contains(&part) != (t["neg"].as_bool() == Some(true))
+    })
+}
+
 fn mod_tags(m: &JsonValue) -> Vec<JsonValue> {
     if let Some(a) = m.get("tags").and_then(|t| t.as_array()) {
         return a.clone();
@@ -1670,6 +1682,9 @@ fn skill(
         let num = |v: &JsonValue| v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1. } else { 0. }));
         match (kind, m.get("value")) {
             ("LIST", Some(v)) if name == "SkillData" => {
+                if !skill_part_ok(&tags, part.part) {
+                    continue;
+                }
                 if let (Some(k), Some(x)) = (v.get("key").and_then(|k| k.as_str()), v.get("value").and_then(num)) {
                     skill_data.insert(k.to_string(), x);
                 }
@@ -1761,6 +1776,7 @@ fn skill(
                         db.add_tagged(&m.name, "FLAG", 1., source, m.flags, m.keyword_flags, 0, vec![]);
                         flags_set.insert(m.name);
                     }
+                    ModValue::SkillData(_, _) if !skill_part_ok(&m.tags, part.part) => {}
                     ModValue::SkillData(k, v) => {
                         // Tags `Multiplier` no SkillData (ex. "por ponto de
                         // qualidade do escudo"): o valor escala pelo
@@ -2334,6 +2350,30 @@ fn skill(
         db.mods.extend(copies);
     }
 
+    // ---- CalcOffence.lua `ThornsDamageApplyToAttackDamage` (stat
+    // "additive_thorns_damage_modifiers_apply_to_attack_damage", ex. Brambles):
+    // os Damage INC de Thorns passam a valer pro ataque — cópia com Attack em
+    // vez de Thorns. Só os que têm a flag Thorns: o PoB 0.7.7 copia tudo o que
+    // o Tabulate({flags = Thorns}) devolve, e isso inclui os INC genéricos sem
+    // flag (Jack of all Trades, Brute Strength…), que ficam a contar 2× — o
+    // bloco vizinho do SpellDamageAppliesToAttacks já filtra pela flag. ----
+    if db.flag("ThornsDamageApplyToAttackDamage", GLOBAL) {
+        const THORNS: i64 = 0x20;
+        let tcfg = Cfg { flags: THORNS, ..GLOBAL };
+        let copies: Vec<super::mods::Mod> = db
+            .of("INC", &["Damage"], tcfg)
+            .into_iter()
+            .filter(|(m, _)| m.flags & THORNS != 0)
+            .map(|(m, _)| {
+                let mut c = m.clone();
+                c.flags = (c.flags & !THORNS) | mf::ATTACK;
+                c.used = Default::default();
+                c
+            })
+            .collect();
+        db.mods.extend(copies);
+    }
+
     // ---- Cooldown (CalcOffence.lua `calcSkillCooldown`) ----
     let cooldown: Option<(f64, Vec<Contribution>)> = {
         let base = extra(&main, "cooldown").unwrap_or(0.) + db.sum_c("BASE", &["CooldownRecovery"], cfg);
@@ -2417,6 +2457,25 @@ fn skill(
             },
         );
     }
+    // CalcOffence `skillData.dpsMultiplier`: projéteis sequenciais
+    // (SequentialProjectiles → ProjectileCount) × (1 + INC DPS) × MORE DPS.
+    // Entra no TotalDPS, nos stacks dos ailments e no TotalDot (DotCanStack).
+    // `stackMultiplier` (skillData): só nos stacks de poison.
+    let dps_mult = {
+        let fl = |k: &str| db.flag(k, cfg) || flags_set.contains(k);
+        let seq = if fl("SequentialProjectiles")
+            && !fl("OneShotProj")
+            && !fl("NoAdditionalProjectiles")
+            && !fl("SingleProjectile")
+            && !fl("TriggeredBySnipe")
+        {
+            1. + db.sum_c("BASE", &["ProjectileCount"], cfg)
+        } else {
+            1.
+        };
+        seq * (1. + db.sum_c("INC", &["DPS"], cfg) / 100.) * db.more_c(&["DPS"], cfg)
+    };
+    let stack_mult = skill_data.get("stackMultiplier").copied().unwrap_or(1.);
     let mut avg_hit = 0.;
     let mut lucky_note = false;
     // Golpe médio (sem crítico) por tipo + contexto, pro DPS efetivo.
@@ -3205,7 +3264,7 @@ fn skill(
                 });
             }
         };
-        let dps = avg_hit * crit_effect * scaled * rate;
+        let dps = avg_hit * crit_effect * scaled * rate * dps_mult;
         // DPS efetivo (PoB `mode_effective`): passe crítico e normal, cada
         // tipo com o seu multiplicador contra o inimigo.
         {
@@ -3284,6 +3343,13 @@ fn skill(
                             },
                         ];
                         extra_bd(&mut bd);
+                        if (dps_mult - 1.).abs() > 1e-9 {
+                            bd.push(Contribution {
+                                source: format!("DPS multiplier for this skill ×{}", round2(dps_mult)),
+                                mod_type: "MORE".into(),
+                                value: (dps_mult - 1.) * 100.,
+                            });
+                        }
                         bd.push(Contribution {
                             source: format!(
                                 "{} per second ×{:.2}",
@@ -3731,7 +3797,7 @@ fn skill(
                 // Chance (CalcOffence): ignite é ailment elemental → mod
                 // `EnemyIgniteChance` e os CRÍTICOS causam sempre (chance 100 no
                 // crit). Poison/bleed: `{ail}Chance`, crit = hit.
-                let (on_hit, on_crit) = if ail == "Ignite" {
+                let (mut on_hit, mut on_crit) = if ail == "Ignite" {
                     let base = db.sum_c("BASE", &["EnemyIgniteChance"], cfg).clamp(0., 100.);
                     let crit = if db.flag("CritsDontAlwaysIgnite", cfg) { base } else { 100. };
                     (base, crit)
@@ -3742,6 +3808,26 @@ fn skill(
                         .clamp(0., 100.);
                     (v, v)
                 };
+                // CalcOffence `ChaosPoisonChance` ("Your Chaos Damage has X%
+                // chance to Poison"): com golpe de chaos, soma-se à chance
+                // (máx. 100) e a origem não-chaos escala por chance ÷ chance
+                // com chaos (`nonChaosMult`) — só o chaos usa a chance extra.
+                let mut non_chaos_mult = 1.;
+                if ail == "Poison" {
+                    let chaos_hit = type_avgs.iter().any(|(t, a, _)| *t == "Chaos" && *a > 0.);
+                    let chaos_can = !(flags_set.contains("ChaosCannotPoison") || db.flag("ChaosCannotPoison", cfg));
+                    let cp = if chaos_hit && chaos_can {
+                        db.sum_c("BASE", &["ChaosPoisonChance"], cfg).clamp(0., 100.)
+                    } else {
+                        0.
+                    };
+                    if cp > 0. {
+                        let (h2, c2) = ((on_hit + cp).min(100.), (on_crit + cp).min(100.));
+                        let w = |h: f64, c: f64| h * (1. - cc) + c * cc;
+                        non_chaos_mult = if w(h2, c2) > 0. { w(on_hit, on_crit) / w(h2, c2) } else { 1. };
+                        (on_hit, on_crit) = (h2, c2);
+                    }
+                }
                 if on_hit + on_crit <= 0. {
                     continue;
                 }
@@ -3809,11 +3895,11 @@ fn skill(
                         0.
                     };
                     let mut stacks = if per_sec > 0. {
-                        hc / 100. * ch * additional * dur * per_sec
+                        hc / 100. * ch * additional * dps_mult * stack_mult * dur * per_sec
                     } else if show_average {
                         additional
                     } else {
-                        hc / 100. * ch * additional
+                        hc / 100. * ch * additional * dps_mult * stack_mult
                     };
                     let limit = db.of("MIN", &["PoisonStackLimit"], cfg).map(|(_, v)| v).reduce(f64::min);
                     if let Some(l) = limit.filter(|l| *l > 0. && stacks > *l) {
@@ -3906,7 +3992,7 @@ fn skill(
                         if avg <= 0. {
                             continue;
                         }
-                        let part = avg * scaled;
+                        let part = avg * scaled * if *t == "Chaos" { 1. } else { non_chaos_mult };
                         let inc_v = names_of(&[t, dtype]);
                         let inc_n: Vec<&str> = inc_v.iter().map(String::as_str).collect();
                         source += part;
@@ -3919,7 +4005,7 @@ fn skill(
                     if hit_mod <= 0. {
                         continue;
                     }
-                    let part = type_avg * scaled * modv(&*db, &dn, dcfg) / hit_mod;
+                    let part = type_avg * scaled * modv(&*db, &dn, dcfg) / hit_mod * if *t == "Chaos" { 1. } else { non_chaos_mult };
                     source += part;
                     parts.push((t, part));
                     part_info.push((t, type_avg * scaled / hit_mod, db.sum_c("INC", &dn, dcfg), db.more_c(&dn, dcfg)));
@@ -3965,9 +4051,9 @@ fn skill(
                 let (roll_mult, src_cc) = if ail == "Ignite" && !db.flag("IgniteCanStack", cfg) {
                     let ch = chance / 100. * hc / 100.;
                     let n = match cooldown.as_ref() {
-                        Some((cd, _)) if *cd > 0. => ch * dur / cd.max(if rate > 0. { 1. / rate } else { 0. }),
-                        _ if rate > 0. => ch * dur * rate,
-                        _ => ch,
+                        Some((cd, _)) if *cd > 0. => ch * dps_mult * dur / cd.max(if rate > 0. { 1. / rate } else { 0. }),
+                        _ if rate > 0. => ch * dps_mult * dur * rate,
+                        _ => ch * dps_mult,
                     };
                     let roll = if n > 1. { n / (n + 1.) } else { 0.5 };
                     let mut rolled = 0.;
@@ -4007,7 +4093,7 @@ fn skill(
                     0.
                 };
                 let raw_stacks = if per_sec > 0. {
-                    dur * per_sec * chance_per_hit * hc / 100.
+                    dur * per_sec * chance_per_hit * hc / 100. * dps_mult
                 } else {
                     1.
                 };
@@ -4122,6 +4208,15 @@ fn skill(
                                         mod_type: "MORE".into(),
                                         value: (add - 1.) * 100.,
                                     });
+                                }
+                                for (m, what) in [(dps_mult, "dps"), (stack_mult, "stack")] {
+                                    if (m - 1.).abs() > 1e-9 {
+                                        v.push(Contribution {
+                                            source: format!("×{} {what} multiplier for this skill", round2(m)),
+                                            mod_type: "MORE".into(),
+                                            value: (m - 1.) * 100.,
+                                        });
+                                    }
                                 }
                                 if let Some(l) = lim {
                                     v.push(Contribution { source: "Poison stack limit".into(), mod_type: "BASE".into(), value: *l });
@@ -4323,6 +4418,7 @@ fn skill(
                 instance
                     * stats.get("Speed").map_or(1., |s| s.value)
                     * stats.get("Duration").map_or(1., |s| s.value)
+                    * dps_mult
             } else {
                 instance
             };
@@ -4468,7 +4564,7 @@ fn skill(
             });
         }
         let per_hit = eff_avg * hit / 100.;
-        let (k, v) = if avg_only || rate <= 0. { ("EffectiveAverageDamage", per_hit) } else { ("EffectiveDPS", per_hit * rate) };
+        let (k, v) = if avg_only || rate <= 0. { ("EffectiveAverageDamage", per_hit) } else { ("EffectiveDPS", per_hit * rate * dps_mult) };
         stats.insert(k.into(), Stat { value: v, breakdown: bd });
         // Totens: o totem cast a skill ao RITMO DELE (cast rate do totem, com os
         // nodes de totem cast speed e o MORE do Spell Totem — não o ritmo de
@@ -4479,7 +4575,7 @@ fn skill(
             stats.insert(
                 "TotemDPS".into(),
                 Stat {
-                    value: per_hit * rate * totems,
+                    value: per_hit * rate * dps_mult * totems,
                     breakdown: vec![
                         Contribution { source: "Damage per cast".into(), mod_type: "BASE".into(), value: per_hit },
                         Contribution { source: format!("Totem cast rate (×{:.3})", rate), mod_type: "MORE".into(), value: (rate - 1.) * 100. },
@@ -4775,6 +4871,18 @@ mod tests {
     }
     fn list(t: &[&str]) -> Vec<String> {
         t.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn skill_data_respeita_skill_part() {
+        // Blade Flurry: skill("stackMultiplier", 2, { type = "SkillPart", skillPart = 2 }).
+        let t = vec![json!({"type": "SkillPart", "skillPart": 2})];
+        assert!(!skill_part_ok(&t, 1));
+        assert!(skill_part_ok(&t, 2));
+        let l = vec![json!({"type": "SkillPart", "skillPartList": [1, 3], "neg": true})];
+        assert!(!skill_part_ok(&l, 3));
+        assert!(skill_part_ok(&l, 2));
+        assert!(skill_part_ok(&[], 1));
     }
 
     #[test]
