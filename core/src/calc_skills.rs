@@ -1981,11 +1981,16 @@ fn skill(
         ("Chaos", kf::CHAOS),
         ("Physical", kf::PHYSICAL),
         ("Attack", kf::ATTACK),
-        ("Spell", kf::SPELL),
     ] {
         if has_type(t) {
             kw |= k;
         }
+    }
+    // CalcActiveSkill: KeywordFlag.Spell só pra skills Spell SEM a baseFlag
+    // `cast` (ex. explosão do Herald of Ice, "not affected by modifiers to
+    // spell damage": os "Adds X to Y Damage to Spells" não lhe chegam).
+    if has_type("Spell") && !base_flags.contains("cast") {
+        kw |= kf::SPELL;
     }
 
     // ---- Arma (ataques): a 1ª mão com tipo aceite pela skill ----
