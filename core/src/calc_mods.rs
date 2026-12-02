@@ -142,6 +142,9 @@ pub struct ModDb {
     // O que o build usa, pra visibilidade da Configuração (calc_config.rs);
     // cada skill junta os seus mods antes de os tirar.
     pub used: Option<Box<super::config::Used>>,
+    // Início dos mods da skill em cálculo (`mods[skill_start..]` = o
+    // `skillModList` do PoB; os anteriores = o `modDB` pai). 0 = sem skill.
+    pub skill_start: usize,
     depth: Cell<u8>,
     // Índice nome → posições em `mods` (o PoB guarda os mods por nome numa
     // tabela). Antes cada pergunta (`of`/`sum_c`/…) percorria TODOS os mods —
@@ -643,6 +646,9 @@ impl ModDb {
     /// `mods.truncate` mantendo o índice certo.
     pub fn truncate_mods(&mut self, len: usize) {
         self.mods.truncate(len);
+        if self.skill_start >= len {
+            self.skill_start = 0;
+        }
         let ix = self.index.get_mut();
         if ix.len > len {
             for v in ix.by_name.values_mut() {
@@ -697,8 +703,22 @@ impl ModDb {
     }
 
     pub fn more_c(&self, names: &[&str], cfg: Cfg) -> f64 {
-        self.of("MORE", names, cfg)
-            .fold(1., |a, (_, v)| a * (1. + v / 100.))
+        // ModList/ModDB `MoreInternal`: por nome de stat, o produto dos MORE
+        // é arredondado a 2 casas (nenhum MORE está em highPrecisionMods), e
+        // cada nível arredonda à parte: o `skillModList` (mods da skill) e o
+        // `modDB` pai (árvore, items, buffs) — `result * parent:More(...)`.
+        let base = self.mods.as_ptr() as usize;
+        let size = std::mem::size_of::<Mod>().max(1);
+        let mut per: Vec<(&str, bool, f64)> = vec![];
+        for (m, v) in self.of("MORE", names, cfg) {
+            let idx = (m as *const Mod as usize - base) / size;
+            let lvl = self.skill_start > 0 && idx >= self.skill_start;
+            match per.iter_mut().find(|p| p.0 == m.name && p.1 == lvl) {
+                Some(p) => p.2 *= 1. + v / 100.,
+                None => per.push((m.name.as_str(), lvl, 1. + v / 100.)),
+            }
+        }
+        per.iter().fold(1., |a, p| a * (p.2 * 100.).round() / 100.)
     }
 
     pub fn breakdown(&self, names: &[&str]) -> Vec<Contribution> {

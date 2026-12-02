@@ -1659,6 +1659,8 @@ fn skill(
     let mut buff_mods: Vec<(String, String, Option<String>, Option<String>, Option<String>, SkillMod)> = vec![];
     let skill_name = d.get("name").and_then(|n| n.as_str()).unwrap_or(&active.name).to_string();
     let start = db.mods.len();
+    // Daqui em diante = `skillModList` do PoB (arredondamento dos MORE).
+    db.skill_start = start;
     // `baseMods` do statSet (CalcActiveSkill `mergeSkillInstanceMods`:
     // `modList:AddList(set.baseMods)`), ex. showAverage do Stomping Ground.
     for m in set.get("baseMods").and_then(|b| b.as_array()).into_iter().flatten() {
