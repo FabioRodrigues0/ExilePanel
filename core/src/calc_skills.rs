@@ -3762,9 +3762,22 @@ fn skill(
                 // não se sobrepõem) e sem "# of Poison on enemy" na Configuração
                 // → `Condition:NonPoisonedOnly` (ex. "Poisons you inflict on
                 // non-Poisoned Enemies deal X% increased Damage"). Antes da
-                // origem, como o PoB. Sem velocidade conhecida o EP assume 1
-                // stack (como nos stacks abaixo) → não liga a condição.
+                // origem, como o PoB. Sem velocidade: hit chance × chance ×
+                // poisons por golpe (sem duração), como o PoB. Skills
+                // showAverage: o EP não tem a velocidade (o PoB usa a HitSpeed)
+                // → assume stacks = poisons por golpe (a condição não liga).
+                // Poisons por golpe ("inflict x additional poisons"):
+                // 1 + min(AdditionalPoisonChance/100, 1) + AdditionalPoisonStacks,
+                // ou 1 com CannotMultiplePoison. `PoisonStackLimit` (MIN):
+                // limite em múltiplos dos poisons por golpe.
+                let mut poison_stacks: Option<(f64, f64, Option<f64>)> = None;
                 if ail == "Poison" {
+                    let additional = if db.flag("CannotMultiplePoison", cfg) {
+                        1.
+                    } else {
+                        1. + (db.sum_c("BASE", &["AdditionalPoisonChance"], cfg) / 100.).min(1.)
+                            + db.sum_c("BASE", &["AdditionalPoisonStacks"], cfg)
+                    };
                     let ch = (on_hit * (1. - cc) + on_crit * cc) / 100.;
                     let per_sec = if rate > 0. && !show_average {
                         match cooldown.as_ref() {
@@ -3774,11 +3787,26 @@ fn skill(
                     } else {
                         0.
                     };
-                    let stacks = if per_sec > 0. { hc / 100. * ch * dur * per_sec } else { 1. };
+                    let mut stacks = if per_sec > 0. {
+                        hc / 100. * ch * additional * dur * per_sec
+                    } else if show_average {
+                        additional
+                    } else {
+                        hc / 100. * ch * additional
+                    };
+                    let limit = db.of("MIN", &["PoisonStackLimit"], cfg).map(|(_, v)| v).reduce(f64::min);
+                    if let Some(l) = limit.filter(|l| *l > 0. && stacks > *l) {
+                        let max = (l / additional).ceil() * additional;
+                        stacks = stacks.min(max);
+                    }
                     let on_enemy = c.config_num.get("multiplierPoisonOnEnemy").copied().unwrap_or(0.);
-                    if stacks < 1. && on_enemy == 0. {
+                    if stacks < additional && on_enemy == 0. {
                         db.add("Condition:NonPoisonedOnly", "FLAG", 1., "Calculation");
                     }
+                    if db.flag("Condition:NonPoisonedOnly", cfg) {
+                        stacks = stacks.min(additional);
+                    }
+                    poison_stacks = Some((stacks, additional, limit));
                 }
                 // Dano de origem: por tipo que alimenta o ailment, troca o
                 // scaling do golpe (tcfg) pelo de DoT (dot_cfg); mantém base e
@@ -3973,7 +4001,13 @@ fn skill(
                     "Poison" => db.override_c("PoisonStacksMax", cfg).unwrap_or(f64::INFINITY),
                     _ => db.override_c(&format!("{ail}StacksMax"), cfg).unwrap_or(1.),
                 };
-                let active = if stacking { raw_stacks.min(max_stacks) } else { 1. };
+                // showAverage: TotalPoisonDPS = PoisonDPS (um poison), como o PoB.
+                let active = match poison_stacks {
+                    Some(_) if show_average => 1.,
+                    Some((st, _, _)) => st.min(max_stacks),
+                    None if stacking => raw_stacks.min(max_stacks),
+                    None => 1.,
+                };
                 let total = (single * active).min(cap);
                 if total <= 0. {
                     continue;
@@ -4055,7 +4089,26 @@ fn skill(
                 stats.insert(format!("{ail}DamagePerInstance"), Stat { value: round1(single * dur), breakdown: vec![] });
                 stats.insert(
                     format!("{ail}Stacks"),
-                    Stat { value: round2(active), breakdown: vec![] },
+                    Stat {
+                        value: round2(active),
+                        breakdown: poison_stacks
+                            .iter()
+                            .flat_map(|(_, add, lim)| {
+                                let mut v = vec![];
+                                if (*add - 1.).abs() > 1e-9 {
+                                    v.push(Contribution {
+                                        source: format!("{} avg. # of poisons inflicted per hit", round2(*add)),
+                                        mod_type: "MORE".into(),
+                                        value: (add - 1.) * 100.,
+                                    });
+                                }
+                                if let Some(l) = lim {
+                                    v.push(Contribution { source: "Poison stack limit".into(), mod_type: "BASE".into(), value: *l });
+                                }
+                                v
+                            })
+                            .collect(),
+                    },
                 );
                 stats.insert(
                     format!("Single{ail}DPS"),
