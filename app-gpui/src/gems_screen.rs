@@ -1534,6 +1534,7 @@ pub fn render(
     gem_ico_map: &HashMap<String, String>,
     sets: &[(String, bool)],
     colors: &HashMap<String, i64>,
+    gem_effects: &HashMap<String, Vec<(i64, String, bool)>>,
     row_info: &HashMap<String, SupportRowInfo>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
@@ -1703,6 +1704,26 @@ pub fn render(
                 "+",
             ));
 
+        // Linha 3 (gems Vaal do PoE1): "Enable <efeito>" como no SkillsTab do
+        // PoB (`enableGlobal1/2`); grava em `character_gem_effects`.
+        let line3 = main.granted_effect_id.as_ref().and_then(|gid| gem_effects.get(gid).map(|e| (gid.clone(), e.clone()))).map(|(gid, effects)| {
+            let mut row = div().flex().flex_wrap().items_center().gap_3();
+            for (n, ename, on) in effects {
+                let gid = gid.clone();
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("gem-eff-{i}-{n}")))
+                        .child(ui::checkbox(th, on, Some(ui::tf("Enable {}", &[&ename]))))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            cx.stop_propagation();
+                            let (game, gid) = (crate::auth::game(), gid.clone());
+                            app.apply_edit(cx, move |c, ch| core::build_edit::set_gem_effect(c, &game, ch, &gid, n, !on));
+                        })),
+                );
+            }
+            row
+        });
+
         // Card inteiro clicável → abre detalhes (steppers/tooltips/selects têm o seu clique).
         let mut card = div()
             .id(SharedString::from(format!("gem-card-{i}")))
@@ -1730,7 +1751,8 @@ pub fn render(
                 }
             }))
             .child(line1)
-            .child(line2);
+            .child(line2)
+            .children(line3);
 
         // Linha 3: ícones dos supports — clique abre select de troca (não trata activas).
         if !supports.is_empty() {

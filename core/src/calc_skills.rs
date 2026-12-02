@@ -160,6 +160,7 @@ pub(crate) type Cache<K, V> = std::sync::OnceLock<std::sync::Mutex<HashMap<K, V>
 static GEM_INFO: Cache<(String, String), Option<GemInfo>> = std::sync::OnceLock::new();
 static GEM_LINES: Cache<(String, String, i64, i64), Vec<String>> = std::sync::OnceLock::new();
 static EXTRA_IDS: Cache<(String, String), Option<Vec<String>>> = std::sync::OnceLock::new();
+static VAAL_SECOND: Cache<(String, String), Option<String>> = std::sync::OnceLock::new();
 static GEM_MAX_LEVEL: Cache<(String, String), Option<i64>> = std::sync::OnceLock::new();
 static GEM_BY_NAME: Cache<(String, String), Option<String>> = std::sync::OnceLock::new();
 static SKILL_DEF: Cache<(String, String), Option<std::sync::Arc<JsonValue>>> = std::sync::OnceLock::new();
@@ -179,6 +180,9 @@ pub(crate) fn clear_static_caches() {
     if let Some(c) = EXTRA_IDS.get() {
         c.lock().unwrap().clear();
     }
+    if let Some(c) = VAAL_SECOND.get() {
+        c.lock().unwrap().clear();
+    }
     for c in [&GEM_MAX_LEVEL as &dyn Clearable, &GEM_BY_NAME, &SKILL_DEF, &GLOBAL_MAP] {
         c.clear_all();
     }
@@ -192,6 +196,29 @@ impl<K, V> Clearable for Cache<K, V> {
         if let Some(c) = self.get() {
             c.lock().unwrap().clear();
         }
+    }
+}
+
+/// PoE1: `secondaryGrantedEffectId` duma gem Vaal (Vaal Haste → Haste).
+fn vaal_second_db(game_db: &Connection, game: &str, id: &str) -> Option<String> {
+    game_db
+        .query_row_c(
+            "SELECT secondary_granted_effect_id FROM gems WHERE game = ?1 AND granted_effect_id = ?2 AND vaal_gem = 1",
+            (game, id),
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+/// Data.lua `grantedEffect.hasGlobalEffect`: algum mod da skill (baseMods,
+/// qualityMods, levelMods, statMap próprio) com tag GlobalEffect.
+fn has_global_effect(v: &JsonValue) -> bool {
+    match v {
+        JsonValue::Object(o) => o.get("type").and_then(|t| t.as_str()) == Some("GlobalEffect") || o.values().any(has_global_effect),
+        JsonValue::Array(a) => a.iter().any(has_global_effect),
+        _ => false,
     }
 }
 
@@ -1031,6 +1058,7 @@ pub fn compute(
     // `additionalGrantedEffectId1..N` de cada gem (Data.lua
     // `grantedEffectList`); BD do Admin sem a coluna → nenhum + aviso.
     let mut admin_no_extra = false;
+    let gem_effects = crate::build_edit::gem_effects(conn, game, character);
     let mut extra_ids = |id: &str| -> Vec<String> {
         // Estático; `gems` só tem índice por `game` → scan por chamada (~1 s
         // no samply). Cache (None = BD do Admin sem a coluna).
@@ -1082,7 +1110,34 @@ pub fn compute(
                     def: g.id.as_deref().and_then(def),
                 });
             } else {
-                actives.push(((*g).clone(), parent.clone()));
+                // PoE1 gems Vaal: `grantedEffectList` = {efeito da gem, o
+                // `secondaryGrantedEffectId`} (Vaal Haste: a Vaal, com souls e
+                // sem reserva; Haste: a aura reservada). CalcSetup: cada um é
+                // uma skill; os que têm GlobalEffect (buffs/auras) só se
+                // `enableGlobal{n}` (default do import: 1 ligado, 2 não).
+                let second = match (game, g.id.as_deref()) {
+                    ("poe1", Some(id)) => {
+                        cached(&VAAL_SECOND, (game.to_string(), id.to_string()), || vaal_second_db(game_db, game, id))
+                    }
+                    _ => None,
+                };
+                match (second, g.id.as_deref()) {
+                    (Some(sid), Some(id)) => {
+                        let on = |n: i64, d: Option<&std::sync::Arc<JsonValue>>| {
+                            !d.is_some_and(|d| has_global_effect(d)) || crate::build_edit::gem_effect_on(&gem_effects, id, n)
+                        };
+                        if on(1, def(id).as_ref()) {
+                            actives.push(((*g).clone(), parent.clone()));
+                        }
+                        if let Some(sd) = def(&sid).filter(|sd| on(2, Some(sd))) {
+                            let mut row = (*g).clone();
+                            row.name = sd.get("name").and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| sid.clone());
+                            row.id = Some(sid);
+                            actives.push((row, parent.clone()));
+                        }
+                    }
+                    _ => actives.push(((*g).clone(), parent.clone())),
+                }
             }
             let Some(id) = g.id.as_deref() else {
                 continue;

@@ -28,6 +28,7 @@ const CHILD_TABLES: &[&str] = &[
     "character_mod_lines",
     "character_choices",
     "character_config",
+    "character_gem_effects",
     "character_link_status",
 ];
 
@@ -458,6 +459,43 @@ pub fn set_gem_level(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Liga/desliga um efeito de uma gem com dois (`enableGlobal1/2` do PoB:
+/// efeito 1 = o da gem, 2 = o `secondaryGrantedEffectId`). `gem_id` = o
+/// `granted_effect_id` da gem.
+pub fn set_gem_effect(
+    conn: &Connection,
+    game: &str,
+    character: &str,
+    gem_id: &str,
+    effect: i64,
+    enabled: bool,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO character_gem_effects (game, character, gem_id, effect, enabled) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(game, character, gem_id, effect) DO UPDATE SET enabled = excluded.enabled",
+        params![game, character, gem_id, effect, enabled as i64],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Estado dos efeitos de gems com dois (gem_id, efeito) → ligado. Sem linha =
+/// default do PoB: efeito 1 ligado, 2 desligado (ver `gem_effect_on`).
+pub fn gem_effects(conn: &Connection, game: &str, character: &str) -> std::collections::HashMap<(String, i64), bool> {
+    conn.prepare_cached("SELECT gem_id, effect, enabled FROM character_gem_effects WHERE game = ?1 AND character = ?2")
+        .and_then(|mut st| {
+            st.query_map(params![game, character], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, i64>(1)?), r.get::<_, i64>(2)? != 0)))?
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `gemInstance.enableGlobal{n}` com o default do import do PoB (ImportTab:
+/// `enableGlobal1 = true`, o 2 fica nil).
+pub fn gem_effect_on(map: &std::collections::HashMap<(String, i64), bool>, gem_id: &str, effect: i64) -> bool {
+    map.get(&(gem_id.to_string(), effect)).copied().unwrap_or(effect == 1)
 }
 
 /// Define a qualidade de uma gem.

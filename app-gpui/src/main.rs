@@ -244,6 +244,8 @@ struct ExileApp {
     vc_gem_icons: Option<HashMap<String, String>>,
     /// Cor/atributo das gems (granted_effect_id → skills.color), por personagem.
     vc_gem_colors: Option<HashMap<String, i64>>,
+    // Toggles `enableGlobal1/2` das gems Vaal (PoE1), por granted_effect_id.
+    vc_gem_effects: Option<HashMap<String, Vec<(i64, String, bool)>>>,
     /// Ecrã Config: campos numéricos por opção (criados fora do render),
     /// fingerprint e "mostrar todas".
     pub(crate) config_inputs: HashMap<String, Entity<ui::NumberInput>>,
@@ -1293,6 +1295,7 @@ impl ExileApp {
             vc_gem_groups: None,
             vc_gem_icons: None,
             vc_gem_colors: None,
+            vc_gem_effects: None,
             config_inputs: HashMap::new(),
             config_inputs_fp: String::new(),
             config_show_all: false,
@@ -3622,6 +3625,7 @@ impl ExileApp {
         self.vc_gem_groups = None;
         self.vc_gem_icons = None;
         self.vc_gem_colors = None;
+        self.vc_gem_effects = None;
         self.vc_jewel_rows = None;
     }
 
@@ -3703,6 +3707,30 @@ impl ExileApp {
             self.vc_gem_colors = Some(v);
         }
         self.vc_gem_colors.clone().unwrap_or_default()
+    }
+
+    fn view_gem_effects(
+        &mut self,
+        active: &Option<String>,
+        groups: &[core::build_view::GemGroup],
+    ) -> HashMap<String, Vec<(i64, String, bool)>> {
+        self.sync_view_char(active);
+        if self.vc_gem_effects.is_none() {
+            let geids: Vec<String> = groups
+                .iter()
+                .flat_map(|g| g.gems.iter())
+                .filter_map(|x| x.granted_effect_id.clone())
+                .collect();
+            let game = auth::game();
+            let v = match active {
+                Some(name) => self
+                    .with_dbs(|u, gdb| core::build_view::gem_effect_toggles(u, gdb, &game, name, &geids))
+                    .unwrap_or_default(),
+                None => HashMap::new(),
+            };
+            self.vc_gem_effects = Some(v);
+        }
+        self.vc_gem_effects.clone().unwrap_or_default()
     }
 
     fn view_jewel_rows(
@@ -5546,6 +5574,7 @@ impl Render for ExileApp {
                 let gem_icons = self.view_gem_icons(&active).clone();
                 let sets = self.view_sets(&active).to_vec();
                 let gem_colors = self.view_gem_colors(&active, &groups);
+                let gem_effects = self.view_gem_effects(&active, &groups);
                 // Fim de linha de cada support do card seleccionado: contribuição
                 // da actual (pedida em fundo, idempotente) + delta em hover.
                 let mut row_info: HashMap<String, gems_screen::SupportRowInfo> = HashMap::new();
@@ -5579,6 +5608,7 @@ impl Render for ExileApp {
                     &gem_icons,
                     &sets,
                     &gem_colors,
+                    &gem_effects,
                     &row_info,
                     cx,
                 )

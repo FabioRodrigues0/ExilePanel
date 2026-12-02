@@ -521,3 +521,50 @@ pub fn gem_colors(
     }
     out
 }
+
+/// Toggles `enableGlobal1/2` das gems Vaal do PoE1 (SkillsTab: "Enable
+/// <efeito 1>:" / "Enable <efeito 2>:", mostrados nas gems `vaalGem`): por
+/// `granted_effect_id` da gem → [(efeito, nome do efeito, ligado)]. Os
+/// valores vêm de `character_gem_effects` (sem linha = default do PoB).
+pub fn gem_effect_toggles(
+    conn: &rusqlite::Connection,
+    game_db: &rusqlite::Connection,
+    game: &str,
+    character: &str,
+    geids: &[String],
+) -> std::collections::HashMap<String, Vec<(i64, String, bool)>> {
+    let mut out = std::collections::HashMap::new();
+    if game != "poe1" {
+        return out;
+    }
+    let state = crate::build_edit::gem_effects(conn, game, character);
+    let Ok(mut st) = game_db.prepare_cached(
+        "SELECT g.secondary_granted_effect_id, s1.name, s2.name FROM gems g \
+         LEFT JOIN skills s1 ON s1.game = g.game AND s1.granted_effect_id = g.granted_effect_id \
+         LEFT JOIN skills s2 ON s2.game = g.game AND s2.granted_effect_id = g.secondary_granted_effect_id \
+         WHERE g.game = ?1 AND g.granted_effect_id = ?2 AND g.vaal_gem = 1",
+    ) else {
+        return out;
+    };
+    for id in geids {
+        if out.contains_key(id) {
+            continue;
+        }
+        let Ok((Some(sid), n1, n2)) = st.query_row(rusqlite::params![game, id], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+        }) else {
+            continue;
+        };
+        if sid.is_empty() {
+            continue;
+        }
+        out.insert(
+            id.clone(),
+            vec![
+                (1, n1.unwrap_or_else(|| id.clone()), crate::build_edit::gem_effect_on(&state, id, 1)),
+                (2, n2.unwrap_or(sid), crate::build_edit::gem_effect_on(&state, id, 2)),
+            ],
+        );
+    }
+    out
+}

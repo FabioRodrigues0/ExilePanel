@@ -139,6 +139,15 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             game TEXT NOT NULL, character TEXT NOT NULL, input TEXT NOT NULL,
             PRIMARY KEY (game, character)
         );
+        -- `enableGlobal1/2` do PoB por gem (efeito 1 = o da gem, 2 = o
+        -- `secondaryGrantedEffectId`, ex. Vaal Haste / Haste). Sem linha =
+        -- default do import do PoB (1 ligado, 2 desligado). Fora de
+        -- character_skills pra sobreviver ao reimport.
+        CREATE TABLE IF NOT EXISTS character_gem_effects (
+            game TEXT NOT NULL, character TEXT NOT NULL, gem_id TEXT NOT NULL,
+            effect INTEGER NOT NULL, enabled INTEGER NOT NULL,
+            PRIMARY KEY (game, character, gem_id, effect)
+        );
         CREATE TABLE IF NOT EXISTS character_link_status (
             game TEXT NOT NULL, character TEXT NOT NULL,
             linked_at TEXT NOT NULL, source TEXT NOT NULL, tree_version TEXT,
