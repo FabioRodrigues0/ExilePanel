@@ -3542,6 +3542,20 @@ fn skill(
                         names.push("ElementalDamage".into());
                     }
                     let n: Vec<&str> = names.iter().map(String::as_str).collect();
+                    // CalcOffence `calcAilmentSourceDamage(…, typeFlags)`: a
+                    // origem leva também os mods do tipo do ailment
+                    // (`damageStatsForTypes[tipo | dtype]`) — poison de físico
+                    // soma ChaosDamage, ignite de raio/frio/físico soma
+                    // FireDamage (+ ElementalDamage). O golpe fica com `n`.
+                    let mut dot_names = names.clone();
+                    let dmg_dtype = format!("{dtype}Damage");
+                    if !dot_names.contains(&dmg_dtype) {
+                        dot_names.push(dmg_dtype);
+                    }
+                    if matches!(dtype, "Fire" | "Cold" | "Lightning") && !dot_names.iter().any(|x| x == "ElementalDamage") {
+                        dot_names.push("ElementalDamage".into());
+                    }
+                    let dn: Vec<&str> = dot_names.iter().map(String::as_str).collect();
                     let dcfg = Cfg {
                         keyword_flags: dot_cfg.keyword_flags | type_kf(t),
                         ..dot_cfg
@@ -3550,10 +3564,10 @@ fn skill(
                     if hit_mod <= 0. {
                         continue;
                     }
-                    let part = type_avg * scaled * modv(&n, dcfg) / hit_mod;
+                    let part = type_avg * scaled * modv(&dn, dcfg) / hit_mod;
                     source += part;
                     parts.push((t, part));
-                    part_info.push((t, type_avg * scaled / hit_mod, db.sum_c("INC", &n, dcfg), db.more_c(&n, dcfg)));
+                    part_info.push((t, type_avg * scaled / hit_mod, db.sum_c("INC", &dn, dcfg), db.more_c(&dn, dcfg)));
                     used.push(t);
                 }
                 if source <= 0. {
