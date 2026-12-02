@@ -30,21 +30,6 @@ use std::collections::{HashMap, HashSet};
 // entra na fórmula do PoE1).
 const SKILL_DAMAGE_BASE_EFFECTIVENESS: f64 = 3.885209;
 const SKILL_DAMAGE_INCREMENTAL_EFFECTIVENESS: f64 = 0.360246;
-// Stat do statSet que aumenta o tempo de ataque da skill (PoE2).
-const DISPLAY_ATTACK_TIME: &str = "display_attack_time_+%";
-
-// Multiplicador da velocidade por `display_attack_time_+%` (aumento do tempo
-// de ataque da skill): 1 / (1 + N/100). Só ataques; valores ≤ −100 ignorados.
-fn attack_time_speed_mult(stats: &HashMap<String, f64>, attack: bool) -> f64 {
-    let n = if attack { stats.get(DISPLAY_ATTACK_TIME).copied().unwrap_or(0.) } else { 0. };
-    if n > -100. { 1. / (1. + n / 100.) } else { 1. }
-}
-
-// CalcOffence: os projéteis sequenciais multiplicam o DPS. No PoE2 só para
-// skills com o tipo `Barrageable` (o PoE1 não tem esta condição).
-fn sequential_projectiles_allowed(game: &str, types: &[String]) -> bool {
-    game != "poe2" || types.iter().any(|t| t == "Barrageable")
-}
 
 // Uma mão com arma (ou desarmado) do set ativo, já com as flags de arma.
 #[derive(Clone)]
@@ -1894,7 +1879,7 @@ fn skill(
     let mut unmapped: Vec<String> = main
         .stats
         .iter()
-        .filter(|(k, v)| **v != 1. && lookup(d, k).is_none() && k.as_str() != DISPLAY_ATTACK_TIME)
+        .filter(|(k, v)| **v != 1. && lookup(d, k).is_none())
         .map(|(k, v)| format!("{k} = {v}"))
         .collect();
     unmapped.sort();
@@ -2476,14 +2461,9 @@ fn skill(
     // (SequentialProjectiles → ProjectileCount) × (1 + INC DPS) × MORE DPS.
     // Entra no TotalDPS, nos stacks dos ailments e no TotalDot (DotCanStack).
     // `stackMultiplier` (skillData): só nos stacks de poison.
-    // PoE2: só skills com o tipo `Barrageable` disparam os projéteis em
-    // sequência (o stat `projectiles_barrage` duma skill que não o é — ex.
-    // canalizada que cospe vários projéteis num ataque — não multiplica o DPS;
-    // o painel do jogo confirma). PoE1 não tem esta condição.
     let dps_mult = {
         let fl = |k: &str| db.flag(k, cfg) || flags_set.contains(k);
         let seq = if fl("SequentialProjectiles")
-            && sequential_projectiles_allowed(game, &types)
             && !fl("OneShotProj")
             && !fl("NoAdditionalProjectiles")
             && !fl("SingleProjectile")
@@ -3109,11 +3089,6 @@ fn skill(
 
         // ---- Velocidade ----
         let speed_more = extra(&main, "attackSpeedMultiplier").map_or(1., |m| 1. + m / 100.);
-        // `display_attack_time_+%` (stat do statSet): aumenta o tempo de ataque
-        // da skill → divide a velocidade por (1 + N/100). O jogo aplica-o
-        // (ex. 2.0625 × 3 / 4.5 = 1.375 APS, mostrado 0.73 s).
-        let attack_time_inc = main.stats.get(DISPLAY_ATTACK_TIME).copied().unwrap_or(0.);
-        let attack_time_more = attack_time_speed_mult(&main.stats, attack);
         let (base_rate, src) = match hand {
             // Escudo (shieldAttack): sem AttackRate de arma — a velocidade base
             // vem do `attackTime` (ms) da skill (CalcOffence.lua baseTime).
@@ -3155,7 +3130,6 @@ fn skill(
             * (1. + db.sum_c("INC", &["Speed"], cfg) / 100.)
             * db.more_c(&["Speed"], cfg)
             * speed_more
-            * attack_time_more
             * dw;
         // Tempo fixo somado ao período (CalcOffence.lua `Speed = 1 / (baseTime
         // / ((1+inc)*more) + TotalAttackTime + TotalCastTime)`): o `inc`/`more`
@@ -3233,13 +3207,6 @@ fn skill(
                     source: "Skill attack speed".into(),
                     mod_type: "MORE".into(),
                     value: (speed_more - 1.) * 100.,
-                });
-            }
-            if attack_time_more != 1. {
-                bd.push(Contribution {
-                    source: format!("Skill attack time {:+}%", round2(attack_time_inc)),
-                    mod_type: "MORE".into(),
-                    value: (attack_time_more - 1.) * 100.,
                 });
             }
             if total_time > 0. {
@@ -5009,23 +4976,6 @@ mod tests {
             },
             def: Some(def.into()),
         }
-    }
-
-    #[test]
-    fn display_attack_time_slows_attacks_only() {
-        let stats: HashMap<String, f64> = [(DISPLAY_ATTACK_TIME.to_string(), 350.)].into();
-        // 2.0625 × 3 / 4.5 = 1.375 APS.
-        assert!((2.0625 * 3. * attack_time_speed_mult(&stats, true) - 1.375).abs() < 1e-12);
-        assert_eq!(attack_time_speed_mult(&stats, false), 1.);
-        assert_eq!(attack_time_speed_mult(&HashMap::new(), true), 1.);
-    }
-
-    #[test]
-    fn sequential_projectiles_need_barrageable_in_poe2() {
-        let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(!sequential_projectiles_allowed("poe2", &t(&["Attack", "Projectile", "Channel"])));
-        assert!(sequential_projectiles_allowed("poe2", &t(&["Attack", "Projectile", "Barrageable"])));
-        assert!(sequential_projectiles_allowed("poe1", &t(&["Attack", "Projectile"])));
     }
 
     // Ordem do grupo ao contrário de propósito: Charge Profusion precisa
