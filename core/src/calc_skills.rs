@@ -3569,6 +3569,8 @@ fn skill(
                 // all_damage_can_ignite_freeze_shock → *CanIgnite).
                 let (mut hmin, mut hmax) = (0., 0.);
                 let mut used_types: Vec<&str> = vec![];
+                // Origem sem crítico por tipo (linhas "Source X" do PoB).
+                let mut src_types: Vec<(&str, f64, f64)> = vec![];
                 for t in ORDER {
                     if flags_set.contains(&format!("DealNo{t}")) || db.flag(&format!("DealNo{t}"), cfg) {
                         continue;
@@ -3590,6 +3592,9 @@ fn skill(
                     let m = db.more_c(&[&format!("{t}{ail}Buildup")], cfg);
                     hmin += a * m;
                     hmax += b * m;
+                    if b > 0. {
+                        src_types.push((t, a * m, b * m));
+                    }
                 }
                 if hmax <= 0. {
                     continue;
@@ -3741,6 +3746,54 @@ fn skill(
                     });
                 }
                 stats.insert(format!("{ail}DPS"), Stat { value: dps, breakdown: bd });
+                // As linhas da secção do ailment no PoB2: origem por tipo (sem
+                // crítico), origem média, mod efetivo do inimigo, dano de todas
+                // as instâncias (`{ail}Damage` = DPS × duração) e stacks ativos.
+                // Sem `{ail}DotMulti`: o PoB2 não tem esse conceito aqui.
+                for (t, lo, hi) in &src_types {
+                    stats.insert(format!("{ail}Source{t}Min"), Stat { value: round1(*lo), breakdown: vec![] });
+                    stats.insert(format!("{ail}Source{t}Max"), Stat { value: round1(*hi), breakdown: vec![] });
+                }
+                let mut src_bd: Vec<Contribution> = src_types
+                    .iter()
+                    .map(|(t, lo, hi)| Contribution {
+                        source: format!("{t}: source {:.0}–{:.0} (non-crit)", lo, hi),
+                        mod_type: "BASE".into(),
+                        value: (lo + hi) / 2.,
+                    })
+                    .collect();
+                src_bd.push(Contribution {
+                    source: format!(
+                        "Non-crit {:.1} / crit {:.1}, weights {:.3}/{:.3} (roll {}%)",
+                        hit_avg,
+                        crit_avg,
+                        fh / (fh + fc),
+                        fc / (fh + fc),
+                        round2(roll)
+                    ),
+                    mod_type: "BASE".into(),
+                    value: (hit_avg * fh + crit_avg * fc) / (fh + fc),
+                });
+                stats.insert(
+                    format!("{ail}SourceDamage"),
+                    Stat { value: round1((hit_avg * fh + crit_avg * fc) / (fh + fc)), breakdown: src_bd },
+                );
+                stats.insert(format!("{ail}EffectiveDPSMod"), Stat { value: (eff * 1000.).round() / 1000., breakdown: vec![] });
+                stats.insert(format!("{ail}DamagePerInstance"), Stat { value: round1(dps * dur), breakdown: vec![] });
+                stats.insert(
+                    format!("{ail}Stacks"),
+                    Stat {
+                        value: round2(active),
+                        breakdown: vec![
+                            Contribution { source: format!("Max {ail} stacks"), mod_type: "BASE".into(), value: round2(max_stacks) },
+                            Contribution {
+                                source: format!("Stack potential {}%", round2(potential * 100.)),
+                                mod_type: "BASE".into(),
+                                value: round2(potential * 100.),
+                            },
+                        ],
+                    },
+                );
                 stats.insert(
                     format!("{ail}Chance"),
                     Stat {
