@@ -2155,6 +2155,43 @@ pub fn link_character(
         .map_err(|e| e.to_string())?;
     }
 
+    // Node com socket de jewel que aumenta o efeito da jewel encaixada nele
+    // («N% increased Effect of bonuses gained from Socketed Jewel»; texto
+    // antigo «… Effect of the Socketed Jewel»). CalcSetup `SocketedJewelEffect`:
+    // os mods da jewel DESSE socket escalam por 1 + ΣN/100 →
+    // `flags.jewel_effect` nas linhas do item (a Calculator escala); a linha
+    // do node fica inativa (já está aplicada).
+    for j in data["jewels"].as_array().into_iter().flatten() {
+        let (Some(x), Some(id)) = (j["x"].as_i64(), j["id"].as_str()) else {
+            continue;
+        };
+        let Some(&socket) = ix.jewel_slots.get(x as usize) else { continue };
+        if !allocated.contains(&socket) {
+            continue;
+        }
+        let node_lines: Vec<(i64, String)> = conn
+            .prepare("SELECT line_index, text FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'node' AND owner_id = ?3 AND active = 1")
+            .and_then(|mut s| s.query_map(params![game, character, socket.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .map_err(|e| e.to_string())?;
+        let mut inc = 0.;
+        for (idx, text) in node_lines {
+            let Some(e) = socketed_jewel_effect(&text) else { continue };
+            inc += e;
+            conn.execute(
+                "UPDATE character_mod_lines SET active = 0 WHERE game = ?1 AND character = ?2 AND owner_type = 'node' AND owner_id = ?3 AND line_index = ?4",
+                params![game, character, socket.to_string(), idx],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if inc != 0. {
+            conn.execute(
+                "UPDATE character_mod_lines SET flags = json_set(COALESCE(flags, '{}'), '$.jewel_effect', ?4) WHERE game = ?1 AND character = ?2 AND owner_type = 'item' AND owner_id = ?3",
+                params![game, character, id, inc],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
     // Quest stats (PoE2).
     let quest: Vec<Line> = p["quest_stats"]
         .as_array()
@@ -2213,9 +2250,28 @@ pub fn link_status(
     .map_err(|e| e.to_string())
 }
 
+/// «N% increased Effect of bonuses gained from Socketed Jewel» (árvore 0_5)
+/// ou «N% increased Effect of the Socketed Jewel» (texto antigo) → N.
+fn socketed_jewel_effect(text: &str) -> Option<f64> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+(?:\.\d+)?)% increased Effect of (?:bonuses gained from )?(?:the )?Socketed Jewels?$").unwrap()
+    });
+    re.captures(text.trim()).and_then(|c| c[1].parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socketed_jewel_effect_text() {
+        assert_eq!(socketed_jewel_effect("100% increased Effect of bonuses gained from Socketed Jewel"), Some(100.));
+        assert_eq!(socketed_jewel_effect("50% increased Effect of the Socketed Jewel"), Some(50.));
+        // Outros "Effect of" não são o efeito da jewel encaixada.
+        assert_eq!(socketed_jewel_effect("15% increased Effect of Small Passive Skills in Radius"), None);
+        assert_eq!(socketed_jewel_effect("Can Socket a non-Unique Basic Jewel into the Phylactery"), None);
+    }
 
     #[test]
     fn granted_skills_from_item_mods() {

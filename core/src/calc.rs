@@ -1573,9 +1573,15 @@ fn calculate_with(
         .map_err(|e| e.to_string())?;
     // Efeito dos nodes no raio duma jewel ("increased Effect of Small Passive
     // Skills in Radius", marcado no link): mods escalados como ScaleAddList.
-    let node_effect: HashMap<String, f64> = conn
-        .prepare_cached("SELECT DISTINCT owner_id, json_extract(flags, '$.node_effect') FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'node' AND json_extract(flags, '$.node_effect') IS NOT NULL")
-        .and_then(|mut st| st.query_map((game, name), |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))).map(|r| r.flatten().collect()))
+    // Idem pra jewel encaixada num node que aumenta o efeito da jewel
+    // ("increased Effect of bonuses gained from Socketed Jewel"): todos os
+    // mods do item escalam (`flags.jewel_effect`, marcado no link).
+    let owner_effect: HashMap<(String, String), f64> = conn
+        .prepare_cached(
+            "SELECT DISTINCT owner_type, owner_id, json_extract(flags, '$.node_effect') FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'node' AND json_extract(flags, '$.node_effect') IS NOT NULL
+             UNION SELECT DISTINCT owner_type, owner_id, json_extract(flags, '$.jewel_effect') FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'item' AND json_extract(flags, '$.jewel_effect') IS NOT NULL",
+        )
+        .and_then(|mut st| st.query_map((game, name), |r| Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), r.get::<_, f64>(2)?))).map(|r| r.flatten().collect()))
         .unwrap_or_default();
     let mut lines_used = 0;
     // (slot do PoB, índice do mod) dos mods de anéis/amuleto.
@@ -1676,6 +1682,7 @@ fn calculate_with(
             continue;
         }
         let values: Vec<f64> = serde_json::from_str(&values).unwrap_or_default();
+        let effect = owner_effect.get(&(owner_type.clone(), owner_id.clone())).copied();
         let mut item_weapon: Option<(&JsonValue, u8)> = None;
         let mut item_hand = 0;
         let (source, local_defence) = match owner_type.as_str() {
@@ -1861,7 +1868,7 @@ fn calculate_with(
                 skipped.push("non-numeric value".into());
                 continue;
             };
-            if let (true, Some(eff)) = (owner_type == "node" && e.kind != "FLAG", node_effect.get(&owner_id)) {
+            if let (true, Some(eff)) = (e.kind != "FLAG", effect) {
                 v = mods::scale_mod_value(&e.name, &e.kind, v, 1. + eff / 100.);
             }
             if let Some(t) = mods::unsupported_tag(&tags) {
