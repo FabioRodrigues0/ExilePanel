@@ -2078,6 +2078,26 @@ fn skill(
         out.extend(by_name);
     }
 
+    // ---- CalcOffence.lua "Add addition stat bonuses": Transfiguration of
+    // Body/Mind/Soul → Damage INC = floor(Sum INC Life/Mana/EnergyShield ×
+    // data.misc.Transfiguration) — Body só ataques, Soul só feitiços. Por
+    // FLAG (`Flag(nil, …)`), seja qual for a fonte (nó, item, mod). ----
+    {
+        let k = c.misc.get("Transfiguration").copied().unwrap_or(0.3);
+        for (flag, pool, src, mflag) in [
+            ("TransfigurationOfBody", "Life", "Transfiguration of Body", mf::ATTACK),
+            ("TransfigurationOfMind", "Mana", "Transfiguration of Mind", 0),
+            ("TransfigurationOfSoul", "EnergyShield", "Transfiguration of Soul", mf::SPELL),
+        ] {
+            if db.flag(flag, GLOBAL) {
+                let v = (db.sum("INC", &[pool]) * k).floor();
+                if v != 0. {
+                    db.add_full("Damage", "INC", v, src, mflag, 0, 0);
+                }
+            }
+        }
+    }
+
     // ---- Cooldown (CalcOffence.lua `calcSkillCooldown`) ----
     let cooldown: Option<(f64, Vec<Contribution>)> = {
         let base = extra(&main, "cooldown").unwrap_or(0.) + db.sum_c("BASE", &["CooldownRecovery"], cfg);
