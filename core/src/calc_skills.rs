@@ -4617,8 +4617,12 @@ fn skill(
             });
         }
         let per_hit = eff_avg * hit / 100.;
-        let (k, v) = if avg_only || rate <= 0. { ("EffectiveAverageDamage", per_hit) } else { ("EffectiveDPS", per_hit * rate * dps_mult) };
-        stats.insert(k.into(), Stat { value: v, breakdown: bd });
+        // A média efetiva por golpe sai sempre (é o «dano médio» vs o inimigo);
+        // com ritmo, o DPS efetivo sai também e é dele que parte o Combined.
+        if !(avg_only || rate <= 0.) {
+            stats.insert("EffectiveDPS".into(), Stat { value: per_hit * rate * dps_mult, breakdown: bd.clone() });
+        }
+        stats.insert("EffectiveAverageDamage".into(), Stat { value: per_hit, breakdown: bd });
         // Totens: o totem cast a skill ao RITMO DELE (cast rate do totem, com os
         // nodes de totem cast speed e o MORE do Spell Totem — não o ritmo de
         // colocar o totem); o dano total da build = por-cast × cast rate × nº de
