@@ -2349,12 +2349,26 @@ fn skill(
             };
             let (smin, smax, src) = match hand {
                 Some(h) => {
+                    // CalcOffence (passList "Off Hand"): `skillData.setOffHand{T}Min/Max`
+                    // (stats `off_hand_local_*_added_{t}_damage` da gem, ex. ataques
+                    // com o escudo) substituem o dano desse tipo da off-hand.
+                    let set = (h.hand == 2)
+                        .then(|| {
+                            Some((
+                                *skill_data.get(&format!("setOffHand{t}Min"))?,
+                                *skill_data.get(&format!("setOffHand{t}Max"))?,
+                            ))
+                        })
+                        .flatten();
                     let r = h.weapon.get(*t);
-                    (
-                        r.and_then(|r| r.get(0)?.as_f64()).unwrap_or(0.),
-                        r.and_then(|r| r.get(1)?.as_f64()).unwrap_or(0.),
-                        h.label.clone(),
-                    )
+                    match set {
+                        Some((lo, hi)) => (lo, hi, format!("{} (skill)", h.label)),
+                        None => (
+                            r.and_then(|r| r.get(0)?.as_f64()).unwrap_or(0.),
+                            r.and_then(|r| r.get(1)?.as_f64()).unwrap_or(0.),
+                            h.label.clone(),
+                        ),
+                    }
                 }
                 None => (
                     skill_data.get(&format!("{t}Min")).copied().unwrap_or(0.),
