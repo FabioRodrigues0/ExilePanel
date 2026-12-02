@@ -862,6 +862,8 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         card = card.child(
             div()
                 .pt_1()
+                .min_w_0()
+                .whitespace_normal()
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(10.0))
@@ -872,6 +874,7 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
     div()
         .id("gem-detail")
         .size_full()
+        .min_w_0()
         .overflow_y_scroll()
         .child(card)
         .into_any_element()
@@ -1873,7 +1876,10 @@ pub fn render(
             .into_any_element()
     };
 
-    let right = div().flex_1().h_full().child(right_body);
+    // `min_w_0`: sem ele, o mínimo do item flex é a largura min-content do
+    // detalhe (um texto longo mede-se como uma linha só) e o painel sai da
+    // janela em vez de encolher e fazer wrap.
+    let right = div().flex_1().min_w_0().h_full().overflow_hidden().child(right_body);
 
     div()
         .id("gems-screen")

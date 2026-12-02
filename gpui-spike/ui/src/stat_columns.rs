@@ -109,8 +109,11 @@ fn line_el(th: &Theme, id: String, l: &StatLine) -> AnyElement {
         .into_any_element()
 }
 
+/// Largura mínima de uma coluna antes de passar à linha seguinte.
+const COL_MIN_W: f32 = 190.0;
+
 fn column_el(th: &Theme, id_prefix: &str, ci: usize, c: &StatColumn) -> AnyElement {
-    let mut col = div().flex().flex_col().flex_1().min_w_0().child(
+    let mut col = div().flex().flex_col().flex_1().min_w(px(COL_MIN_W)).child(
         div()
             .pt_1()
             .pb_0p5()
@@ -128,10 +131,12 @@ fn column_el(th: &Theme, id_prefix: &str, ci: usize, c: &StatColumn) -> AnyEleme
     col.into_any_element()
 }
 
-/// Colunas lado a lado (as vazias são omitidas). `id_prefix` tem de ser único
-/// no ecrã (ids dos tooltips).
+/// Colunas lado a lado (as vazias são omitidas). Quando o espaço não chega
+/// para todas com [`COL_MIN_W`], as que não cabem passam à linha seguinte
+/// (em vez de cortar valores no bordo). `id_prefix` tem de ser único no ecrã
+/// (ids dos tooltips).
 pub fn stat_columns(th: &Theme, id_prefix: &str, cols: &[StatColumn]) -> AnyElement {
-    let mut row = div().flex().items_start().gap_5().mt_2();
+    let mut row = div().flex().flex_wrap().items_start().gap_x_5().gap_y_2().mt_2().min_w_0();
     for (ci, c) in cols.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
         row = row.child(column_el(th, id_prefix, ci, c));
     }
@@ -231,14 +236,19 @@ pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)],
     let label = |txt: SharedString| {
         div()
             .w(px(140.0))
-            .flex_none()
+            .min_w(px(72.0))
+            .overflow_hidden()
             .whitespace_nowrap()
+            .text_ellipsis()
             .text_color(th.ramp_2)
             .font_family(FONT)
             .text_size(px(12.0))
             .child(txt)
     };
-    let mut table = div().flex().flex_col();
+    // Largura mínima = rótulo encolhido + colunas mínimas; abaixo disso a
+    // tabela faz scroll horizontal dentro da sua caixa em vez de empurrar o
+    // contentor para fora da janela.
+    let mut table = div().flex().flex_col().min_w(px(72.0 + headers.len() as f32 * (52.0 + 8.0)));
     let mut head = div().flex().items_center().gap_2().h(px(20.0)).border_b_1().border_color(th.line_0).child(label("".into()));
     for (h, c) in headers {
         head = head.child(cell(h.clone(), *c, 11.0));
@@ -273,5 +283,11 @@ pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)],
         }
         table = table.child(row);
     }
-    table.into_any_element()
+    div()
+        .id(SharedString::from(format!("{id_prefix}-scroll")))
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .child(table)
+        .into_any_element()
 }
