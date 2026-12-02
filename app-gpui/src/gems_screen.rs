@@ -773,12 +773,22 @@ fn skill_detail(th: &Theme, r: &CalcResult, group: i64, skill_name: Option<&str>
         if let Some(v) = s(&format!("{k}EffectiveDPSMod")) {
             col.push(line(&format!("{k}EffectiveDPSMod"), ui::t("Effective DPS Mod"), times(v), plain));
         }
-        col.push(line(&format!("{k}DPS"), &ui::tf("{} DPS", &[&k]), fmt(dv), col_c).strong());
+        // Como o PoB: "{k} DPS" = um stack (`Single{k}DPS`) e "Total {k} DPS"
+        // = um stack × stacks ativos (`{k}DPS`). Sem o valor de um stack
+        // (ex. PoE2) fica a linha do total como antes.
+        let single = s(&format!("Single{k}DPS"));
+        match single {
+            Some(one) => col.push(line(&format!("Single{k}DPS"), &ui::tf("{} DPS", &[&k]), fmt(one), col_c).strong()),
+            None => col.push(line(&format!("{k}DPS"), &ui::tf("{} DPS", &[&k]), fmt(dv), col_c).strong()),
+        }
         if let Some(v) = s(&format!("{k}Duration")) {
             col.push(line(&format!("{k}Duration"), &ui::tf("{} duration", &[&k]), format!("{}s", fmt(v)), plain));
         }
         if let Some(v) = s(&format!("{k}DamagePerInstance")) {
             col.push(line(&format!("{k}DamagePerInstance"), &ui::tf("Damage per {}", &[&k]), fmt(v), col_c));
+        }
+        if single.is_some() {
+            col.push(line(&format!("{k}DPS"), &ui::tf("Total {} DPS", &[&k]), fmt(dv), col_c).strong());
         }
         ail_cols.push(col);
     }

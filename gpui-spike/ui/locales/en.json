@@ -360,6 +360,7 @@
  "Timeless data missing (import it in the Admin): {}": "Timeless data missing (import it in the Admin): {}",
  "Timeless data missing — import it in the Admin (Passive Tree tab, \"Importar Timeless\")": "Timeless data missing — import it in the Admin (Passive Tree tab, \"Importar Timeless\")",
  "Total DPS": "Total DPS",
+ "Total {} DPS": "Total {} DPS",
  "Total Increased": "Total Increased",
  "Total More": "Total More",
  "Total totem DPS": "Total totem DPS",
