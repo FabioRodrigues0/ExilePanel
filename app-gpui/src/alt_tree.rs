@@ -387,6 +387,7 @@ impl AltLayer {
         if vw < 2.0 || vh < 2.0 {
             return;
         }
+        let painted = self.layout.lock().map(|l| l.view_w > 2.0).unwrap_or(false);
         self.fit_pending = false;
         self.zoom = 1.0;
         let s = self.scale_for(vw, vh);
@@ -404,8 +405,15 @@ impl AltLayer {
                 self.zoom = z.clamp(0.5, 12.0);
                 let s = self.scale_for(vw, vh);
                 self.pan = (vw * 0.5 - x * s, vh * 0.5 - y * s);
+                // Ainda com o tamanho provisório: repetir com o tamanho real.
+                self.fit_pending = !painted;
             }
         }
+    }
+
+    /// Enquadramento ainda por aplicar com o tamanho real do viewport.
+    pub fn fit_pending(&self) -> bool {
+        self.fit_pending
     }
 
     pub fn canvas_origin(&self) -> (f32, f32) {
@@ -989,9 +997,38 @@ mod tests {
             .position(|n| n.name.as_deref() == Some("Deceptive Coin"))
             .map(|i| i + m.graph_len)
             .expect("Deceptive Coin");
-        assert_eq!((m.nodes[coin].x, m.nodes[coin].y), (2268.0, 1266.0));
+        assert_eq!((m.nodes[coin].x, m.nodes[coin].y), (2271.0, 1267.0));
         assert!(m.adj[coin].is_empty());
         assert!(m.path_to(coin).is_empty());
+        // O marcador fica no centro do círculo: à mesma distância dos 3 nós da
+        // borda (±3 px) e o hover no centro dá o Coin, nos nós da borda dá o nó.
+        let c = &m.nodes[coin];
+        let rim: Vec<f32> = [1026, 1966, 2920]
+            .iter()
+            .map(|&i| ((m.nodes[i].x - c.x).powi(2) + (m.nodes[i].y - c.y).powi(2)).sqrt())
+            .collect();
+        let (lo, hi) = rim.iter().fold((f32::MAX, 0.0f32), |(a, b), d| (a.min(*d), b.max(*d)));
+        assert!(hi - lo < 3.0, "{rim:?}");
+        for zoom in [1.0, 4.0, 12.0] {
+            let mut l = AltLayer::new(
+                "main".into(),
+                "t".into(),
+                (m.image.clone(), m.img_w, m.img_h),
+                m.nodes.clone(),
+                m.edges.clone(),
+                true,
+                None,
+                Vec::new(),
+            );
+            l.zoom = zoom;
+            l.pan = (0.0, 0.0);
+            let s = l.scale_for(1600.0, 1000.0);
+            let at = |i: usize| l.hit_test_screen(l.nodes[i].x * s, l.nodes[i].y * s);
+            assert_eq!(at(coin), Some(coin), "zoom {zoom}");
+            for i in [1026, 1966, 2920] {
+                assert_eq!(at(i), Some(i), "zoom {zoom}, nó {i}");
+            }
+        }
         assert_eq!(t.edge_total, 5114);
         // Clusters iguais à árvore atual: nomes copiados, sem tocar nos da revelação.
         let same = m.nodes.iter().filter(|n| n.from_current).count();

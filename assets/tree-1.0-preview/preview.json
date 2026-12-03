@@ -15,15 +15,15 @@
     ]
    },
    {
-    "x": 2268,
-    "y": 1266,
+    "x": 2271,
+    "y": 1267,
     "r": 10,
     "name": "Deceptive Coin",
     "stats": [
      "+1 to Shade Limit",
      "25% chance for Damage of Enemies Hitting you to be Unlucky"
     ],
-    "note": "Centre of the blue circle in main.jpg; not a node of graph.json (1026, 1966 and 2920 are on its rim)."
+    "note": "Centre of the circle in main.jpg through graph nodes 1026, 1966 and 2920 (circumcentre 2270.9, 1266.6; radius 18.6); not a node of graph.json."
    }
   ],
   "same_as_current": "same_as_current.json",

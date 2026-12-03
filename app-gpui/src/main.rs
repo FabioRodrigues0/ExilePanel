@@ -5034,6 +5034,14 @@ impl ExileApp {
                 .into_any_element()
         } else if let Some(layer) = self.alt_layer_mut() {
             layer.apply_fit_if_pending((1400.0, 900.0));
+            if layer.fit_pending() {
+                // Só no gancho de dev: repetir quando o canvas tiver tamanho real.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             let layer = &self.alt_tree.as_ref().unwrap().layers[self.alt_tree_view];
             layer
                 .render(&th, self.alt_hover, &self.alt_path_preview)
