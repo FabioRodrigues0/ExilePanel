@@ -616,13 +616,18 @@ fn stat_tile_bd(
     with_breakdown(th, tile, key, label, value, color, st)
 }
 
+/// Largura fixa dos cards defensivos. Não esticam pela linha (sem `flex_1`):
+/// cabe o rótulo mais longo («Effective Hit Pool (EHP)», ~123px a 11px) com
+/// folga, e fica perto de metade da largura que tinham a esticar.
+const DEF_TILE_W: f32 = 176.0;
+
 fn stat_tile_div(th: &Theme, label: &str, value: String, color: Hsla) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .gap_0p5()
-        .flex_1()
-        .min_w(px(108.0))
+        .flex_none()
+        .w(px(DEF_TILE_W))
         .px_3()
         .py_2()
         .bg(th.bg_1)
@@ -668,8 +673,8 @@ fn resist_tile_div(th: &Theme, label: &str, value: f64, max: Option<f64>, base_c
         .flex()
         .flex_col()
         .gap_0p5()
-        .flex_1()
-        .min_w(px(96.0))
+        .flex_none()
+        .w(px(DEF_TILE_W))
         .px_3()
         .py_2()
         .bg(th.bg_1)
