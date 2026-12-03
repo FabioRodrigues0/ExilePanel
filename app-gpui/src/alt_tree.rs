@@ -10,7 +10,10 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{canvas, div, hsla, point, prelude::*, px, size, Bounds, Corners, Hsla, PathBuilder, RenderImage};
+use gpui::{
+    canvas, div, fill, font, hsla, point, prelude::*, px, size, Bounds, Corners, Hsla, PathBuilder,
+    RenderImage, SharedString, TextAlign, TextRun,
+};
 use serde::Deserialize;
 use ui::theme::Theme;
 
@@ -162,6 +165,10 @@ pub struct AltLayer {
     edges: Vec<(usize, usize, Arc<[(f32, f32)]>)>,
     /// Desenhar ligações alocadas (só onde a curva é conhecida).
     draw_edges: bool,
+    /// Árvore principal: distância (px da imagem) de cada nó do grafo ao nó
+    /// mais próximo — decide se o número do nó cabe sem chocar com os vizinhos.
+    /// Vazio = vista sem números (ascendências).
+    label_room: Vec<f32>,
     adj: Vec<Vec<usize>>,
     /// Nó inicial fixo (ascendência); `None` = o 1.º clique define a raiz.
     fixed_start: Option<usize>,
@@ -228,6 +235,60 @@ pub fn arc_points(a: (f32, f32), b: (f32, f32), k: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// Distância de cada ponto ao vizinho mais próximo (grelha de baldes).
+fn nearest_neighbour_dist(pts: &[(f32, f32)]) -> Vec<f32> {
+    use std::collections::HashMap;
+    const CELL: f32 = 48.0;
+    let key = |x: f32, y: f32| ((x / CELL).floor() as i32, (y / CELL).floor() as i32);
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        grid.entry(key(x, y)).or_default().push(i);
+    }
+    pts.iter()
+        .enumerate()
+        .map(|(i, &(x, y))| {
+            let (cx, cy) = key(x, y);
+            let mut best = f32::MAX;
+            // Anéis de células até encontrar alguém (e mais um, p/ ser exato).
+            for ring in 0..64 {
+                for gx in cx - ring..=cx + ring {
+                    for gy in cy - ring..=cy + ring {
+                        if (gx - cx).abs() != ring && (gy - cy).abs() != ring {
+                            continue;
+                        }
+                        for &j in grid.get(&(gx, gy)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                            if j != i {
+                                let d = ((pts[j].0 - x).powi(2) + (pts[j].1 - y).powi(2)).sqrt();
+                                best = best.min(d);
+                            }
+                        }
+                    }
+                }
+                if best <= ring as f32 * CELL {
+                    break;
+                }
+            }
+            best
+        })
+        .collect()
+}
+
+/// Tamanho do número do nó no ecrã (px).
+const LABEL_FONT: f32 = 11.0;
+const LABEL_H: f32 = 13.0;
+
+/// Largura aproximada do número (Fontin, algarismos ~0.6 em) + margem.
+fn label_width(digits: usize) -> f32 {
+    digits as f32 * LABEL_FONT * 0.6 + 6.0
+}
+
+/// O número cabe por baixo do nó sem tocar no vizinho mais próximo?
+/// `room` e `art_r` em px da imagem; `scale` = px de ecrã por px da imagem.
+fn label_fits(room: f32, art_r: f32, digits: usize, scale: f32) -> bool {
+    let d = room * scale;
+    d >= label_width(digits) + 2.0 && d >= 2.0 * art_r * scale + LABEL_H + 2.0
+}
+
 impl AltLayer {
     fn new(
         id: String,
@@ -264,6 +325,7 @@ impl AltLayer {
             graph_len,
             edges,
             draw_edges,
+            label_room: Vec::new(),
             adj,
             fixed_start,
             root: fixed_start,
@@ -303,6 +365,21 @@ impl AltLayer {
         self.zoom = 1.0;
         let s = self.scale_for(vw, vh);
         self.pan = ((vw - self.img_w * s) * 0.5, (vh - self.img_h * s) * 0.5);
+        // Dev (capturas): `EXILEPANEL_TREE_PREVIEW_VIEW=x,y,zoom` centra a árvore
+        // principal no ponto (px da imagem) com esse zoom.
+        if self.id == "main" {
+            if let Some((x, y, z)) = std::env::var("EXILEPANEL_TREE_PREVIEW_VIEW")
+                .ok()
+                .and_then(|v| {
+                    let p: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                    (p.len() == 3).then(|| (p[0], p[1], p[2]))
+                })
+            {
+                self.zoom = z.clamp(0.5, 12.0);
+                let s = self.scale_for(vw, vh);
+                self.pan = (vw * 0.5 - x * s, vh * 0.5 - y * s);
+            }
+        }
     }
 
     pub fn canvas_origin(&self) -> (f32, f32) {
@@ -481,6 +558,32 @@ impl AltLayer {
             let r = Self::marker_radius(h, scale) + 3.0;
             rings.push((h.x * scale + panx, h.y * scale + pany, r, hover_col, 2.0));
         }
+        // Números dos nós do grafo (índice em `graph.json`), por baixo de cada
+        // ponto, só quando cabem sem chocar com os vizinhos.
+        let mut labels: Vec<(f32, f32, SharedString)> = Vec::new();
+        if !self.label_room.is_empty() {
+            let (m, vw, vh) = (24.0, vw0, vh0);
+            for (i, n) in self.nodes[..self.graph_len].iter().enumerate() {
+                let x = n.x * scale + panx;
+                let y = n.y * scale + pany;
+                if x < -m || x > vw + m || y < -m || y > vh + m {
+                    continue;
+                }
+                let art_r = match n.look {
+                    NodeLook::Planner { radius, .. } => radius as f32,
+                    _ => n.r,
+                };
+                let text = i.to_string();
+                if !label_fits(self.label_room[i], art_r, text.len(), scale) {
+                    continue;
+                }
+                labels.push((x, y + art_r * scale + 1.0, text.into()));
+            }
+        }
+        let label_font = font(ui::theme::FONT);
+        let label_bg = hsla(0.0, 0.0, 0.0, 0.62);
+        let label_fg = hsla(0.0, 0.0, 0.95, 0.95);
+
         // Ligações alocadas / pré-visualizadas, a seguir a curva do planner.
         let mut lines: Vec<(Arc<[(f32, f32)]>, bool)> = Vec::new();
         if self.draw_edges {
@@ -497,7 +600,7 @@ impl AltLayer {
 
         let scene = canvas(
             move |_b, _w, _a| {},
-            move |bounds, _s, window, _a| {
+            move |bounds, _s, window, app| {
                 let o = bounds.origin;
                 let vw = f32::from(bounds.size.width);
                 let vh = f32::from(bounds.size.height);
@@ -562,6 +665,36 @@ impl AltLayer {
                     if let Ok(p) = pb.build() {
                         window.paint_path(p, *col);
                     }
+                }
+                for (x, y, text) in &labels {
+                    let w = label_width(text.len());
+                    let bg = Bounds::new(
+                        point(o.x + px(x - w * 0.5), o.y + px(*y)),
+                        size(px(w), px(LABEL_H)),
+                    );
+                    window.paint_quad(fill(bg, label_bg).corner_radii(px(3.0)));
+                    let run = TextRun {
+                        len: text.len(),
+                        font: label_font.clone(),
+                        color: label_fg,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window.text_system().shape_line(
+                        text.clone(),
+                        px(LABEL_FONT),
+                        &[run],
+                        None,
+                    );
+                    let _ = line.paint(
+                        point(o.x + px(x - w * 0.5), o.y + px(*y)),
+                        px(LABEL_H),
+                        TextAlign::Center,
+                        Some(px(w)),
+                        window,
+                        app,
+                    );
                 }
             },
         )
@@ -659,7 +792,8 @@ impl AltTree {
             .into_iter()
             .map(|g| (g.group, g.nodes))
             .collect();
-        let mut layers = vec![AltLayer::new(
+        let pts: Vec<(f32, f32)> = nodes[..graph_len].iter().map(|n| (n.x, n.y)).collect();
+        let mut main = AltLayer::new(
             "main".into(),
             "Main tree".into(),
             decode_image(&dir.join(&spec.main.image))?,
@@ -668,7 +802,9 @@ impl AltTree {
             true,
             None,
             main_unplaced,
-        )];
+        );
+        main.label_room = nearest_neighbour_dist(&pts);
+        let mut layers = vec![main];
 
         // --- ascendências ---
         for a in spec.ascendancies {
@@ -770,6 +906,17 @@ mod tests {
     }
 
     #[test]
+    fn nearest_neighbour_and_label_room() {
+        let d = nearest_neighbour_dist(&[(0.0, 0.0), (3.0, 4.0), (500.0, 0.0)]);
+        assert_eq!(d, vec![5.0, 5.0, (497.0f32.powi(2) + 16.0).sqrt()]);
+        // 20 px entre nós de raio 4: sem zoom não cabe, com zoom suficiente cabe.
+        assert!(!label_fits(20.0, 4.0, 4, 0.35));
+        assert!(label_fits(20.0, 4.0, 4, 3.0));
+        // Mais algarismos precisam de mais espaço.
+        assert!(label_fits(14.0, 1.0, 1, 1.6) && !label_fits(14.0, 1.0, 4, 1.6));
+    }
+
+    #[test]
     fn real_data_loads_and_paths_work() {
         if assets_dir().is_none() {
             return; // sem assets no ambiente de teste
@@ -793,6 +940,10 @@ mod tests {
         assert!(m.adj[coin].is_empty());
         assert!(m.path_to(coin).is_empty());
         assert_eq!(t.edge_total, 5114);
+        // Números: só a árvore principal, um por nó do grafo.
+        assert_eq!(m.label_room.len(), m.graph_len);
+        assert!(m.label_room.iter().all(|d| *d > 0.0 && d.is_finite()));
+        assert!(t.layers[1..].iter().all(|l| l.label_room.is_empty()));
         let names: Vec<&str> = t.layers.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(names, ["main", "infiltrator", "knight"]);
         // Knight: 14 nós + início, todos com nome.

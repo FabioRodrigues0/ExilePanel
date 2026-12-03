@@ -1270,7 +1270,8 @@ impl ExileApp {
             tree_show_power: false,
             tree_char_level: None,
             tree_stats_open: false,
-            tree_alt_on: false,
+            // Dev (capturas): `EXILEPANEL_TREE_PREVIEW_VIEW` abre já na pré-visualização 1.0.
+            tree_alt_on: std::env::var_os("EXILEPANEL_TREE_PREVIEW_VIEW").is_some(),
             alt_tree: None,
             alt_tree_loading: false,
             alt_tree_err: None,
@@ -4987,6 +4988,7 @@ impl ExileApp {
             choices: &n.choices,
             kind_label: alt_tree::look_label(n.look),
             allocated: layer.allocated.contains(&idx),
+            number: (self.alt_tree_view == 0 && idx < layer.graph_len).then_some(idx),
         };
         Some(
             ui::preview_tree::preview_node_card(&self.theme, &card)
@@ -5268,6 +5270,9 @@ impl ExileApp {
                     .font_family(FONT)
                     .text_color(th.ramp_2)
                     .children(counts)
+                    .children((self.alt_tree_view == 0).then(|| {
+                        ui::t("Node numbers appear when zoomed in enough to read them; hover a node to see its number.")
+                    }))
                     .child(ui::t(
                         "1.0 preview: positions from the planner; unnamed nodes are not revealed yet. Not saved, not used in calculations.",
                     )),

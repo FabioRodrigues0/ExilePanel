@@ -49,6 +49,8 @@ pub struct PreviewNodeCard<'a> {
     /// Descrição do aspeto do nó (tamanho / moldura), já traduzida.
     pub kind_label: String,
     pub allocated: bool,
+    /// Número do nó no grafo do planner (árvore principal), p/ identificação.
+    pub number: Option<usize>,
 }
 
 /// Cartão de hover (o chamador posiciona-o com `absolute`/`left`/`top`).
@@ -79,12 +81,16 @@ pub fn preview_node_card(th: &Theme, c: &PreviewNodeCard) -> Div {
             );
         }
     }
+    let kind = match c.number {
+        Some(n) => format!("{} · {}", tf("Node {}", &[&n]), c.kind_label),
+        None => c.kind_label.clone(),
+    };
     panel = panel.child(
         div()
             .mt_0p5()
             .text_color(th.ramp_3)
             .text_size(px(10.0))
-            .child(c.kind_label.clone()),
+            .child(kind),
     );
     for s in c.stats {
         panel = panel.child(

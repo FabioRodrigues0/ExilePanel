@@ -567,5 +567,7 @@
  "Changed": "Changed",
  "Duelist / swords": "Duelist / swords",
  "Battle Dance": "Battle Dance",
- "Totems / ancestral and others": "Totems / ancestral and others"
+ "Totems / ancestral and others": "Totems / ancestral and others",
+ "Node {}": "Node {}",
+ "Node numbers appear when zoomed in enough to read them; hover a node to see its number.": "Node numbers appear when zoomed in enough to read them; hover a node to see its number."
 }
