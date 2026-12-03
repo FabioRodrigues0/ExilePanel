@@ -4986,7 +4986,15 @@ impl ExileApp {
             name: n.name.as_deref(),
             stats: &n.stats,
             choices: &n.choices,
-            kind_label: alt_tree::look_label(n.look),
+            kind_label: if n.from_current {
+                format!(
+                    "{} · {}",
+                    alt_tree::look_label(n.look),
+                    ui::t("same as the current tree (identical cluster)")
+                )
+            } else {
+                alt_tree::look_label(n.look)
+            },
             allocated: layer.allocated.contains(&idx),
             number: (self.alt_tree_view == 0 && idx < layer.graph_len).then_some(idx),
         };
@@ -5071,9 +5079,17 @@ impl ExileApp {
             if let Some(l) = t.layers.get(self.alt_tree_view) {
                 points = ui::tf("Points: {} (plan only)", &[&l.points_used()]);
                 if self.alt_tree_view == 0 {
-                    counts = Some(ui::tf(
-                        "{} nodes · {} connections (names not revealed)",
-                        &[&l.graph_len, &t.edge_total],
+                    let same = l.nodes.iter().filter(|n| n.from_current).count();
+                    counts = Some(format!(
+                        "{} · {}",
+                        ui::tf(
+                            "{} nodes · {} connections (names not revealed)",
+                            &[&l.graph_len, &t.edge_total],
+                        ),
+                        ui::tf(
+                            "{} named from identical clusters of the current tree (blue ring)",
+                            &[&same],
+                        )
                     ));
                 }
                 let groups: Vec<(&str, Vec<ui::preview_tree::UnplacedEntry>)> = l

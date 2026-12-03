@@ -82,6 +82,30 @@ struct MainSpec {
     placed: Vec<PlacedSpec>,
     #[serde(default)]
     known_unplaced: Vec<KnownGroup>,
+    /// Ficheiro com os clusters iguais aos da árvore atual (0.5).
+    #[serde(default)]
+    same_as_current: Option<String>,
+}
+
+/// `same_as_current.json`: nós de clusters iguais aos da árvore atual.
+#[derive(Deserialize)]
+struct SameAsCurrentFile {
+    clusters: Vec<SameCluster>,
+}
+
+#[derive(Deserialize)]
+struct SameCluster {
+    nodes: Vec<SameNode>,
+}
+
+#[derive(Deserialize)]
+struct SameNode {
+    node: usize,
+    name: String,
+    #[serde(default)]
+    stats: Vec<String>,
+    #[serde(default)]
+    choices: Vec<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +164,8 @@ pub struct AltNode {
     pub name: Option<String>,
     pub stats: Vec<String>,
     pub choices: Vec<Vec<String>>,
+    /// Nome/stats copiados da árvore atual (cluster igual), não da revelação.
+    pub from_current: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -532,6 +558,7 @@ impl AltLayer {
         // Marcadores: (x, y, raio, cor, espessura)
         let faint = hsla(0.0, 0.0, 1.0, 0.16);
         let named = hsla(0.12, 0.75, 0.6, 0.85);
+        let same_col = hsla(0.56, 0.85, 0.62, 0.85);
         let alloc_col = th.ok;
         let prev_col = hsla(0.36, 0.72, 0.55, 0.9);
         let hover_col = th.focus;
@@ -545,6 +572,11 @@ impl AltLayer {
                 (alloc_col, 2.0)
             } else if preview.contains(&i) {
                 (prev_col, 2.0)
+            } else if n.from_current {
+                if !show_faint {
+                    continue;
+                }
+                (same_col, 1.5)
             } else if n.name.is_some() {
                 (named, 1.5)
             } else if show_faint {
@@ -751,6 +783,7 @@ impl AltTree {
                 name: None,
                 stats: Vec::new(),
                 choices: Vec::new(),
+                from_current: false,
             })
             .collect();
         let graph_len = nodes.len();
@@ -782,8 +815,27 @@ impl AltTree {
                     name: Some(p.name),
                     stats: p.stats,
                     choices: Vec::new(),
+                    from_current: false,
                 }),
                 _ => {}
+            }
+        }
+        // Clusters iguais aos da árvore atual: nome/stats da 0.5. Os nomes da
+        // revelação (`placed`) têm prioridade.
+        if let Some(f) = &spec.main.same_as_current {
+            let same: SameAsCurrentFile = serde_json::from_str(
+                &std::fs::read_to_string(dir.join(f)).map_err(|e| format!("{f}: {e}"))?,
+            )
+            .map_err(|e| format!("{f}: {e}"))?;
+            for sn in same.clusters.into_iter().flat_map(|c| c.nodes) {
+                if let Some(n) = nodes.get_mut(sn.node).filter(|_| sn.node < graph_len) {
+                    if n.name.is_none() {
+                        n.name = Some(sn.name);
+                        n.stats = sn.stats;
+                        n.choices = sn.choices;
+                        n.from_current = true;
+                    }
+                }
             }
         }
         let main_unplaced = spec
@@ -823,6 +875,7 @@ impl AltTree {
                     name: n.name,
                     stats: n.stats,
                     choices: n.choices,
+                    from_current: false,
                 })
                 .collect();
             let edges = a
@@ -940,6 +993,14 @@ mod tests {
         assert!(m.adj[coin].is_empty());
         assert!(m.path_to(coin).is_empty());
         assert_eq!(t.edge_total, 5114);
+        // Clusters iguais à árvore atual: nomes copiados, sem tocar nos da revelação.
+        let same = m.nodes.iter().filter(|n| n.from_current).count();
+        assert_eq!(same, 1004);
+        assert!(m.nodes[..m.graph_len]
+            .iter()
+            .filter(|n| n.from_current)
+            .all(|n| n.name.is_some() && (!n.stats.is_empty() || !n.choices.is_empty())));
+        assert!(!m.nodes[2354].from_current);
         // Números: só a árvore principal, um por nó do grafo.
         assert_eq!(m.label_room.len(), m.graph_len);
         assert!(m.label_room.iter().all(|d| *d > 0.0 && d.is_finite()));

@@ -569,5 +569,7 @@
  "Battle Dance": "Battle Dance",
  "Totems / ancestral and others": "Totems / ancestral and others",
  "Node {}": "Node {}",
- "Node numbers appear when zoomed in enough to read them; hover a node to see its number.": "Node numbers appear when zoomed in enough to read them; hover a node to see its number."
+ "Node numbers appear when zoomed in enough to read them; hover a node to see its number.": "Node numbers appear when zoomed in enough to read them; hover a node to see its number.",
+ "same as the current tree (identical cluster)": "same as the current tree (identical cluster)",
+ "{} named from identical clusters of the current tree (blue ring)": "{} named from identical clusters of the current tree (blue ring)"
 }

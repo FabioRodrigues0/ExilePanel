@@ -26,6 +26,7 @@
     "note": "Centre of the blue circle in main.jpg; not a node of graph.json (1026, 1966 and 2920 are on its rim)."
    }
   ],
+  "same_as_current": "same_as_current.json",
   "known_unplaced": [
    {
     "group": "Shadow / traps / stealth",

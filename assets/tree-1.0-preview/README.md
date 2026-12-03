@@ -16,3 +16,8 @@ versão de árvore da base de dados, não grava alocações e não entra em cál
   (índice de `graph.json`) ou `x`/`y`/`r` para um marcador próprio num sítio que
   não é nó do grafo (acrescentado depois dos nós do grafo, sem ligações nem
   alocação).
+- `same_as_current.json` — clusters do grafo 1.0 iguais aos da árvore atual
+  (0.5): mesma posição do cluster, nós a ≤ 3 px, mesmos tamanhos e mesmas
+  ligações internas, sem nós a mais na área, pelo menos 2 nós. Nome/stats/
+  escolhas copiados da 0.5 (anel azul na app). Os nomes de `main.placed` têm
+  prioridade. Gerado por `tools/match_current_clusters.py <gamedata.db>`.
