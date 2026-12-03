@@ -79,7 +79,16 @@ fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
         });
     }
     if game == "poe2" {
-        for (i, label) in [(2i64, "Charm 1"), (3, "Charm 2"), (4, "Charm 3")] {
+        // Até 6 charms: Charm N ↔ x = N+1 (mesmo mapeamento do import).
+        let charms: [(i64, &'static str); 6] = [
+            (2, ui::t("Charm 1")),
+            (3, ui::t("Charm 2")),
+            (4, ui::t("Charm 3")),
+            (5, ui::t("Charm 4")),
+            (6, ui::t("Charm 5")),
+            (7, ui::t("Charm 6")),
+        ];
+        for (i, label) in charms {
             out.push(EquipSlotDef {
                 key: format!("Charm#{i}"),
                 label,

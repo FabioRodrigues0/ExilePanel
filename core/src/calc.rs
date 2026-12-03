@@ -1922,13 +1922,13 @@ fn calculate_with(
         }
     }
 
-    // ---- Charms (CalcPerform.lua): EmptyCharms = min(CharmLimit, 3) − charms
+    // ---- Charms (CalcPerform.lua): EmptyCharms = min(CharmLimit, 6) − charms
     // em uso (o PoB conta os ativos; aqui os equipados, como o jogo). ----
     {
         let limit = db
             .override_c("CharmLimit", GLOBAL)
             .unwrap_or(charm_slots + db.sum("BASE", &["CharmLimit"]))
-            .min(3.);
+            .min(6.);
         db.set_stat("CharmLimit", limit);
         db.set_stat("EmptyCharms", (limit - charms).max(0.));
         if charms > 0. {
