@@ -11,6 +11,7 @@ mod gems_screen;
 mod icons;
 mod items_screen;
 mod overview_screen;
+mod alt_tree;
 mod passive_tree;
 mod perf;
 mod select_preview_ui;
@@ -170,6 +171,18 @@ struct ExileApp {
     tree_char_level: Option<u64>,
     /// Painel «Resumo de stats da árvore» expandido?
     tree_stats_open: bool,
+    /// Ecrã Árvore (PoE2): a mostrar a pré-visualização 1.0 em vez da atual.
+    tree_alt_on: bool,
+    /// Pré-visualização 1.0 carregada (só em memória; nunca gravada).
+    alt_tree: Option<alt_tree::AltTree>,
+    alt_tree_loading: bool,
+    alt_tree_err: Option<String>,
+    /// Vista ativa: 0 = árvore principal, 1.. = ascendências.
+    alt_tree_view: usize,
+    alt_hover: Option<usize>,
+    alt_hover_pos: Option<(f32, f32)>,
+    /// Caminho que um clique no nó sob o rato alocaria.
+    alt_path_preview: Vec<usize>,
     settings: AppSettings,
     theme_name: String,
     /// Ecrã Builds: builds guardadas, ordenadas por última abertura.
@@ -1257,6 +1270,14 @@ impl ExileApp {
             tree_show_power: false,
             tree_char_level: None,
             tree_stats_open: false,
+            tree_alt_on: false,
+            alt_tree: None,
+            alt_tree_loading: false,
+            alt_tree_err: None,
+            alt_tree_view: 0,
+            alt_hover: None,
+            alt_hover_pos: None,
+            alt_path_preview: Vec::new(),
             settings: auth::settings(),
             builds: vec![],
             account: auth::account_name(),
@@ -4880,6 +4901,380 @@ impl ExileApp {
     }
 
     /// Painel junto ao rato: nome/stats + ganho/perda (Tauri).
+    /// Seletor «Atual | 1.0 (pré-visualização)» do ecrã Árvore (só PoE2).
+    fn tree_version_selector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = &self.theme;
+        let on = self.tree_alt_on;
+        ui::preview_tree::segment_group(th)
+            .child(
+                ui::preview_tree::segment_pill(th, "tree-ver-current", ui::t("Current"), !on)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.tree_alt_on = false;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                ui::preview_tree::segment_pill(th, "tree-ver-1-0", ui::t("1.0 (preview)"), on)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.tree_alt_on = true;
+                            this.hovered_node = None;
+                            this.tree_hover_pos = None;
+                            this.tree_preview = None;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Carrega a pré-visualização 1.0 numa thread (descodifica as imagens).
+    fn start_alt_tree_load(&mut self, cx: &mut Context<Self>) {
+        if self.alt_tree_loading || self.alt_tree.is_some() {
+            return;
+        }
+        self.alt_tree_loading = true;
+        self.alt_tree_err = None;
+        let slot: Arc<Mutex<Option<Result<alt_tree::AltTree, String>>>> = Arc::new(Mutex::new(None));
+        let worker = slot.clone();
+        std::thread::spawn(move || {
+            let res = alt_tree::AltTree::load();
+            if let Ok(mut g) = worker.lock() {
+                *g = Some(res);
+            }
+        });
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = taken {
+                let _ = this.update(cx, |app, cx| {
+                    app.alt_tree_loading = false;
+                    match res {
+                        Ok(t) => app.alt_tree = Some(t),
+                        Err(e) => app.alt_tree_err = Some(e),
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn alt_layer_mut(&mut self) -> Option<&mut alt_tree::AltLayer> {
+        let v = self.alt_tree_view;
+        self.alt_tree.as_mut().and_then(|t| t.layers.get_mut(v))
+    }
+
+    fn render_alt_hover(&self) -> Option<AnyElement> {
+        let idx = self.alt_hover?;
+        let (lx, ly) = self.alt_hover_pos?;
+        let layer = self.alt_tree.as_ref()?.layers.get(self.alt_tree_view)?;
+        let n = layer.nodes.get(idx)?;
+        let card = ui::preview_tree::PreviewNodeCard {
+            name: n.name.as_deref(),
+            stats: &n.stats,
+            choices: &n.choices,
+            kind_label: alt_tree::look_label(n.look),
+            allocated: layer.allocated.contains(&idx),
+        };
+        Some(
+            ui::preview_tree::preview_node_card(&self.theme, &card)
+                .absolute()
+                .left(px(lx))
+                .top(px(ly))
+                .into_any_element(),
+        )
+    }
+
+    /// Ecrã Árvore em modo pré-visualização 1.0: árvore principal ou uma
+    /// ascendência. Alocação só em memória (sem `persist_tree_alloc`, sem scan
+    /// de node power, sem cálculo).
+    fn render_alt_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.alt_tree.is_none() && !self.alt_tree_loading && self.alt_tree_err.is_none() {
+            self.start_alt_tree_load(cx);
+        }
+        let th = self.theme.clone();
+        let selector = self.tree_version_selector(cx);
+        let body: AnyElement = if self.alt_tree_loading {
+            div()
+                .flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(spinner(&th, Some(ui::t("Loading the tree…"))))
+                .into_any_element()
+        } else if let Some(err) = &self.alt_tree_err {
+            div()
+                .p_3()
+                .pt(px(48.0))
+                .text_color(th.bad)
+                .font_family(FONT)
+                .child(err.clone())
+                .into_any_element()
+        } else if let Some(layer) = self.alt_layer_mut() {
+            layer.apply_fit_if_pending((1400.0, 900.0));
+            let layer = &self.alt_tree.as_ref().unwrap().layers[self.alt_tree_view];
+            layer
+                .render(&th, self.alt_hover, &self.alt_path_preview)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        // Sub-seletor: árvore principal / ascendências.
+        let mut views = ui::preview_tree::segment_group(&th);
+        let mut points = String::new();
+        let mut unplaced: Option<AnyElement> = None;
+        let mut counts: Option<String> = None;
+        if let Some(t) = &self.alt_tree {
+            for (i, l) in t.layers.iter().enumerate() {
+                let label: SharedString = if i == 0 {
+                    ui::t("Main tree").into()
+                } else {
+                    l.title.clone().into()
+                };
+                views = views.child(
+                    ui::preview_tree::segment_pill(
+                        &th,
+                        SharedString::from(format!("alt-view-{}", l.id)),
+                        label,
+                        i == self.alt_tree_view,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.alt_tree_view = i;
+                            this.alt_hover = None;
+                            this.alt_hover_pos = None;
+                            this.alt_path_preview.clear();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            if let Some(l) = t.layers.get(self.alt_tree_view) {
+                points = ui::tf("Points: {} (plan only)", &[&l.points_used()]);
+                if self.alt_tree_view == 0 {
+                    counts = Some(ui::tf(
+                        "{} nodes · {} connections (names not revealed)",
+                        &[&l.nodes.len(), &t.edge_total],
+                    ));
+                }
+                let groups: Vec<(&str, Vec<ui::preview_tree::UnplacedEntry>)> = l
+                    .unplaced
+                    .iter()
+                    .map(|(g, ns)| {
+                        (
+                            g.as_str(),
+                            ns.iter()
+                                .map(|n| ui::preview_tree::UnplacedEntry {
+                                    name: &n.name,
+                                    stats: &n.stats,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                if !groups.is_empty() {
+                    unplaced = Some(
+                        div()
+                            .absolute()
+                            .top(px(48.0))
+                            .right(px(8.0))
+                            .bottom(px(8.0))
+                            .w(px(290.0))
+                            .on_scroll_wheel(|_ev, _w, cx| cx.stop_propagation())
+                            .on_mouse_down(gpui::MouseButton::Left, |_ev, _w, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_mouse_up(gpui::MouseButton::Left, |_ev, _w, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(
+                                div()
+                                    .id("alt-unplaced")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .child(ui::preview_tree::unplaced_list(&th, &groups)),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        let hover = self.render_alt_hover();
+
+        div()
+            .id("alt-tree-viewport")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _w, cx| {
+                    this.tree_press_origin = Some(ev.position);
+                    this.tree_pan_last = Some(ev.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _w, cx| {
+                let (sx, sy) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if let Some(last) = this.tree_pan_last {
+                    let dx = f32::from(ev.position.x - last.x);
+                    let dy = f32::from(ev.position.y - last.y);
+                    this.tree_pan_last = Some(ev.position);
+                    if let Some(origin) = this.tree_press_origin {
+                        if f32::from(ev.position.x - origin.x).abs() > 4.0
+                            || f32::from(ev.position.y - origin.y).abs() > 4.0
+                        {
+                            this.tree_press_origin = None;
+                        }
+                    }
+                    if let Some(l) = this.alt_layer_mut() {
+                        l.pan.0 += dx;
+                        l.pan.1 += dy;
+                    }
+                    cx.notify();
+                    return;
+                }
+                let Some(l) = this.alt_tree.as_ref().and_then(|t| t.layers.get(this.alt_tree_view)) else {
+                    return;
+                };
+                let hit = l.hit_test_screen(sx, sy);
+                let (ox, oy) = l.canvas_origin();
+                let local = (sx - ox + 14.0, sy - oy + 14.0);
+                let mut dirty = false;
+                if hit != this.alt_hover {
+                    this.alt_path_preview = hit.map(|i| l.path_to(i)).unwrap_or_default();
+                    this.alt_hover = hit;
+                    dirty = true;
+                }
+                if hit.is_some() {
+                    let moved = this
+                        .alt_hover_pos
+                        .map(|(px_, py_)| (local.0 - px_).abs() > 8.0 || (local.1 - py_).abs() > 8.0)
+                        .unwrap_or(true);
+                    if moved {
+                        this.alt_hover_pos = Some(local);
+                        dirty = true;
+                    }
+                } else if this.alt_hover_pos.take().is_some() {
+                    dirty = true;
+                }
+                if dirty {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _w, cx| {
+                    this.tree_pan_last = None;
+                    if this.tree_press_origin.take().is_some() {
+                        let (sx, sy) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        if let Some(l) = this.alt_layer_mut() {
+                            if let Some(idx) = l.hit_test_screen(sx, sy) {
+                                // Só em memória: nada de persist_tree_alloc / scan.
+                                l.click(idx);
+                                let preview = l.path_to(idx);
+                                this.alt_path_preview = preview;
+                                this.alt_hover = Some(idx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _w, cx| {
+                let dy = match ev.delta {
+                    gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
+                    gpui::ScrollDelta::Lines(p) => p.y,
+                };
+                if dy != 0.0 {
+                    let factor = if dy > 0.0 { 1.1 } else { 0.9 };
+                    let (sx, sy) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    if let Some(l) = this.alt_layer_mut() {
+                        l.zoom_at_screen(sx, sy, factor);
+                    }
+                    this.alt_hover_pos = None;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .children(unplaced)
+            .children(hover)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .left(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .font_family(FONT)
+                    .child(selector)
+                    .child(views)
+                    .child(div().text_sm().text_color(th.fg_0).child(points))
+                    .child(
+                        div()
+                            .id("alt-tree-reset")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(th.bg_2)
+                            .text_sm()
+                            .text_color(th.fg_0)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(th.bg_3))
+                            .child(ui::t("Reset"))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                                    cx.stop_propagation();
+                                    this.tree_press_origin = None;
+                                    this.tree_pan_last = None;
+                                    if let Some(l) = this.alt_layer_mut() {
+                                        l.reset();
+                                    }
+                                    this.alt_path_preview.clear();
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.0))
+                    .bottom(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .text_xs()
+                    .font_family(FONT)
+                    .text_color(th.ramp_2)
+                    .children(counts)
+                    .child(ui::t(
+                        "1.0 preview: positions from the planner; unnamed nodes are not revealed yet. Not saved, not used in calculations.",
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn render_tree_hover(&self) -> Option<impl IntoElement> {
         let idx = self.hovered_node?;
         let (lx, ly) = self.tree_hover_pos?;
@@ -5617,6 +6012,9 @@ impl Render for ExileApp {
                         "Price Check" => self.render_price_check(cx).into_any_element(),
             "Stashes" => stash_screen::render(&self.theme, &self.stashes, cx).into_any_element(),
             "Calculator" => self.render_calculator(cx).into_any_element(),
+            "Árvore" if self.settings.game == "poe2" && self.tree_alt_on => {
+                self.render_alt_tree(cx).into_any_element()
+            }
             "Árvore" => {
                 let ch = self.active_char_name(cx);
                 self.ensure_tree_loaded(ch, cx);
@@ -5828,6 +6226,10 @@ impl Render for ExileApp {
                             .flex_row()
                             .gap_2()
                             .items_center()
+                            .children(
+                                (self.settings.game == "poe2")
+                                    .then(|| self.tree_version_selector(cx)),
+                            )
                             .child(
                                 div()
                                     .text_sm()

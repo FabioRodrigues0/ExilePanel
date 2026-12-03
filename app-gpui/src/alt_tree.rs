@@ -1,0 +1,751 @@
+//! Pré-visualização da árvore passiva 1.0 do PoE2 (versão `alternate_1_0`).
+//!
+//! Separada da árvore atual: lê só `assets/tree-1.0-preview/` (geometria do
+//! planner + imagens), quando o utilizador escolhe a pré-visualização. A arte
+//! (nós e ligações curvas) vem da imagem de fundo; por cima só se desenham
+//! marcadores finos (hover, alocação, nós com nome). A alocação vive só em
+//! memória: não grava na personagem nem entra em cálculos.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gpui::{canvas, div, hsla, point, prelude::*, px, size, Bounds, Corners, Hsla, PathBuilder, RenderImage};
+use serde::Deserialize;
+use ui::theme::Theme;
+
+/// Pasta dos dados (versionada no repo).
+pub fn assets_dir() -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("EXILEPANEL_TREE_PREVIEW_DIR") {
+        cands.push(PathBuf::from(p));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            cands.push(d.join("assets/tree-1.0-preview"));
+            cands.push(d.join("../share/exilepanel/assets/tree-1.0-preview"));
+        }
+    }
+    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/tree-1.0-preview"));
+    cands.into_iter().find(|p| p.join("preview.json").is_file())
+}
+
+// ---------- ficheiros ----------
+
+#[derive(Deserialize)]
+struct GraphFile {
+    nodes: Vec<[f32; 3]>,
+    edges: Vec<(usize, usize, f32)>,
+    #[serde(default)]
+    targets: Vec<usize>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+pub struct KnownNode {
+    pub name: String,
+    #[serde(default)]
+    pub stats: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct KnownGroup {
+    group: String,
+    nodes: Vec<KnownNode>,
+}
+
+#[derive(Deserialize)]
+struct MainSpec {
+    graph: String,
+    image: String,
+    #[serde(default)]
+    known_unplaced: Vec<KnownGroup>,
+}
+
+#[derive(Deserialize)]
+struct AscNodeSpec {
+    x: f32,
+    y: f32,
+    r: f32,
+    kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    stats: Vec<String>,
+    #[serde(default)]
+    choices: Vec<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct AscSpec {
+    id: String,
+    name: String,
+    image: String,
+    start: usize,
+    nodes: Vec<AscNodeSpec>,
+    edges: Vec<(usize, usize)>,
+    #[serde(default)]
+    unplaced: Vec<KnownNode>,
+}
+
+#[derive(Deserialize)]
+struct PreviewSpec {
+    main: MainSpec,
+    ascendancies: Vec<AscSpec>,
+}
+
+// ---------- modelo ----------
+
+/// Aspeto do nó (só o que se vê; nada inferido sobre o efeito).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeLook {
+    /// Árvore principal: raio do planner (4 / 5 / 6 / 7 / 10).
+    Planner { radius: u8, red_marked: bool, degree: u8 },
+    AscStart,
+    AscSmall,
+    AscNotable,
+}
+
+#[derive(Clone, Debug)]
+pub struct AltNode {
+    pub x: f32,
+    pub y: f32,
+    /// Raio do marcador, em píxeis da imagem.
+    pub r: f32,
+    pub look: NodeLook,
+    pub name: Option<String>,
+    pub stats: Vec<String>,
+    pub choices: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Layout {
+    origin_x: f32,
+    origin_y: f32,
+    view_w: f32,
+    view_h: f32,
+}
+
+/// Uma vista (árvore principal ou uma ascendência).
+pub struct AltLayer {
+    pub id: String,
+    pub title: String,
+    image: Arc<RenderImage>,
+    img_w: f32,
+    img_h: f32,
+    pub nodes: Vec<AltNode>,
+    /// (a, b, pontos da curva em coords da imagem) — só p/ realce de alocação.
+    edges: Vec<(usize, usize, Arc<[(f32, f32)]>)>,
+    /// Desenhar ligações alocadas (só onde a curva é conhecida).
+    draw_edges: bool,
+    adj: Vec<Vec<usize>>,
+    /// Nó inicial fixo (ascendência); `None` = o 1.º clique define a raiz.
+    fixed_start: Option<usize>,
+    root: Option<usize>,
+    pub allocated: HashSet<usize>,
+    pub unplaced: Vec<(String, Vec<KnownNode>)>,
+    pub pan: (f32, f32),
+    pub zoom: f32,
+    fit_pending: bool,
+    layout: Arc<Mutex<Layout>>,
+}
+
+pub struct AltTree {
+    pub layers: Vec<AltLayer>,
+    pub edge_total: usize,
+}
+
+fn decode_image(path: &std::path::Path) -> Result<(Arc<RenderImage>, f32, f32), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut rgba = image::load_from_memory(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .into_rgba8();
+    let (w, h) = (rgba.width() as f32, rgba.height() as f32);
+    for p in rgba.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    Ok((Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])), w, h))
+}
+
+/// Pontos do arco do planner: `k` = sagita com sinal / corda. O ponto médio do
+/// arco fica em `meio + rot90(b - a) * k`; |k| < 0.001 é reta.
+pub fn arc_points(a: (f32, f32), b: (f32, f32), k: f32) -> Vec<(f32, f32)> {
+    let (x, y) = a;
+    let (u, v) = b;
+    if k.abs() < 0.001 {
+        return vec![a, b];
+    }
+    let offset = (k * k - 0.25) / (2.0 * k);
+    let cx = (x + u) / 2.0 - (v - y) * offset;
+    let cy = (y + v) / 2.0 + (u - x) * offset;
+    let mx = (x + u) / 2.0 - (v - y) * k;
+    let my = (y + v) / 2.0 + (u - x) * k;
+    let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    let ta = (y - cy).atan2(x - cx);
+    let tm = (my - cy).atan2(mx - cx);
+    let wrap = |d: f32| {
+        let tau = std::f32::consts::TAU;
+        let mut d = d % tau;
+        if d > std::f32::consts::PI {
+            d -= tau;
+        } else if d < -std::f32::consts::PI {
+            d += tau;
+        }
+        d
+    };
+    let sweep = 2.0 * wrap(tm - ta);
+    let len = (r * sweep.abs()).max(1.0);
+    let n = ((len / 12.0).ceil() as usize).clamp(4, 48);
+    (0..=n)
+        .map(|i| {
+            let t = ta + sweep * (i as f32 / n as f32);
+            (cx + r * t.cos(), cy + r * t.sin())
+        })
+        .collect()
+}
+
+impl AltLayer {
+    fn new(
+        id: String,
+        title: String,
+        image: (Arc<RenderImage>, f32, f32),
+        nodes: Vec<AltNode>,
+        edges: Vec<(usize, usize, Arc<[(f32, f32)]>)>,
+        draw_edges: bool,
+        fixed_start: Option<usize>,
+        unplaced: Vec<(String, Vec<KnownNode>)>,
+    ) -> Self {
+        let mut adj = vec![Vec::new(); nodes.len()];
+        for (a, b, _) in &edges {
+            if *a < nodes.len() && *b < nodes.len() {
+                adj[*a].push(*b);
+                adj[*b].push(*a);
+            }
+        }
+        let mut allocated = HashSet::new();
+        if let Some(s) = fixed_start {
+            allocated.insert(s);
+        }
+        Self {
+            id,
+            title,
+            image: image.0,
+            img_w: image.1,
+            img_h: image.2,
+            nodes,
+            edges,
+            draw_edges,
+            adj,
+            fixed_start,
+            root: fixed_start,
+            allocated,
+            unplaced,
+            pan: (0.0, 0.0),
+            zoom: 1.0,
+            fit_pending: true,
+            layout: Arc::new(Mutex::new(Layout::default())),
+        }
+    }
+
+    fn view_size(&self, fallback: (f32, f32)) -> (f32, f32) {
+        let l = self.layout.lock().map(|l| *l).unwrap_or_default();
+        if l.view_w > 2.0 && l.view_h > 2.0 {
+            (l.view_w, l.view_h)
+        } else {
+            fallback
+        }
+    }
+
+    fn scale_for(&self, vw: f32, vh: f32) -> f32 {
+        let fit = ((vw - 32.0).max(1.0) / self.img_w).min((vh - 32.0).max(1.0) / self.img_h);
+        fit * self.zoom
+    }
+
+    /// Enquadra a imagem no viewport (na 1.ª pintura com tamanho conhecido).
+    pub fn apply_fit_if_pending(&mut self, fallback: (f32, f32)) {
+        if !self.fit_pending {
+            return;
+        }
+        let (vw, vh) = self.view_size(fallback);
+        if vw < 2.0 || vh < 2.0 {
+            return;
+        }
+        self.fit_pending = false;
+        self.zoom = 1.0;
+        let s = self.scale_for(vw, vh);
+        self.pan = ((vw - self.img_w * s) * 0.5, (vh - self.img_h * s) * 0.5);
+    }
+
+    pub fn canvas_origin(&self) -> (f32, f32) {
+        self.layout
+            .lock()
+            .map(|l| (l.origin_x, l.origin_y))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    pub fn zoom_at_screen(&mut self, sx: f32, sy: f32, factor: f32) {
+        let (vw, vh) = self.view_size((1600.0, 1000.0));
+        let (ox, oy) = self.canvas_origin();
+        let (lx, ly) = (sx - ox, sy - oy);
+        let old = self.scale_for(vw, vh);
+        let ux = (lx - self.pan.0) / old;
+        let uy = (ly - self.pan.1) / old;
+        self.zoom = (self.zoom * factor).clamp(0.5, 12.0);
+        let new = self.scale_for(vw, vh);
+        self.pan = (lx - ux * new, ly - uy * new);
+    }
+
+    fn marker_radius(n: &AltNode, scale: f32) -> f32 {
+        (n.r * scale).max(4.0)
+    }
+
+    pub fn hit_test_screen(&self, sx: f32, sy: f32) -> Option<usize> {
+        let (vw, vh) = self.view_size((1600.0, 1000.0));
+        let (ox, oy) = self.canvas_origin();
+        let s = self.scale_for(vw, vh);
+        let (lx, ly) = (sx - ox - self.pan.0, sy - oy - self.pan.1);
+        let mut best: Option<(usize, f32)> = None;
+        for (i, n) in self.nodes.iter().enumerate() {
+            let dx = lx - n.x * s;
+            let dy = ly - n.y * s;
+            let d2 = dx * dx + dy * dy;
+            let r = Self::marker_radius(n, s) + 1.0;
+            if d2 <= r * r && best.map(|(_, b)| d2 < b).unwrap_or(true) {
+                best = Some((i, d2));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// Caminho mais curto dos nós alocados até `target` (só os nós novos).
+    /// Sem raiz ainda: o próprio `target` passa a ser a raiz.
+    pub fn path_to(&self, target: usize) -> Vec<usize> {
+        if target >= self.nodes.len() || self.allocated.contains(&target) {
+            return Vec::new();
+        }
+        if self.allocated.is_empty() {
+            return vec![target];
+        }
+        let mut prev = vec![usize::MAX; self.nodes.len()];
+        let mut q = VecDeque::new();
+        for &a in &self.allocated {
+            prev[a] = a;
+            q.push_back(a);
+        }
+        while let Some(u) = q.pop_front() {
+            if u == target {
+                break;
+            }
+            for &w in &self.adj[u] {
+                if prev[w] == usize::MAX {
+                    prev[w] = u;
+                    q.push_back(w);
+                }
+            }
+        }
+        if prev[target] == usize::MAX {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut c = target;
+        while !self.allocated.contains(&c) {
+            out.push(c);
+            c = prev[c];
+        }
+        out
+    }
+
+    /// Clique: aloca o caminho até ao nó, ou desaloca o nó e o que ficar
+    /// desligado da raiz. Devolve true se mudou.
+    pub fn click(&mut self, idx: usize) -> bool {
+        if idx >= self.nodes.len() {
+            return false;
+        }
+        if self.allocated.contains(&idx) {
+            if Some(idx) == self.fixed_start {
+                return false;
+            }
+            if Some(idx) == self.root {
+                self.allocated.clear();
+                self.root = None;
+                return true;
+            }
+            self.allocated.remove(&idx);
+            let Some(root) = self.root else {
+                return true;
+            };
+            let mut keep = HashSet::new();
+            let mut q = VecDeque::from([root]);
+            keep.insert(root);
+            while let Some(u) = q.pop_front() {
+                for &w in &self.adj[u] {
+                    if self.allocated.contains(&w) && keep.insert(w) {
+                        q.push_back(w);
+                    }
+                }
+            }
+            self.allocated = keep;
+            return true;
+        }
+        let path = self.path_to(idx);
+        if path.is_empty() {
+            return false;
+        }
+        if self.root.is_none() {
+            self.root = Some(idx);
+        }
+        self.allocated.extend(path);
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.allocated.clear();
+        self.root = self.fixed_start;
+        if let Some(s) = self.fixed_start {
+            self.allocated.insert(s);
+        }
+    }
+
+    /// Pontos gastos (o início da ascendência não conta).
+    pub fn points_used(&self) -> usize {
+        self.allocated
+            .iter()
+            .filter(|i| Some(**i) != self.fixed_start)
+            .count()
+    }
+
+    pub fn render(&self, th: &Theme, hover: Option<usize>, path_preview: &[usize]) -> impl IntoElement {
+        let (vw0, vh0) = self.view_size((1600.0, 1000.0));
+        let scale = self.scale_for(vw0, vh0);
+        let (panx, pany) = self.pan;
+        let image = self.image.clone();
+        let (iw, ih) = (self.img_w * scale, self.img_h * scale);
+        let layout = self.layout.clone();
+
+        let preview: HashSet<usize> = path_preview.iter().copied().collect();
+        // Marcadores: (x, y, raio, cor, espessura)
+        let faint = hsla(0.0, 0.0, 1.0, 0.16);
+        let named = hsla(0.12, 0.75, 0.6, 0.85);
+        let alloc_col = th.ok;
+        let prev_col = hsla(0.36, 0.72, 0.55, 0.9);
+        let hover_col = th.focus;
+        let show_faint = scale * 4.0 >= 3.0;
+        let mut rings: Vec<(f32, f32, f32, Hsla, f32)> = Vec::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            let x = n.x * scale + panx;
+            let y = n.y * scale + pany;
+            let r = Self::marker_radius(n, scale);
+            let (col, w) = if self.allocated.contains(&i) {
+                (alloc_col, 2.0)
+            } else if preview.contains(&i) {
+                (prev_col, 2.0)
+            } else if n.name.is_some() {
+                (named, 1.5)
+            } else if show_faint {
+                (faint, 1.0)
+            } else {
+                continue;
+            };
+            rings.push((x, y, r, col, w));
+        }
+        if let Some(h) = hover.and_then(|h| self.nodes.get(h)) {
+            let r = Self::marker_radius(h, scale) + 3.0;
+            rings.push((h.x * scale + panx, h.y * scale + pany, r, hover_col, 2.0));
+        }
+        // Ligações alocadas / pré-visualizadas, a seguir a curva do planner.
+        let mut lines: Vec<(Arc<[(f32, f32)]>, bool)> = Vec::new();
+        if self.draw_edges {
+            for (a, b, pts) in &self.edges {
+                let al = self.allocated.contains(a) && self.allocated.contains(b);
+                let pv = (preview.contains(a) || preview.contains(b))
+                    && (preview.contains(a) || self.allocated.contains(a))
+                    && (preview.contains(b) || self.allocated.contains(b));
+                if al || pv {
+                    lines.push((pts.clone(), al));
+                }
+            }
+        }
+
+        let scene = canvas(
+            move |_b, _w, _a| {},
+            move |bounds, _s, window, _a| {
+                let o = bounds.origin;
+                let vw = f32::from(bounds.size.width);
+                let vh = f32::from(bounds.size.height);
+                if let Ok(mut l) = layout.lock() {
+                    *l = Layout {
+                        origin_x: f32::from(o.x),
+                        origin_y: f32::from(o.y),
+                        view_w: vw,
+                        view_h: vh,
+                    };
+                }
+                let b = Bounds::new(point(o.x + px(panx), o.y + px(pany)), size(px(iw), px(ih)));
+                let _ = window.paint_image(b, b, Corners::all(px(0.0)), image.clone(), 0, false);
+
+                let m = 32.0_f32;
+                let vis = |x: f32, y: f32| x >= -m && x <= vw + m && y >= -m && y <= vh + m;
+                let mut pb_a = PathBuilder::stroke(px(2.5));
+                let mut pb_p = PathBuilder::stroke(px(2.0));
+                let mut any_a = false;
+                let mut any_p = false;
+                for (pts, al) in &lines {
+                    let pb = if *al { &mut pb_a } else { &mut pb_p };
+                    for (i, (x, y)) in pts.iter().enumerate() {
+                        let p = point(o.x + px(x * scale + panx), o.y + px(y * scale + pany));
+                        if i == 0 {
+                            pb.move_to(p);
+                        } else {
+                            pb.line_to(p);
+                        }
+                    }
+                    if *al {
+                        any_a = true;
+                    } else {
+                        any_p = true;
+                    }
+                }
+                if any_a {
+                    if let Ok(p) = pb_a.build() {
+                        window.paint_path(p, alloc_col);
+                    }
+                }
+                if any_p {
+                    if let Ok(p) = pb_p.build() {
+                        window.paint_path(p, prev_col);
+                    }
+                }
+                for (x, y, r, col, w) in &rings {
+                    if !vis(*x, *y) {
+                        continue;
+                    }
+                    let seg = if *r < 8.0 { 12 } else { 24 };
+                    let mut pb = PathBuilder::stroke(px(*w));
+                    for i in 0..=seg {
+                        let a = (i as f32 / seg as f32) * std::f32::consts::TAU;
+                        let p = point(o.x + px(x + r * a.cos()), o.y + px(y + r * a.sin()));
+                        if i == 0 {
+                            pb.move_to(p);
+                        } else {
+                            pb.line_to(p);
+                        }
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, *col);
+                    }
+                }
+            },
+        )
+        .size_full();
+
+        div()
+            .id("alt-tree")
+            .size_full()
+            .overflow_hidden()
+            .bg(hsla(220.0 / 360.0, 0.18, 0.07, 1.0))
+            .child(scene)
+    }
+}
+
+impl AltTree {
+    /// Lê `preview.json`, o grafo e as imagens. Pesado (descodifica JPEGs):
+    /// chamar fora da thread da UI.
+    pub fn load() -> Result<Self, String> {
+        let dir = assets_dir().ok_or_else(|| ui::t("Tree preview data not found (assets/tree-1.0-preview).").to_string())?;
+        let spec: PreviewSpec = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("preview.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("preview.json: {e}"))?;
+        let graph: GraphFile = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(&spec.main.graph)).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("{}: {e}", spec.main.graph))?;
+
+        // --- árvore principal ---
+        let red: HashSet<usize> = graph.targets.iter().copied().collect();
+        let mut degree = vec![0u8; graph.nodes.len()];
+        for (a, b, _) in &graph.edges {
+            if let Some(d) = degree.get_mut(*a) {
+                *d = d.saturating_add(1);
+            }
+            if let Some(d) = degree.get_mut(*b) {
+                *d = d.saturating_add(1);
+            }
+        }
+        let nodes: Vec<AltNode> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, &[x, y, r])| AltNode {
+                x,
+                y,
+                // Anel um pouco por fora da moldura da arte (≈1.6× o raio do planner).
+                r: r * 1.6 + 2.0,
+                look: NodeLook::Planner {
+                    radius: r as u8,
+                    red_marked: red.contains(&i),
+                    degree: degree[i],
+                },
+                name: None,
+                stats: Vec::new(),
+                choices: Vec::new(),
+            })
+            .collect();
+        let edges: Vec<(usize, usize, Arc<[(f32, f32)]>)> = graph
+            .edges
+            .iter()
+            .filter(|(a, b, _)| *a < nodes.len() && *b < nodes.len())
+            .map(|&(a, b, k)| {
+                let pts = arc_points((nodes[a].x, nodes[a].y), (nodes[b].x, nodes[b].y), k);
+                (a, b, Arc::from(pts))
+            })
+            .collect();
+        let edge_total = edges.len();
+        let main_unplaced = spec
+            .main
+            .known_unplaced
+            .into_iter()
+            .map(|g| (g.group, g.nodes))
+            .collect();
+        let mut layers = vec![AltLayer::new(
+            "main".into(),
+            "Main tree".into(),
+            decode_image(&dir.join(&spec.main.image))?,
+            nodes,
+            edges,
+            true,
+            None,
+            main_unplaced,
+        )];
+
+        // --- ascendências ---
+        for a in spec.ascendancies {
+            let nodes: Vec<AltNode> = a
+                .nodes
+                .into_iter()
+                .map(|n| AltNode {
+                    x: n.x,
+                    y: n.y,
+                    r: n.r,
+                    look: match n.kind.as_str() {
+                        "start" => NodeLook::AscStart,
+                        "notable" => NodeLook::AscNotable,
+                        _ => NodeLook::AscSmall,
+                    },
+                    name: n.name,
+                    stats: n.stats,
+                    choices: n.choices,
+                })
+                .collect();
+            let edges = a
+                .edges
+                .iter()
+                .filter(|(x, y)| *x < nodes.len() && *y < nodes.len())
+                .map(|&(x, y)| {
+                    let pts: Arc<[(f32, f32)]> =
+                        Arc::from(vec![(nodes[x].x, nodes[x].y), (nodes[y].x, nodes[y].y)]);
+                    (x, y, pts)
+                })
+                .collect();
+            let unplaced = if a.unplaced.is_empty() {
+                Vec::new()
+            } else {
+                vec![(String::new(), a.unplaced)]
+            };
+            let start = (a.start < nodes.len()).then_some(a.start);
+            // Ligações das ascendências são curvas na arte e não temos a curva:
+            // não se desenham por cima (a alocação vê-se nos anéis dos nós).
+            layers.push(AltLayer::new(
+                a.id,
+                a.name,
+                decode_image(&dir.join(&a.image))?,
+                nodes,
+                edges,
+                false,
+                start,
+                unplaced,
+            ));
+        }
+        Ok(Self { layers, edge_total })
+    }
+}
+
+/// Descrição do aspeto de um nó para o hover (traduzida).
+pub fn look_label(look: NodeLook) -> String {
+    match look {
+        NodeLook::Planner { radius, red_marked, degree } => {
+            let base = match radius {
+                0..=4 => ui::t("Small node"),
+                5 | 6 => ui::t("Special node (inside a highlighted cluster)"),
+                7 => ui::t("Medium node"),
+                _ => ui::t("Large framed node"),
+            };
+            let mut s = base.to_string();
+            if radius >= 10 && degree <= 1 {
+                s.push_str(" · ");
+                s.push_str(ui::t("dead end (one connection)"));
+            }
+            if red_marked {
+                s.push_str(" · ");
+                s.push_str(ui::t("empty frame, marked in red on the planner"));
+            }
+            s
+        }
+        NodeLook::AscStart => ui::t("Ascendancy start").to_string(),
+        NodeLook::AscSmall => ui::t("Small node").to_string(),
+        NodeLook::AscNotable => ui::t("Notable").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_midpoint_matches_sagitta() {
+        // Corda horizontal de 100; k = 0.1 → sagita 10, lado de rot90(b-a) = +y.
+        let pts = arc_points((0.0, 0.0), (100.0, 0.0), 0.1);
+        let top = pts.iter().fold(f32::MIN, |m, p| m.max(p.1));
+        assert!((top - 10.0).abs() < 0.5, "{top}");
+        assert!(pts.iter().all(|p| p.1 >= -0.01));
+        assert!((pts[0].0).abs() < 0.01 && (pts.last().unwrap().0 - 100.0).abs() < 0.01);
+        // Semicírculo (k = 0.5) também fecha nos extremos.
+        let s = arc_points((0.0, 0.0), (0.0, 40.0), -0.5);
+        let e = *s.last().unwrap();
+        assert!(e.0.abs() < 0.01 && (e.1 - 40.0).abs() < 0.01);
+        assert_eq!(arc_points((0.0, 0.0), (5.0, 5.0), 0.0).len(), 2);
+    }
+
+    #[test]
+    fn real_data_loads_and_paths_work() {
+        if assets_dir().is_none() {
+            return; // sem assets no ambiente de teste
+        }
+        let t = AltTree::load().expect("load preview");
+        assert_eq!(t.layers[0].nodes.len(), 4201);
+        assert_eq!(t.edge_total, 5114);
+        let names: Vec<&str> = t.layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(names, ["main", "infiltrator", "knight"]);
+        // Knight: 14 nós + início, todos com nome.
+        let k = &t.layers[2];
+        assert_eq!(k.nodes.len(), 15);
+        assert_eq!(k.nodes.iter().filter(|n| n.name.is_some()).count(), 14);
+        let mut k2 = AltLayer::new(
+            "t".into(),
+            "t".into(),
+            (k.image.clone(), k.img_w, k.img_h),
+            k.nodes.clone(),
+            k.edges.clone(),
+            false,
+            Some(0),
+            Vec::new(),
+        );
+        // Oathsworn (10) fica a 4 passos do início.
+        assert_eq!(k2.path_to(10).len(), 4);
+        assert!(k2.click(10));
+        assert_eq!(k2.points_used(), 4);
+        // Tirar o Honourbound (7) desliga Empowered (9) e Oathsworn (10).
+        assert!(k2.click(7));
+        assert_eq!(k2.points_used(), 1);
+        assert!(!k2.click(0));
+    }
+}

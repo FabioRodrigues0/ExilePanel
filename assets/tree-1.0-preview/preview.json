@@ -1,0 +1,806 @@
+{
+ "version": "alternate_1_0",
+ "note": "Path of Exile 2 1.0 passive tree preview. Geometry from the 1.0 planner (unchanged since 2026-11-30). Node names are unknown unless listed. Not used by any calculation.",
+ "main": {
+  "graph": "graph.json",
+  "image": "main.jpg",
+  "known_unplaced": [
+   {
+    "group": "Shadow / traps / stealth",
+    "nodes": [
+     {
+      "name": "Prospero's Pact",
+      "stats": []
+     },
+     {
+      "name": "Shadewalk",
+      "stats": []
+     },
+     {
+      "name": "Specialty Sapper",
+      "stats": []
+     },
+     {
+      "name": "Engineering Enigma",
+      "stats": []
+     },
+     {
+      "name": "Catalytic Trigger",
+      "stats": []
+     },
+     {
+      "name": "Eye for Trouble",
+      "stats": []
+     },
+     {
+      "name": "Weak Points",
+      "stats": []
+     },
+     {
+      "name": "Assassinate",
+      "stats": []
+     },
+     {
+      "name": "Careful Planning",
+      "stats": []
+     },
+     {
+      "name": "Paralysed in Fear",
+      "stats": []
+     },
+     {
+      "name": "Oath of the Brotherhood",
+      "stats": []
+     },
+     {
+      "name": "Necrosectomy",
+      "stats": []
+     },
+     {
+      "name": "Trap Cooldown Recovery Rate (small)",
+      "stats": []
+     },
+     {
+      "name": "Trap Damage and Trap Cooldown Recovery Rate",
+      "stats": []
+     }
+    ]
+   },
+   {
+    "group": "Changed",
+    "nodes": [
+     {
+      "name": "Spellblade",
+      "stats": []
+     },
+     {
+      "name": "Frantic Reach",
+      "stats": []
+     },
+     {
+      "name": "Clever Construction",
+      "stats": []
+     },
+     {
+      "name": "Devastating Devices",
+      "stats": []
+     },
+     {
+      "name": "Dizzying Sweep",
+      "stats": []
+     },
+     {
+      "name": "Concussive Attack",
+      "stats": []
+     }
+    ]
+   },
+   {
+    "group": "Duelist / swords",
+    "nodes": [
+     {
+      "name": "Full Counter",
+      "stats": []
+     },
+     {
+      "name": "Greatsword",
+      "stats": []
+     },
+     {
+      "name": "Spirit of Daresso",
+      "stats": []
+     },
+     {
+      "name": "Readied Stance Damage",
+      "stats": []
+     },
+     {
+      "name": "Vastiri Storm",
+      "stats": []
+     },
+     {
+      "name": "Critical Armour Break",
+      "stats": []
+     },
+     {
+      "name": "Slicing Stance",
+      "stats": []
+     },
+     {
+      "name": "Aggravation Chance",
+      "stats": []
+     },
+     {
+      "name": "Reduced Readied Movement Penalty",
+      "stats": []
+     },
+     {
+      "name": "Dekhara Swiftness",
+      "stats": []
+     },
+     {
+      "name": "Ready to Strike",
+      "stats": []
+     },
+     {
+      "name": "Sand Disk Travel Distance",
+      "stats": []
+     },
+     {
+      "name": "Parry Debuff Duration",
+      "stats": []
+     },
+     {
+      "name": "Blade Capacitor",
+      "stats": []
+     },
+     {
+      "name": "Bringer of Blades",
+      "stats": []
+     },
+     {
+      "name": "For Battle",
+      "stats": []
+     },
+     {
+      "name": "For Justice",
+      "stats": []
+     },
+     {
+      "name": "For Honour",
+      "stats": []
+     },
+     {
+      "name": "Block and Parry Debuff Magnitude",
+      "stats": []
+     },
+     {
+      "name": "Combatant",
+      "stats": []
+     },
+     {
+      "name": "Effortless Grace",
+      "stats": []
+     },
+     {
+      "name": "Armed to the Teeth",
+      "stats": []
+     }
+    ]
+   },
+   {
+    "group": "Battle Dance",
+    "nodes": [
+     {
+      "name": "Battle Dance",
+      "stats": [
+       "35% increased Attack Damage while moving",
+       "5% increased Movement Speed Penalty from using Skills while moving"
+      ]
+     }
+    ]
+   },
+   {
+    "group": "Totems / ancestral and others",
+    "nodes": [
+     {
+      "name": "Valako's Tempest",
+      "stats": []
+     },
+     {
+      "name": "Tasalio's Torrent",
+      "stats": []
+     },
+     {
+      "name": "Ancestral Boon",
+      "stats": []
+     },
+     {
+      "name": "Hinekora's Fury",
+      "stats": []
+     },
+     {
+      "name": "Tukohama's Fury",
+      "stats": []
+     },
+     {
+      "name": "Hinekora's Protection",
+      "stats": []
+     },
+     {
+      "name": "Ancestral Blockade",
+      "stats": []
+     },
+     {
+      "name": "Kitava's Voracity",
+      "stats": []
+     },
+     {
+      "name": "Ramako's Solstice",
+      "stats": []
+     },
+     {
+      "name": "Excruciation",
+      "stats": []
+     },
+     {
+      "name": "Thrill of the Hunt",
+      "stats": []
+     },
+     {
+      "name": "Practised Hunter",
+      "stats": []
+     },
+     {
+      "name": "Withering Disintegration",
+      "stats": []
+     },
+     {
+      "name": "Tawhoa's Overgrowth",
+      "stats": []
+     },
+     {
+      "name": "Cataclysm",
+      "stats": []
+     },
+     {
+      "name": "Spring Forest",
+      "stats": []
+     },
+     {
+      "name": "Shattering Claws",
+      "stats": []
+     },
+     {
+      "name": "Embrace Darkness",
+      "stats": []
+     }
+    ]
+   }
+  ],
+  "hypotheses": [
+   "Shadow and Monk share the starting area and may exit either way; lower side looks like evasion/energy shield; upper green Shadow nodes are not the Monk skill speed/attack damage ones, chaos and/or attack/skill speed more likely than projectiles (2026-11-30, unconfirmed, not drawn)."
+  ]
+ },
+ "ascendancies": [
+  {
+   "id": "infiltrator",
+   "name": "Infiltrator",
+   "image": "infiltrator.jpg",
+   "width": 1505,
+   "height": 1500,
+   "start": 0,
+   "nodes": [
+    {
+     "x": 1280,
+     "y": 425,
+     "r": 14,
+     "kind": "start"
+    },
+    {
+     "x": 409,
+     "y": 254,
+     "r": 32,
+     "kind": "notable"
+    },
+    {
+     "x": 542,
+     "y": 181,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 660,
+     "y": 254,
+     "r": 32,
+     "kind": "notable"
+    },
+    {
+     "x": 755,
+     "y": 137,
+     "r": 32,
+     "kind": "notable"
+    },
+    {
+     "x": 877,
+     "y": 252,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 975,
+     "y": 193,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 1100,
+     "y": 400,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 1100,
+     "y": 515,
+     "r": 32,
+     "kind": "notable"
+    },
+    {
+     "x": 1055,
+     "y": 988,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 1153,
+     "y": 1045,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 1252,
+     "y": 1100,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 917,
+     "y": 1112,
+     "r": 32,
+     "kind": "notable",
+     "name": "Target: Maligaro's Workshop",
+     "stats": [
+      "Impales inflicted are Spectral",
+      "Chaos area damage dealt when Extracting Impales inflicts Neurotoxin"
+     ]
+    },
+    {
+     "x": 1015,
+     "y": 1172,
+     "r": 32,
+     "kind": "notable",
+     "name": "Target: The Lord's Labyrinth",
+     "stats": [
+      "Grants Skill: Dart Traps",
+      "Trigger Dart Traps when one of your Hazards detonate"
+     ]
+    },
+    {
+     "x": 1118,
+     "y": 1230,
+     "r": 32,
+     "kind": "notable",
+     "name": "Target: Cadigan's Forge",
+     "stats": [
+      "+1 to maximum Runic Ward per 5 Armour and Evasion on Equipped Body Armour",
+      "+2 to maximum Runic Ward per 5 Energy Shield on Equipped Body Armour",
+      "Chosen Skill has 100% increased Runic Ward Cost Efficiency and no Reservation"
+     ],
+     "choices": [
+      [
+       "Grants Skill: Leylines"
+      ],
+      [
+       "Grants Skill: Remnants of Kalguur"
+      ],
+      [
+       "Grants Skill: Conductive Runes"
+      ],
+      [
+       "Grants Skill: Fragments Of The Past"
+      ]
+     ]
+    },
+    {
+     "x": 716,
+     "y": 1216,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 810,
+     "y": 1270,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 913,
+     "y": 1328,
+     "r": 20,
+     "kind": "small"
+    },
+    {
+     "x": 277,
+     "y": 993,
+     "r": 32,
+     "kind": "notable",
+     "name": "The Grand Heist",
+     "stats": [],
+     "choices": [
+      [
+       "Grants Item: Maligaro's Perfection"
+      ],
+      [
+       "Grants Skill: Izaro's Prototype"
+      ],
+      [
+       "Grants Skill: Cadigan's Masterwork"
+      ]
+     ]
+    }
+   ],
+   "edges": [
+    [
+     0,
+     6
+    ],
+    [
+     6,
+     4
+    ],
+    [
+     4,
+     2
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     0,
+     5
+    ],
+    [
+     5,
+     3
+    ],
+    [
+     0,
+     7
+    ],
+    [
+     7,
+     8
+    ],
+    [
+     0,
+     9
+    ],
+    [
+     9,
+     12
+    ],
+    [
+     12,
+     15
+    ],
+    [
+     15,
+     18
+    ],
+    [
+     0,
+     10
+    ],
+    [
+     10,
+     13
+    ],
+    [
+     13,
+     16
+    ],
+    [
+     16,
+     18
+    ],
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     14
+    ],
+    [
+     14,
+     17
+    ],
+    [
+     17,
+     18
+    ]
+   ],
+   "unplaced": [
+    {
+     "name": "Expert Planning",
+     "stats": [
+      "30% increased Cooldown Recovery Rate",
+      "Non-Instant Skills have +1 Cooldown Use"
+     ]
+    },
+    {
+     "name": "Stolen Sight",
+     "stats": [
+      "Enemies Blinded by you have 30% reduced Critical Hit Chance",
+      "You have Stolen Sight while a Blinded enemy is in your Presence",
+      "Stolen Sight: +20% more Accuracy Rating, +20% more Evasion Rating, +30% increased Critical Hit Chance"
+     ]
+    },
+    {
+     "name": "Perfect Crime",
+     "stats": [
+      "Grants Skill: Scapegoat",
+      "20% of Damage from Hits is taken from your nearest Shade's Life before you"
+     ]
+    }
+   ],
+   "source": "Infiltrator reveal, 2026-12-02. Only confirmed positions are named."
+  },
+  {
+   "id": "knight",
+   "name": "Knight",
+   "image": "knight.jpg",
+   "width": 820,
+   "height": 1201,
+   "start": 0,
+   "nodes": [
+    {
+     "x": 528,
+     "y": 1152,
+     "r": 14,
+     "kind": "start"
+    },
+    {
+     "x": 151,
+     "y": 432,
+     "r": 32,
+     "kind": "notable",
+     "name": "Lead the Crusade",
+     "stats": [],
+     "choices": [
+      [
+       "15% more Damage while a single Rare or Unique enemy is in your Presence",
+       "15% less Damage taken while Surrounded"
+      ],
+      [
+       "15% more Damage while Surrounded",
+       "15% less Damage taken while a single Rare or Unique enemy is in your Presence"
+      ]
+     ]
+    },
+    {
+     "x": 151,
+     "y": 548,
+     "r": 20,
+     "kind": "small",
+     "name": "Glory Generation",
+     "stats": [
+      "Skills which require Glory generate 1 Glory every 2 seconds"
+     ]
+    },
+    {
+     "x": 105,
+     "y": 670,
+     "r": 32,
+     "kind": "notable",
+     "name": "Glorious Entrance",
+     "stats": [
+      "Grants Skill: Liberator's Chariot"
+     ]
+    },
+    {
+     "x": 105,
+     "y": 876,
+     "r": 20,
+     "kind": "small",
+     "name": "Glory Generation",
+     "stats": [
+      "Skills which require Glory generate 1 Glory every 2 seconds"
+     ]
+    },
+    {
+     "x": 210,
+     "y": 670,
+     "r": 32,
+     "kind": "notable",
+     "name": "Bannerlord",
+     "stats": [],
+     "choices": [
+      [
+       "Grants Skill: Maraketh Standard"
+      ],
+      [
+       "Grants Skill: Karui Standard"
+      ],
+      [
+       "Grants Skill: Vaal Standard"
+      ],
+      [
+       "Grants Skill: Ezomyte Standard"
+      ],
+      [
+       "Grants Skill: Kalguuran Standard"
+      ]
+     ]
+    },
+    {
+     "x": 210,
+     "y": 876,
+     "r": 20,
+     "kind": "small",
+     "name": "Banner Duration",
+     "stats": [
+      "Banner Skills have 25% increased Duration"
+     ]
+    },
+    {
+     "x": 308,
+     "y": 373,
+     "r": 32,
+     "kind": "notable",
+     "name": "Honourbound",
+     "stats": [
+      "Grants Skill: Honourbound Blade",
+      "Gain 5 Valour every 2 seconds while a Rare or Unique monster is in your Presence",
+      "Gain 5 Valour per 10 Glory consumed"
+     ]
+    },
+    {
+     "x": 309,
+     "y": 785,
+     "r": 20,
+     "kind": "small",
+     "name": "Armour and Evasion",
+     "stats": [
+      "15% increased Armour and Evasion Rating"
+     ]
+    },
+    {
+     "x": 464,
+     "y": 283,
+     "r": 20,
+     "kind": "small",
+     "name": "Empowered Attack Damage",
+     "stats": [
+      "Empowered Attacks deal 20% increased Damage"
+     ]
+    },
+    {
+     "x": 616,
+     "y": 194,
+     "r": 32,
+     "kind": "notable",
+     "name": "Oathsworn",
+     "stats": [
+      "When you become Honourbound, gain a random non-damaging Shrine buff for 20 seconds"
+     ]
+    },
+    {
+     "x": 401,
+     "y": 833,
+     "r": 20,
+     "kind": "small",
+     "name": "Companion Damage",
+     "stats": [
+      "Companions deal 15% increased Damage"
+     ]
+    },
+    {
+     "x": 484,
+     "y": 790,
+     "r": 32,
+     "kind": "notable",
+     "name": "Esteemed Mentor",
+     "stats": [
+      "Grants Skill: Summon Squire"
+     ]
+    },
+    {
+     "x": 572,
+     "y": 790,
+     "r": 32,
+     "kind": "notable",
+     "name": "Righteous Bastion",
+     "stats": [
+      "Gain Guard for 4 seconds equal to 25% of Damage Blocked"
+     ]
+    },
+    {
+     "x": 654,
+     "y": 834,
+     "r": 20,
+     "kind": "small",
+     "name": "Block",
+     "stats": [
+      "8% increased Block chance"
+     ]
+    }
+   ],
+   "edges": [
+    [
+     0,
+     4
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     3,
+     2
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     0,
+     6
+    ],
+    [
+     6,
+     5
+    ],
+    [
+     5,
+     2
+    ],
+    [
+     0,
+     8
+    ],
+    [
+     8,
+     7
+    ],
+    [
+     7,
+     9
+    ],
+    [
+     9,
+     10
+    ],
+    [
+     0,
+     11
+    ],
+    [
+     11,
+     12
+    ],
+    [
+     0,
+     14
+    ],
+    [
+     14,
+     13
+    ]
+   ],
+   "unplaced": [],
+   "source": "Knight ascendancy reveal: all 14 nodes, positions traced from the tooltip lines."
+  }
+ ]
+}
