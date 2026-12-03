@@ -12,6 +12,7 @@ use core::build_view::{GemGroup, GemView};
 use core::calc::{skills::SkillOut, CalcResult};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, SharedString};
 use std::collections::HashMap;
+use std::sync::Arc;
 use ui::theme::Theme;
 use crate::overview_screen::breakdown_rows;
 use ui::{stat_columns, stat_headline, stat_table, Select, TableRow, SelectEvent, SelectOption, StatColumn, StatLine, FONT};
@@ -69,6 +70,7 @@ fn strip_support(name: &str) -> String {
 /// tags, nível/qualidade, custo/cooldown/crítico, requisito, e as linhas de
 /// stat azuis/coloridas por tipo de dano. Dados lidos da BD de game-data uma vez
 /// (em `load`, quando o hover abre), sem cálculo em runtime.
+#[derive(Clone)]
 pub(crate) struct GemTip {
     name: String,
     level: i64,
@@ -81,9 +83,42 @@ pub(crate) struct GemTip {
     description: Option<String>,
     props: Vec<[String; 2]>,
     lines: Vec<String>,
+    /// Quanto esta support aumenta a skill (contribuição da escolhida ou delta
+    /// da candidata). `None` = só a caixa da gem.
+    contrib: Option<GemTipContrib>,
+}
+
+/// Bloco de efeito na skill no fim do hover da gem.
+#[derive(Clone)]
+pub(crate) struct GemTipContrib {
+    pub header: String,
+    pub state: ui::ContribState,
+}
+
+thread_local! {
+    /// Dados da gem por (jogo, nome, nível): o preview do dropdown é desenhado
+    /// a cada render do Select, não pode abrir a BD de game-data de cada vez.
+    static GEM_TIP_CACHE: std::cell::RefCell<HashMap<(String, String, i64), GemTip>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 impl GemTip {
+    /// Como `load`, mas com cache (para hovers desenhados em cada frame).
+    fn cached(game: &str, name: &str, level: i64, support: bool) -> Self {
+        let key = (game.to_string(), name.to_string(), level);
+        if let Some(t) = GEM_TIP_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+            return t;
+        }
+        let t = Self::load(game.to_string(), name.to_string(), level, 0, support, false);
+        GEM_TIP_CACHE.with(|c| c.borrow_mut().insert(key, t.clone()));
+        t
+    }
+
+    fn with_contrib(mut self, contrib: Option<GemTipContrib>) -> Self {
+        self.contrib = contrib;
+        self
+    }
+
     fn load(game: String, name: String, level: i64, quality: i64, support: bool, corrupted: bool) -> Self {
         let mut g = GemTip {
             name,
@@ -97,6 +132,7 @@ impl GemTip {
             description: None,
             props: Vec::new(),
             lines: Vec::new(),
+            contrib: None,
         };
         if let Ok(db) = core::db::open_file(crate::auth::game_db_path()) {
             let tip = crate::perf::time("gems.gem_tip_for", || {
@@ -141,6 +177,12 @@ fn line_color(th: &Theme, text: &str) -> gpui::Hsla {
 
 impl gpui::Render for GemTip {
     fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.element()
+    }
+}
+
+impl GemTip {
+    fn element(&self) -> AnyElement {
         use gpui::{linear_color_stop, linear_gradient, rgb};
         let th = Theme::by_name(&crate::auth::theme_name());
         let gem = 0x1ba29bu32; // verde-água das gems
@@ -273,6 +315,17 @@ impl gpui::Render for GemTip {
             }
         }
 
+        // Quanto a support aumenta a skill.
+        if let Some(c) = &self.contrib {
+            body = body.child(sep(gem));
+            body = body.child(
+                div()
+                    .w_full()
+                    .text_left()
+                    .child(ui::contrib_block(&th, &c.header, &c.state)),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -283,7 +336,49 @@ impl gpui::Render for GemTip {
             .font_family(FONT)
             .child(header)
             .child(body)
+            .into_any_element()
     }
+}
+
+/// Tooltip vazio (o gpui exige uma vista): usado quando o hover não se deve
+/// sobrepor a um menu aberto.
+struct NoTip;
+
+impl gpui::Render for NoTip {
+    fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Contribuição de uma candidata (delta da métrica de dano da skill).
+fn cand_contrib(c: &SupportCandView) -> ui::ContribState {
+    let base = if c.pct.abs() > 1e-9 { c.delta / c.pct * 100.0 } else { 0.0 };
+    ui::ContribState::Ready(vec![ui::ContribEntry {
+        stat: "DPS".into(),
+        base,
+        delta: c.delta,
+        pct: c.pct,
+    }])
+}
+
+/// Nível com que uma candidata entra no grupo (igual ao aplicado ao escolher).
+fn cand_level(c: &SupportCandView, main_lvl: i64) -> i64 {
+    main_lvl.min(c.natural_max_level.max(1)).max(1)
+}
+
+/// Contribuição da support já escolhida, limitada às primeiras linhas.
+fn own_contrib(info: Option<&SupportRowInfo>) -> Option<GemTipContrib> {
+    let state = match info.and_then(|i| i.own.clone())? {
+        ui::ContribState::Ready(mut e) => {
+            e.truncate(8);
+            ui::ContribState::Ready(e)
+        }
+        other => other,
+    };
+    Some(GemTipContrib {
+        header: ui::t("This support gives the skill:").to_string(),
+        state,
+    })
 }
 
 /// Envolve um elemento com o tooltip da gem. Precisa de `id` único (o tooltip
@@ -298,13 +393,35 @@ fn with_gem_tip(
     quality: i64,
     support: bool,
     corrupted: bool,
+    contrib: Option<GemTipContrib>,
+) -> AnyElement {
+    with_gem_tip_unless(id, el, game, name, level, quality, support, corrupted, contrib, None)
+}
+
+/// Como `with_gem_tip`; com `hide_if_open`, o hover não aparece enquanto esse
+/// Select tem o menu aberto (não tapa as opções).
+fn with_gem_tip_unless(
+    id: String,
+    el: AnyElement,
+    game: String,
+    name: String,
+    level: i64,
+    quality: i64,
+    support: bool,
+    corrupted: bool,
+    contrib: Option<GemTipContrib>,
+    hide_if_open: Option<Entity<Select>>,
 ) -> AnyElement {
     div()
         .id(SharedString::from(id))
         .child(el)
         .tooltip(move |_w, app| {
-            let (g, name) = (game.clone(), name.clone());
-            app.new(|_| GemTip::load(g, name, level, quality, support, corrupted)).into()
+            if hide_if_open.as_ref().is_some_and(|s| s.read(app).is_open()) {
+                return app.new(|_| NoTip).into();
+            }
+            let (g, name, c) = (game.clone(), name.clone(), contrib.clone());
+            app.new(|_| GemTip::load(g, name, level, quality, support, corrupted).with_contrib(c))
+                .into()
         })
         .into_any_element()
 }
@@ -1038,6 +1155,55 @@ fn ensure_swap_scan(
     );
 }
 
+/// Preview do menu de troca: caixa da candidata em hover (com o delta contra a
+/// support actual) ao lado dos deltas calculados em fundo.
+fn wire_gem_swap_preview(
+    host: &Entity<ExileApp>,
+    sel: &Entity<Select>,
+    scope: String,
+    cands: Arc<Vec<SupportCandView>>,
+    main_lvl: i64,
+    cx: &mut gpui::App,
+) {
+    let host_cb = host.clone();
+    let game = crate::auth::game();
+    sel.update(cx, |s, cx| {
+        s.set_option_preview(
+            host,
+            Arc::new(move |option_id, app| {
+                let tip = cands.iter().find(|c| c.granted_effect_id == option_id).map(|c| {
+                    GemTip::cached(&game, &c.name, cand_level(c, main_lvl), true)
+                        .with_contrib(Some(GemTipContrib {
+                            header: ui::t("Against the current support:").to_string(),
+                            state: cand_contrib(c),
+                        }))
+                        .element()
+                });
+                let a = host_cb.read(app);
+                let deltas = a.select_preview_element(
+                    core::select_preview::PreviewContext::GemSwap,
+                    &scope,
+                    option_id,
+                    &a.theme,
+                );
+                if tip.is_none() && deltas.is_none() {
+                    return None;
+                }
+                Some(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .children(tip)
+                        .children(deltas)
+                        .into_any_element(),
+                )
+            }),
+            cx,
+        );
+    });
+}
+
 /// Sync dos `ui::Select` de troca de support (um por posição no card seleccionado).
 pub(crate) fn sync_support_swap_selects(
     app: &mut ExileApp,
@@ -1109,6 +1275,15 @@ pub(crate) fn sync_support_swap_selects(
             _ => (sup.name.clone(), Vec::new()),
         };
         let cur_name = sup.name.clone();
+        // Candidatas desta posição (para a caixa da gem no hover do menu).
+        let swap_cands: Arc<Vec<SupportCandView>> = Arc::new(match cand {
+            SupportCandState::Scanning { mode, list, .. } | SupportCandState::Ready { mode, list }
+                if swap_mode_matches(mode, sup.group, sup.position) =>
+            {
+                list.clone()
+            }
+            _ => Vec::new(),
+        });
 
         if let Some(sel) = app.support_swap_selects.get(&key).cloned() {
             sel.update(cx, |s, cx| {
@@ -1119,13 +1294,7 @@ pub(crate) fn sync_support_swap_selects(
                 // progresso — set_selected("") só fecha se o id mudar.
                 s.set_selected("", cx);
             });
-            crate::select_preview_ui::wire_select_preview(
-                &host,
-                &sel,
-                core::select_preview::PreviewContext::GemSwap,
-                key.clone(),
-                cx,
-            );
+            wire_gem_swap_preview(&host, &sel, key.clone(), swap_cands.clone(), main_lvl, cx);
         } else {
             let sel = Select::new(cx);
             let group = sup.group;
@@ -1138,13 +1307,7 @@ pub(crate) fn sync_support_swap_selects(
                 s.set_options(opts, cx);
                 s.set_selected("", cx);
             });
-            crate::select_preview_ui::wire_select_preview(
-                &host,
-                &sel,
-                core::select_preview::PreviewContext::GemSwap,
-                scope.clone(),
-                cx,
-            );
+            wire_gem_swap_preview(&host, &sel, scope.clone(), swap_cands.clone(), main_lvl, cx);
             cx.subscribe(&sel, move |app, _sel, ev, cx| {
                 match ev {
                     SelectEvent::Changed(geid) => {
@@ -1340,7 +1503,8 @@ fn edit_panel(
         // Nome na cor do atributo (STR/DEX/INT, dos dados da gem); o select
         // de troca ocupa ~1/3 e o delta fica no fim da linha.
         let color = attr_color(th, s.granted_effect_id.as_ref().and_then(|g| colors.get(g)).copied());
-        row = row.child(
+        let sel = swap_selects.get(&key).cloned();
+        let mut named = div().flex().items_center().gap_2().child(
             div()
                 .w(px(10.0))
                 .h(px(10.0))
@@ -1348,20 +1512,33 @@ fn edit_panel(
                 .rounded_full()
                 .bg(color),
         );
-        if let Some(sel) = swap_selects.get(&key).cloned() {
-            row = row.child(div().w_1_3().min_w(px(140.0)).flex_none().text_color(color).child(sel));
-        } else {
-            row = row.child(
+        named = match &sel {
+            Some(sel) => named.child(div().flex_1().text_color(color).child(sel.clone())),
+            None => named.child(
                 div()
-                    .w_1_3()
-                    .min_w(px(140.0))
-                    .flex_none()
+                    .flex_1()
                     .text_color(color)
                     .font_family(FONT)
                     .text_size(px(12.0))
                     .child(SharedString::from(s.name.clone())),
-            );
-        }
+            ),
+        };
+        // Hover: caixa da gem + quanto esta support dá à skill (escondido com
+        // o menu de troca aberto, para não tapar as opções).
+        row = row.child(
+            div().w_1_3().min_w(px(160.0)).flex_none().child(with_gem_tip_unless(
+                format!("gem-sup-tip-{group}-{pos}"),
+                named.into_any_element(),
+                game.to_string(),
+                s.name.clone(),
+                s.level,
+                s.quality,
+                true,
+                s.corrupted,
+                own_contrib(row_info.get(&key)),
+                sel,
+            )),
+        );
         // Delta e Remover logo a seguir ao select (não empurrados p/ o fim).
         row = row.child(support_delta_el(th, row_info.get(&key)));
         row = row.child(action_btn(
@@ -1464,7 +1641,7 @@ fn edit_panel(
 fn cand_row(
     th: &Theme,
     cx: &mut Context<ExileApp>,
-    _game: &str,
+    game: &str,
     group: i64,
     mode: &SupportCandMode,
     c: &SupportCandView,
@@ -1480,10 +1657,24 @@ fn cand_row(
     };
     let name = c.name.clone();
     let geid = c.granted_effect_id.clone();
-    let level = main_lvl.min(c.natural_max_level.max(1));
+    let level = cand_level(c, main_lvl);
     let mode = mode.clone();
+    let tip_contrib = GemTipContrib {
+        header: match &mode {
+            SupportCandMode::Add { .. } => ui::t("Adding it gives the skill:").to_string(),
+            SupportCandMode::Swap { .. } => ui::t("Against the current support:").to_string(),
+        },
+        state: cand_contrib(c),
+    };
+    let tip_game = game.to_string();
+    let tip_name = name.clone();
     div()
         .id(SharedString::from(format!("gem-cand-{group}-{i}")))
+        .tooltip(move |_w, app| {
+            let t = GemTip::cached(&tip_game, &tip_name, level, true)
+                .with_contrib(Some(tip_contrib.clone()));
+            app.new(|_| t).into()
+        })
         .flex()
         .items_center()
         .gap_2()
@@ -1620,6 +1811,7 @@ pub fn render(
                 qual,
                 false,
                 main.corrupted,
+                None,
             ))
             .child(
                 div()
@@ -1779,6 +1971,7 @@ pub fn render(
                     s.quality,
                     true,
                     s.corrupted,
+                    None,
                 );
                 let spos = s.position;
                 let main_c = main_owned.clone();

@@ -579,5 +579,8 @@
  "same as the current tree (identical cluster)": "same as the current tree (identical cluster)",
  "{} named from identical clusters of the current tree (blue ring)": "{} named from identical clusters of the current tree (blue ring)",
  "jewel socket in the current tree at this spot, with the same links (the 1.0 art does not show sockets apart)": "jewel socket in the current tree at this spot, with the same links (the 1.0 art does not show sockets apart)",
- "{} jewel sockets (green diamond)": "{} jewel sockets (green diamond)"
+ "{} jewel sockets (green diamond)": "{} jewel sockets (green diamond)",
+ "This support gives the skill:": "This support gives the skill:",
+ "Adding it gives the skill:": "Adding it gives the skill:",
+ "Against the current support:": "Against the current support:"
 }
