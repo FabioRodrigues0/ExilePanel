@@ -3,11 +3,11 @@
 //! ESTRUTURA (de cima p/ baixo), inspirada no painel do PoB Redux:
 //!   1. Header       — nome/nível/classe + DPS grande da skill principal + badge.
 //!   2. OFENSIVA     — hit + dano por tipo da skill principal (se disponível).
-//!   3. Stat row     — Effective HP · Life · Energy Shield · Mana (4 tiles).
-//!   4. Resistências — Fire/Cold/Lightning/Chaos (vermelho se abaixo do cap).
-//!   5. GEAR         — boneco de equipamento (reutilizado do ecrã Items).
-//!   6. SKILLS       — lista de skills; só a principal mostra o dano (clicável).
-//!   7. DEFESAS      — armour/evasion/block/supress/etc (mitigação).
+//!   3. DEFESAS      — tudo o que é defensivo junto, por grupos:
+//!        Effective Hit Pool + Max Hit por tipo · pools (Life/ES/Mana/Ward/
+//!        Spirit) · resistências · mitigação (armour/evasion/block/...).
+//!   4. EQUIPAMENTO | SKILLS — boneco (reutilizado do ecrã Items) e, ao lado,
+//!        a lista de skills (só a principal mostra o dano; clicável).
 //!
 //! `render` é PURO: recebe `gear` e `skills_card` já construídos (interativos,
 //! vêm do main.rs onde há `cx`). As funções de card deste ficheiro NÃO usam `cx`
@@ -138,25 +138,36 @@ pub fn render(
     if let Some(off) = offensive_card(th, r, main_group) {
         root = root.child(off);
     }
-    root = root.child(top_stat_row(th, r));
-    if let Some(res) = resist_row(th, r) {
-        root = root.child(res);
-    }
-
-    // GEAR (interativo, vem de fora): só as artes (boneco), numa moldura com
-    // o tamanho da grelha — não estica na horizontal.
-    root = root
-        .child(section_heading(th, ui::t("EQUIPMENT")))
-        .child(div().flex().items_start().child(inventory_card(th, gear)));
-
-    // SKILLS (interativo, vem de fora).
-    root = root
-        .child(section_heading(th, "SKILLS"))
-        .child(skills_card);
-
-    if let Some(def) = defences_card(th, r) {
+    if let Some(def) = defences_section(th, r) {
         root = root.child(section_heading(th, ui::t("DEFENCES"))).child(def);
     }
+
+    // EQUIPAMENTO (boneco, largura da grelha) e SKILLS lado a lado: a lista
+    // ocupa o espaço à direita do boneco; em janelas estreitas passa para baixo.
+    let gear_col = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_heading(th, ui::t("EQUIPMENT")))
+        .child(inventory_card(th, gear));
+    let skills_col = div()
+        .flex_1()
+        .min_w(px(300.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_heading(th, "SKILLS"))
+        .child(skills_card);
+    root = root.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_3()
+            .child(gear_col)
+            .child(skills_col),
+    );
 
     // Debug (screenshots sem input): `EXILEPANEL_DEBUG_STAT_TIP=<stat>` mostra
     // o tooltip de breakdown desse stat fixo no canto superior direito.
@@ -430,25 +441,91 @@ fn offensive_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> Option
     )
 }
 
-/// OLLAMA: fila de topo = Effective HP · Life · Energy Shield · Mana (4 tiles
-/// lado a lado, como no PoB Redux). Mostra só os que existem.
-fn top_stat_row(th: &Theme, r: &CalcResult) -> AnyElement {
-    let specs: &[(&str, &str, Hsla)] = &[
-        ("TotalEHP", ui::t("Effective HP"), th.fg_0),
-        ("Life", "Life", th.c_life),
-        ("EnergyShield", "Energy Shield", th.c_es),
-        ("Mana", "Mana", th.c_mana),
-    ];
-    let mut row = div().flex().flex_wrap().gap_2();
-    for (key, label, color) in specs {
-        if let Some(st) = r.stats.get(*key) {
-            row = row.child(stat_tile_bd(th, key, label, fmt_num(st.value), *color, Some(st)));
-        }
+/// Bloco DEFESAS: todas as stats defensivas juntas, por grupos (sem repetir
+/// números). `None` se o cálculo não tiver nenhuma.
+fn defences_section(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
+    let groups: Vec<(&str, AnyElement)> = [
+        (ui::t("Effective Hit Pool & Max Hit"), hit_pool_row(th, r)),
+        (ui::t("Pools"), pools_row(th, r)),
+        (ui::t("Resistances"), resist_row(th, r)),
+        (ui::t("Mitigation"), mitigation_row(th, r)),
+    ]
+    .into_iter()
+    .filter_map(|(label, row)| Some((label, row?)))
+    .collect();
+    if groups.is_empty() {
+        return None;
     }
-    row.into_any_element()
+    let mut col = div().flex().flex_col().gap_2();
+    for (label, row) in groups {
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(th.ramp_3)
+                        .font_family(FONT)
+                        .text_size(px(10.0))
+                        .child(label.to_string()),
+                )
+                .child(row),
+        );
+    }
+    Some(col.into_any_element())
 }
 
-/// OLLAMA: linha das 4 resistências. `None` se nenhuma existir.
+/// Effective Hit Pool + Max Hit por tipo (contra o inimigo da Configuração).
+/// Se Fire/Cold/Lightning forem iguais mostra um só "Elemental Max Hit".
+fn hit_pool_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
+    let v = |k: &str| r.stats.get(k).map(|s| s.value);
+    let same_ele = v("FireMaximumHitTaken").is_some()
+        && v("FireMaximumHitTaken") == v("ColdMaximumHitTaken")
+        && v("FireMaximumHitTaken") == v("LightningMaximumHitTaken");
+    let mut specs: Vec<(&str, &str, Hsla, bool)> = vec![
+        ("TotalEHP", ui::t("Effective Hit Pool"), th.fg_0, false),
+        ("PhysicalMaximumHitTaken", ui::t("Phys Max Hit"), th.ramp_1, false),
+    ];
+    if same_ele {
+        specs.push(("LightningMaximumHitTaken", ui::t("Elemental Max Hit"), th.c_lightning, false));
+    } else {
+        specs.push(("FireMaximumHitTaken", ui::t("Fire Max Hit"), th.c_fire, false));
+        specs.push(("ColdMaximumHitTaken", ui::t("Cold Max Hit"), th.c_cold, false));
+        specs.push(("LightningMaximumHitTaken", ui::t("Lightning Max Hit"), th.c_lightning, false));
+    }
+    specs.push(("ChaosMaximumHitTaken", ui::t("Chaos Max Hit"), th.c_chaos, false));
+    tiles_row(th, r, &specs)
+}
+
+/// Pools: Life · Energy Shield · Mana · Ward · Spirit.
+fn pools_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
+    let specs: &[(&str, &str, Hsla, bool)] = &[
+        ("Life", "Life", th.c_life, false),
+        ("EnergyShield", "Energy Shield", th.c_es, false),
+        ("Mana", "Mana", th.c_mana, false),
+        ("Ward", "Ward", th.c_magic, false),
+        ("Spirit", "Spirit", th.c_currency, false),
+    ];
+    tiles_row(th, r, specs)
+}
+
+/// Linha de tiles com breakdown, só com as stats que existem
+/// (`(chave, rótulo, cor, é percentagem)`).
+fn tiles_row(th: &Theme, r: &CalcResult, specs: &[(&str, &str, Hsla, bool)]) -> Option<AnyElement> {
+    let mut row = div().flex().flex_wrap().gap_2();
+    let mut has = false;
+    for (key, label, color, pct) in specs {
+        if let Some(st) = r.stats.get(*key) {
+            has = true;
+            let val = if *pct { format!("{}%", fmt_num(st.value)) } else { fmt_num(st.value) };
+            row = row.child(stat_tile_bd(th, key, label, val, *color, Some(st)));
+        }
+    }
+    has.then(|| row.into_any_element())
+}
+
+/// Linha das 4 resistências. `None` se nenhuma existir.
 fn resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     let specs: &[(&str, &str, &str, Hsla)] = &[
         ("Fire", "FireResist", "FireResistMax", th.c_fire),
@@ -477,33 +554,17 @@ fn resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     has.then(|| row.into_any_element())
 }
 
-/// OLLAMA: card de defesas (mitigação). NÃO repete Life/ES/Mana (esses estão
-/// no topo). `None` se nenhuma stat existir.
-fn defences_card(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
+/// Mitigação: armour, evasion, block, suppression, redução física.
+fn mitigation_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     let specs: &[(&str, &str, Hsla, bool)] = &[
         ("Armour", ui::t("Armour"), th.ramp_1, false),
         ("Evasion", ui::t("Evasion"), th.ok, false),
         ("Block", ui::t("Block"), th.c_rare, true),
         ("SpellBlock", ui::t("Spell block"), th.c_rare, true),
         ("SpellSuppressionChance", ui::t("Suppression"), th.c_magic, true),
-        ("Ward", "Ward", th.c_magic, false),
-        ("Spirit", "Spirit", th.c_currency, false),
         ("PhysicalDamageReduction", ui::t("Phys. red."), th.ramp_1, true),
     ];
-    let mut grid = div().flex().flex_wrap().gap_2();
-    let mut has = false;
-    for (key, label, color, is_pct) in specs {
-        if let Some(st) = r.stats.get(*key) {
-            has = true;
-            let val = if *is_pct {
-                format!("{}%", fmt_num(st.value))
-            } else {
-                fmt_num(st.value)
-            };
-            grid = grid.child(stat_tile_bd(th, key, label, val, *color, Some(st)));
-        }
-    }
-    has.then(|| grid.into_any_element())
+    tiles_row(th, r, specs)
 }
 
 /// Moldura do boneco de equipamento: largura = grelha (`flex_none`, não

@@ -11,6 +11,8 @@ use gpui::{div, prelude::*, px, AnyElement, AnyView, App, Hsla, SharedString, Wi
 use crate::theme::{Theme, FONT};
 
 /// Uma contribuição: `kind` = "BASE" | "INC" | "MORE" (outros mostram-se crus).
+/// "VAL" = passo de um cálculo (ex. pool, nº de hits): valor simples, sem
+/// sinal nem %, mantém a ordem dada e não entra no rodapé de totais.
 #[derive(Clone, Debug)]
 pub struct BreakdownRow {
     pub kind: SharedString,
@@ -37,6 +39,7 @@ fn kind_label(k: &str) -> &str {
         "BASE" => "base",
         "INC" => "inc",
         "MORE" => "more",
+        "VAL" => "",
         other => other,
     }
 }
@@ -62,8 +65,31 @@ fn signed(v: f64, dec: usize) -> String {
 fn fmt_row_value(kind: &str, v: f64) -> String {
     if kind == "BASE" {
         signed(v, 2)
+    } else if kind == "VAL" {
+        let a = v.abs();
+        if a >= 100.0 {
+            fmt_thousands(v.round())
+        } else {
+            trim_num(v, if a >= 10.0 { 1 } else { 3 })
+        }
     } else {
         format!("{}%", signed(v, 1))
+    }
+}
+
+fn fmt_thousands(v: f64) -> String {
+    let s = (v.abs() as i64).to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if v < 0.0 {
+        format!("-{out}")
+    } else {
+        out
     }
 }
 
@@ -102,9 +128,12 @@ pub fn normalize_rows(rows: &[BreakdownRow]) -> Vec<BreakdownRow> {
             .cloned(),
     );
     out.sort_by(|a, b| {
-        kind_rank(a.kind.as_ref())
-            .cmp(&kind_rank(b.kind.as_ref()))
-            .then(b.value.abs().total_cmp(&a.value.abs()))
+        let by_value = if a.kind.as_ref() == "VAL" && b.kind.as_ref() == "VAL" {
+            std::cmp::Ordering::Equal
+        } else {
+            b.value.abs().total_cmp(&a.value.abs())
+        };
+        kind_rank(a.kind.as_ref()).cmp(&kind_rank(b.kind.as_ref())).then(by_value)
     });
     out
 }

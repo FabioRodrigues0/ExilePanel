@@ -32,6 +32,8 @@ pub mod skills;
 mod mods;
 #[path = "calc_config.rs"]
 pub mod config;
+#[path = "calc_ehp.rs"]
+mod ehp;
 use mods::{Cfg, ModDb, GLOBAL};
 
 /// `query_row` com o statement em cache da ligação (`prepare_cached`). O
@@ -101,6 +103,8 @@ pub struct Constants {
     chaos_penalty: f64,
     // Inimigo (Misc.lua `monsterEvasionTable`, Data.lua `data.misc`).
     pub monster_evasion: Vec<f64>,
+    // `monsterAccuracyTable` (accuracy do inimigo por nível) — evasão/deflect no EHP.
+    pub monster_accuracy: Vec<f64>,
     pub monster_ailment_threshold: Vec<f64>,
     // `monsterLifeTable` (vida base por nível) — explosão de cadáveres
     // (Detonate Dead) e "enemies explode on kill".
@@ -148,6 +152,7 @@ pub(crate) fn constants(game: &str) -> Constants {
             unarmed: (1.65, 5., 2., 5.),
             flags: &POE2_FLAGS,
             monster_evasion: vec![],
+            monster_accuracy: vec![],
             monster_ailment_threshold: vec![],
             monster_life: vec![],
             misc: HashMap::new(),
@@ -183,6 +188,7 @@ pub(crate) fn constants(game: &str) -> Constants {
             unarmed: (1.2, 0., 2., 6.),
             flags: &POE1_FLAGS,
             monster_evasion: vec![],
+            monster_accuracy: vec![],
             monster_ailment_threshold: vec![],
             monster_life: vec![],
             misc: HashMap::new(),
@@ -341,6 +347,9 @@ fn with_game_data(mut c: Constants, game_db: &Connection, game: &str) -> Constan
     }
     if let Some(JsonValue::Array(t)) = get("monsterEvasionTable") {
         c.monster_evasion = t.iter().filter_map(|v| v.as_f64()).collect();
+    }
+    if let Some(JsonValue::Array(t)) = get("monsterAccuracyTable") {
+        c.monster_accuracy = t.iter().filter_map(|v| v.as_f64()).collect();
     }
     c
 }
@@ -3326,6 +3335,10 @@ fn calculate_with(
             }
         }
     }
+
+    // ---- Effective Hit Pool e Max Hit (CalcDefence `buildDefenceEstimations`),
+    // depois das reservas (vida/mana não reservadas) e das defesas. ----
+    ehp::compute(&db, &mut stats, ehp::Inputs { poe2: game == "poe2", c: &c, input: &cfg.input, placeholder: &cfg.placeholder });
 
     let (config_view, auto_found) = {
         let mut used = db.used.take().map(|b| *b).unwrap_or_default();
