@@ -36,7 +36,7 @@ struct EquipSlotDef {
     x: Option<i64>,
 }
 
-/// Linhas da aba Equipar: gear + frascos/charms + viscera (sempre).
+/// Linhas da aba Equipar: gear + frascos/charms + viscera (só PoE1).
 fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
     let mut out = Vec::new();
     let gear: &[(&str, &str)] = &[
@@ -99,7 +99,10 @@ fn equip_slot_defs(game: &str) -> Vec<EquipSlotDef> {
         }
     }
 
-    // Viscera (PoE1 órgãos / PoE2 membros) — sempre visíveis, mesmo vazios.
+    // Viscera: só PoE1 (no PoE2 não existem) — sempre visíveis, mesmo vazios.
+    if game == "poe2" {
+        return out;
+    }
     let viscera: &[(&str, &str)] = &[
         ("IncursionHead", ui::t("Viscera head")),
         ("IncursionBody", ui::t("Viscera body")),
@@ -814,6 +817,7 @@ fn is_charm(it: &ItemView) -> bool {
 /// em filas próprias por baixo.
 pub(crate) fn doll(
     th: &Theme,
+    game: &str,
     items: &[ItemView],
     selected: &Option<String>,
     upgrades: &crate::stash_screen::UpgradesLoad,
@@ -933,7 +937,11 @@ pub(crate) fn doll(
     }
 
     // ── Fila de Viscera (slots de órgão PoE1: "Incursion*"). Sempre visível
-    // como 4 slots (Cabeça/Corpo/Braço/Perna), preenchidos se existir item.
+    // no PoE1 como 4 slots (Cabeça/Corpo/Braço/Perna), preenchidos se existir
+    // item. No PoE2 não existem vísceras.
+    if game == "poe2" {
+        return col.into_any_element();
+    }
     let viscera: &[(&str, &str)] = &[
         ("IncursionHead", ui::t("Head")),
         ("IncursionBody", ui::t("Body")),
@@ -1860,7 +1868,7 @@ pub fn render(
             .into_any_element();
     }
 
-    dollcol = dollcol.child(doll(th, &items, &selected, upgrades, cx));
+    dollcol = dollcol.child(doll(th, game, &items, &selected, upgrades, cx));
 
     // ── Coluna 2: sub-tabs "Equipar" / "Disponíveis" ─────────────────────────
     let mut listcol = div()
