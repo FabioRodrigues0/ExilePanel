@@ -261,6 +261,21 @@ fn frame_kind(n: &TreeNode) -> &str {
     n.raw_type.as_str()
 }
 
+/// Meia-largura `[ícone, moldura]` dos nós PoE2, em unidades da árvore —
+/// igual a `POE2_SIZES` em `src/js/passive-tree-view.js`.
+fn poe2_art_half(kind: &str) -> Option<(f32, f32)> {
+    Some(match kind {
+        "normal" | "attribute" => (37.0, 54.0),
+        "notable" => (54.0, 80.0),
+        "keystone" => (82.0, 120.0),
+        "jewel_socket" => (76.0, 76.0),
+        "ascNormal" => (37.0, 80.0),
+        "ascNotable" => (54.0, 100.0),
+        "ascendancy_start" => (0.0, 50.0),
+        _ => return None,
+    })
+}
+
 pub fn icon_key_for(n: &TreeNode, allocated: bool, game: &str) -> Option<String> {
     if game == "poe2" {
         return n.icon.as_ref().map(|p| format!("skills:{p}"));
@@ -1227,6 +1242,20 @@ impl PassiveTree {
             .unwrap_or((0.0, 0.0))
     }
 
+    /// Meia-largura/altura da arte de um nó, em unidades da árvore. PoE1:
+    /// tamanho do sprite × 1.33 (como o PoB). PoE2: tamanho fixo por tipo
+    /// (`POE2_SIZES` no JS) — os sprites PoE2 são maiores que o desenho e com
+    /// ×1.33 as molduras chocavam com as dos vizinhos.
+    fn art_half_units(&self, n: &TreeNode, key: &str, frame: bool) -> (f32, f32) {
+        if self.game == "poe2" {
+            if let Some((icon, fr)) = poe2_art_half(frame_kind(n)) {
+                let v = if frame { fr } else { icon };
+                return (v, v);
+            }
+        }
+        self.half_units(key)
+    }
+
     fn fallback_dot_size(n: &TreeNode) -> f32 {
         match n.node_type {
             NodeType::Keystone => 16.0,
@@ -1244,7 +1273,7 @@ impl PassiveTree {
             n.icon_key_off.as_deref()
         };
         if let Some(k) = icon {
-            let (hw, _) = self.half_units(k);
+            let (hw, _) = self.art_half_units(n, k, false);
             if hw > 0.0 {
                 r = r.max(hw * scale);
             }
@@ -1255,7 +1284,7 @@ impl PassiveTree {
             n.frame_key_off.as_deref()
         };
         if let Some(k) = frame {
-            let (hw, hh) = self.half_units(k);
+            let (hw, hh) = self.art_half_units(n, k, true);
             if hw > 0.0 {
                 r = r.max(hw.max(hh) * scale);
             }
@@ -1613,7 +1642,8 @@ impl PassiveTree {
         let heat_vals: Vec<f32> = heat_map.values().copied().collect();
         let heat_scale = core::tree_scan::heat_percentile_scale(&heat_vals, 95.0);
 
-        // (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat)
+        // (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat,
+        //  meia-largura do ícone, meia-largura/altura da moldura — unidades da árvore)
         let mut node_dots: Vec<(
             f32,
             f32,
@@ -1624,6 +1654,8 @@ impl PassiveTree {
             Option<Arc<str>>,
             bool,
             Option<Hsla>,
+            f32,
+            (f32, f32),
         )> = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
             let sz = Self::fallback_dot_size(n);
@@ -1678,7 +1710,21 @@ impl PassiveTree {
             } else {
                 None
             };
-            node_dots.push((cx, cy, sz, color, ik, fk, jewel_ik, ring, heat));
+            // PoE2: o início de ascendância não desenha ícone (meia-largura 0).
+            if self.game == "poe2"
+                && poe2_art_half(frame_kind(n)).is_some_and(|(i, _)| i <= 0.0)
+            {
+                ik = None;
+            }
+            let icon_hw = ik
+                .as_deref()
+                .map(|k| self.art_half_units(n, k, false).0)
+                .unwrap_or(0.0);
+            let frame_h = fk
+                .as_deref()
+                .map(|k| self.art_half_units(n, k, true))
+                .unwrap_or((0.0, 0.0));
+            node_dots.push((cx, cy, sz, color, ik, fk, jewel_ik, ring, heat, icon_hw, frame_h));
         }
 
         // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado + leap
@@ -1720,7 +1766,6 @@ impl PassiveTree {
         let line_col = th.line_1;
         let alloc_col = th.ok;
         let layout = self.layout.clone();
-        let sprite_sizes = self.sprite_sizes.clone();
         let png_bytes = self.png_bytes.clone();
         let sprite_cache = self.sprite_cache.clone();
         let jewel_icon_urls = self.jewel_icon_urls.clone();
@@ -1779,12 +1824,6 @@ impl PassiveTree {
                         cache.insert(cache_key, img.clone());
                     }
                     Some(img)
-                };
-                let half_u = |key: &str| -> (f32, f32) {
-                    sprite_sizes
-                        .get(key)
-                        .map(|&(w, h)| (w as f32 * 1.33, h as f32 * 1.33))
-                        .unwrap_or((0.0, 0.0))
                 };
 
                 // 1) Fundos de cluster
@@ -1893,7 +1932,9 @@ impl PassiveTree {
                 }
 
                 // 3) Ícones + molduras + jewel por cima + anel heatmap + preview
-                for (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat) in &node_dots {
+                for (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat, icon_hw, frame_h) in
+                    &node_dots
+                {
                     if !vis(*cx, *cy) {
                         continue;
                     }
@@ -1901,7 +1942,7 @@ impl PassiveTree {
                     let mut frame_r = sz * 0.7;
                     if let Some(k) = icon_key {
                         if let Some(img) = get_spr(k) {
-                            let (hw, _) = half_u(k);
+                            let hw = *icon_hw;
                             let diam = if hw > 0.0 {
                                 (hw * 2.0 * scale).max(4.0)
                             } else {
@@ -1926,7 +1967,7 @@ impl PassiveTree {
                     }
                     if let Some(k) = frame_key {
                         if let Some(img) = get_spr(k) {
-                            let (hw, hh) = half_u(k);
+                            let (hw, hh) = *frame_h;
                             let (fw, fh) = if hw > 0.0 {
                                 ((hw * 2.0 * scale).max(4.0), (hh * 2.0 * scale).max(4.0))
                             } else {
@@ -2112,5 +2153,79 @@ mod fit_tests {
         assert!(used_h < 800.0);
         assert!(t.pan.x.abs() < 0.5);
         assert!((t.pan.y - (800.0 - used_h) * 0.5).abs() < 0.5);
+    }
+}
+
+#[cfg(test)]
+mod art_size_tests {
+    use super::*;
+
+    fn node(raw: &str, asc: Option<&str>) -> TreeNode {
+        TreeNode {
+            id: 0,
+            pob_id: 0,
+            x: 0.0,
+            y: 0.0,
+            node_type: map_node_type(raw),
+            raw_type: raw.into(),
+            allocated: false,
+            name: String::new(),
+            icon: None,
+            inactive_icon: None,
+            active_icon: None,
+            overlay_alloc: None,
+            overlay_unalloc: None,
+            asc: asc.map(String::from),
+            class_start_idx: None,
+            stats: Vec::new(),
+            icon_key_on: None,
+            icon_key_off: None,
+            frame_key_on: None,
+            frame_key_off: None,
+            socket_jewel: None,
+            conquered: None,
+            cluster_of: None,
+        }
+    }
+
+    #[test]
+    fn poe2_uses_fixed_sizes_poe1_keeps_sprite_scale() {
+        let mut t = PassiveTree::new();
+        t.sprite_sizes = Arc::new(HashMap::from([("asset:PSSkillFrame".to_string(), (102, 102))]));
+        let n = node("normal", None);
+        t.game = "poe1".into();
+        let (w, _) = t.art_half_units(&n, "asset:PSSkillFrame", true);
+        assert!((w - 102.0 * 1.33).abs() < 0.01);
+        t.game = "poe2".into();
+        assert_eq!(t.art_half_units(&n, "asset:PSSkillFrame", true), (54.0, 54.0));
+        assert_eq!(t.art_half_units(&n, "skills:x", false), (37.0, 37.0));
+        let asc = node("notable", Some("Ritualist"));
+        assert_eq!(t.art_half_units(&asc, "asset:any", true), (100.0, 100.0));
+        assert_eq!(t.art_half_units(&node("keystone", None), "k", true), (120.0, 120.0));
+    }
+
+    /// Com a árvore PoE2 real: as molduras de nós ligados quase nunca se tocam.
+    #[test]
+    fn poe2_frames_of_linked_nodes_do_not_overlap() {
+        let Ok(t) = PassiveTree::load_from_core("poe2", None) else {
+            return; // sem base de dados do jogo no ambiente de teste
+        };
+        let (mut total, mut overlap) = (0usize, 0usize);
+        for c in &t.connections {
+            let (a, b) = (&t.nodes[c.from], &t.nodes[c.to]);
+            let d = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
+            let half = |n: &TreeNode| {
+                n.frame_key_off
+                    .as_deref()
+                    .map(|k| t.art_half_units(n, k, true).0)
+                    .unwrap_or(0.0)
+            };
+            total += 1;
+            if half(a) + half(b) > d {
+                overlap += 1;
+            }
+        }
+        assert!(total > 1000);
+        assert!(overlap * 100 < total, "{overlap} de {total} ligações com molduras sobrepostas");
     }
 }
