@@ -12,3 +12,7 @@ versão de árvore da base de dados, não grava alocações e não entra em cál
   revelação, sem os painéis de tooltip e sem as linhas de anotação.
 - `preview.json` — nós das ascendências (coords no recorte), nomes/stats só nos
   nós com posição confirmada, e listas «conhecidos, posição desconhecida».
+  `main.placed`: passivas da árvore principal com posição confirmada — `node`
+  (índice de `graph.json`) ou `x`/`y`/`r` para um marcador próprio num sítio que
+  não é nó do grafo (acrescentado depois dos nós do grafo, sem ligações nem
+  alocação).

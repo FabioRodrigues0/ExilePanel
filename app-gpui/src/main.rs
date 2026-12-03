@@ -5071,7 +5071,7 @@ impl ExileApp {
                 if self.alt_tree_view == 0 {
                     counts = Some(ui::tf(
                         "{} nodes · {} connections (names not revealed)",
-                        &[&l.nodes.len(), &t.edge_total],
+                        &[&l.graph_len, &t.edge_total],
                     ));
                 }
                 let groups: Vec<(&str, Vec<ui::preview_tree::UnplacedEntry>)> = l

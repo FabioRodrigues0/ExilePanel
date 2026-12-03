@@ -53,10 +53,30 @@ struct KnownGroup {
     nodes: Vec<KnownNode>,
 }
 
+/// Passiva com posição confirmada na árvore principal: ou um nó do grafo
+/// (`node`), ou um marcador próprio em coords da imagem (`x`, `y`, `r`) para
+/// sítios que não são nós do grafo. Marcadores próprios não têm ligações.
+#[derive(Deserialize)]
+struct PlacedSpec {
+    #[serde(default)]
+    node: Option<usize>,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    r: Option<f32>,
+    name: String,
+    #[serde(default)]
+    stats: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct MainSpec {
     graph: String,
     image: String,
+    #[serde(default)]
+    placed: Vec<PlacedSpec>,
     #[serde(default)]
     known_unplaced: Vec<KnownGroup>,
 }
@@ -103,6 +123,8 @@ pub enum NodeLook {
     AscStart,
     AscSmall,
     AscNotable,
+    /// Árvore principal: sítio confirmado que não é nó do grafo (só hover).
+    Placed,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +155,9 @@ pub struct AltLayer {
     img_w: f32,
     img_h: f32,
     pub nodes: Vec<AltNode>,
+    /// Nós do grafo = `nodes[..graph_len]` (índices de `graph.json`); a seguir
+    /// vêm os marcadores próprios, que não se alocam.
+    pub graph_len: usize,
     /// (a, b, pontos da curva em coords da imagem) — só p/ realce de alocação.
     edges: Vec<(usize, usize, Arc<[(f32, f32)]>)>,
     /// Desenhar ligações alocadas (só onde a curva é conhecida).
@@ -221,6 +246,10 @@ impl AltLayer {
                 adj[*b].push(*a);
             }
         }
+        let graph_len = nodes
+            .iter()
+            .position(|n| n.look == NodeLook::Placed)
+            .unwrap_or(nodes.len());
         let mut allocated = HashSet::new();
         if let Some(s) = fixed_start {
             allocated.insert(s);
@@ -232,6 +261,7 @@ impl AltLayer {
             img_w: image.1,
             img_h: image.2,
             nodes,
+            graph_len,
             edges,
             draw_edges,
             adj,
@@ -319,7 +349,7 @@ impl AltLayer {
     /// Caminho mais curto dos nós alocados até `target` (só os nós novos).
     /// Sem raiz ainda: o próprio `target` passa a ser a raiz.
     pub fn path_to(&self, target: usize) -> Vec<usize> {
-        if target >= self.nodes.len() || self.allocated.contains(&target) {
+        if target >= self.graph_len || self.allocated.contains(&target) {
             return Vec::new();
         }
         if self.allocated.is_empty() {
@@ -357,7 +387,7 @@ impl AltLayer {
     /// Clique: aloca o caminho até ao nó, ou desaloca o nó e o que ficar
     /// desligado da raiz. Devolve true se mudou.
     pub fn click(&mut self, idx: usize) -> bool {
-        if idx >= self.nodes.len() {
+        if idx >= self.graph_len {
             return false;
         }
         if self.allocated.contains(&idx) {
@@ -571,7 +601,7 @@ impl AltTree {
                 *d = d.saturating_add(1);
             }
         }
-        let nodes: Vec<AltNode> = graph
+        let mut nodes: Vec<AltNode> = graph
             .nodes
             .iter()
             .enumerate()
@@ -590,16 +620,39 @@ impl AltTree {
                 choices: Vec::new(),
             })
             .collect();
+        let graph_len = nodes.len();
         let edges: Vec<(usize, usize, Arc<[(f32, f32)]>)> = graph
             .edges
             .iter()
-            .filter(|(a, b, _)| *a < nodes.len() && *b < nodes.len())
+            .filter(|(a, b, _)| *a < graph_len && *b < graph_len)
             .map(|&(a, b, k)| {
                 let pts = arc_points((nodes[a].x, nodes[a].y), (nodes[b].x, nodes[b].y), k);
                 (a, b, Arc::from(pts))
             })
             .collect();
         let edge_total = edges.len();
+        // Nomes com posição confirmada: no nó do grafo, ou num marcador próprio
+        // acrescentado depois dos nós do grafo (índices do grafo intactos).
+        for p in spec.main.placed {
+            match (p.node, p.x, p.y) {
+                (Some(i), _, _) => {
+                    if let Some(n) = nodes.get_mut(i).filter(|_| i < graph_len) {
+                        n.name = Some(p.name);
+                        n.stats = p.stats;
+                    }
+                }
+                (None, Some(x), Some(y)) => nodes.push(AltNode {
+                    x,
+                    y,
+                    r: p.r.unwrap_or(10.0),
+                    look: NodeLook::Placed,
+                    name: Some(p.name),
+                    stats: p.stats,
+                    choices: Vec::new(),
+                }),
+                _ => {}
+            }
+        }
         let main_unplaced = spec
             .main
             .known_unplaced
@@ -693,6 +746,7 @@ pub fn look_label(look: NodeLook) -> String {
         NodeLook::AscStart => ui::t("Ascendancy start").to_string(),
         NodeLook::AscSmall => ui::t("Small node").to_string(),
         NodeLook::AscNotable => ui::t("Notable").to_string(),
+        NodeLook::Placed => ui::t("Position from the reveal (not a node of the planner graph)").to_string(),
     }
 }
 
@@ -721,7 +775,23 @@ mod tests {
             return; // sem assets no ambiente de teste
         }
         let t = AltTree::load().expect("load preview");
-        assert_eq!(t.layers[0].nodes.len(), 4201);
+        let m = &t.layers[0];
+        assert_eq!(m.graph_len, 4201);
+        // Dissimulation no nó 2354 do grafo; os vizinhos continuam sem nome.
+        assert_eq!(m.nodes[2354].name.as_deref(), Some("Dissimulation"));
+        assert_eq!(m.nodes[2354].stats.len(), 3);
+        for i in [1026, 1966, 2920] {
+            assert!(m.nodes[i].name.is_none(), "{i}");
+        }
+        // Deceptive Coin: marcador próprio no centro do círculo, fora do grafo.
+        let coin = m.nodes[m.graph_len..]
+            .iter()
+            .position(|n| n.name.as_deref() == Some("Deceptive Coin"))
+            .map(|i| i + m.graph_len)
+            .expect("Deceptive Coin");
+        assert_eq!((m.nodes[coin].x, m.nodes[coin].y), (2268.0, 1266.0));
+        assert!(m.adj[coin].is_empty());
+        assert!(m.path_to(coin).is_empty());
         assert_eq!(t.edge_total, 5114);
         let names: Vec<&str> = t.layers.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(names, ["main", "infiltrator", "knight"]);

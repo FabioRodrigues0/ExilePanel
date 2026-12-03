@@ -4,6 +4,28 @@
  "main": {
   "graph": "graph.json",
   "image": "main.jpg",
+  "placed": [
+   {
+    "node": 2354,
+    "name": "Dissimulation",
+    "stats": [
+     "15% increased Light Radius",
+     "+1 to Shade Limit",
+     "Shades have 25% increased maximum Life"
+    ]
+   },
+   {
+    "x": 2268,
+    "y": 1266,
+    "r": 10,
+    "name": "Deceptive Coin",
+    "stats": [
+     "+1 to Shade Limit",
+     "25% chance for Damage of Enemies Hitting you to be Unlucky"
+    ],
+    "note": "Centre of the blue circle in main.jpg; not a node of graph.json (1026, 1966 and 2920 are on its rim)."
+   }
+  ],
   "known_unplaced": [
    {
     "group": "Shadow / traps / stealth",
