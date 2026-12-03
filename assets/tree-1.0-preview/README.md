@@ -21,3 +21,7 @@ versão de árvore da base de dados, não grava alocações e não entra em cál
   ligações internas, sem nós a mais na área, pelo menos 2 nós. Nome/stats/
   escolhas copiados da 0.5 (anel azul na app). Os nomes de `main.placed` têm
   prioridade. Gerado por `tools/match_current_clusters.py <gamedata.db>`.
+  O mesmo ficheiro tem `jewel_sockets`: sockets da 0.5 (cada um é um grupo de
+  um só nó) cujo nó 1.0 está no mesmo sítio e tem exatamente os mesmos
+  vizinhos e ligações. A arte da 1.0 não distingue sockets de nós pequenos, e
+  os nós de raio 10 do planner são pontas de keystone, não sockets.

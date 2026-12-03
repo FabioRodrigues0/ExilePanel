@@ -17,6 +17,12 @@ Critério (estrito — na dúvida, não copia):
 - grupos com pelo menos 2 nós (um nó sozinho não chega para dizer que o
   cluster é o mesmo);
 - grupos com um nome que a revelação lista (posicionado ou não) ficam de fora.
+
+Jewel sockets: na 0.5 cada socket é um grupo de um só nó, por isso o "cluster"
+do socket é o próprio socket e as suas ligações. Marca-se o nó 1.0 quando o
+socket 0.5 tem par a <= 3 px (mesmas regras acima), com o mesmo raio, e todos
+os vizinhos 0.5 têm par a <= 3 px que são exatamente os vizinhos do nó 1.0
+(mesmas ligações). A arte da 1.0 não distingue sockets de nós pequenos.
 """
 import collections
 import json
@@ -67,7 +73,7 @@ def main():
         choices[ref].append(json.loads(stats) if stats else [])
     nodes = []
     for ref, nid, name, typ, grp, orb, oi, x, y, st in rows:
-        if typ in ("only_image", "class_start"):
+        if typ == "class_start":
             continue
         nodes.append(
             dict(ref=ref, id=nid, name=name, type=typ, group=grp, orbit=orb, oi=oi, x=x, y=y,
@@ -91,6 +97,8 @@ def main():
                     out.append((math.hypot(P[j][0] - p[0], P[j][1] - p[1]), j))
         return sorted(out)
 
+    by_id = {n["id"]: n for n in nodes}
+    nodes = [n for n in nodes if n["type"] != "only_image"]
     cand = {}
     for n in nodes:
         o = near(n["p"])
@@ -142,6 +150,36 @@ def main():
                 for n in sorted(ns, key=lambda n: match[n["id"]])
             ],
         })
+    adj10 = collections.defaultdict(set)
+    for a, b, _ in g["edges"]:
+        adj10[a].add(b)
+        adj10[b].add(a)
+    adj05 = collections.defaultdict(set)
+    for e in e05:
+        if len(e) != 2:
+            continue
+        a, b = tuple(e)
+        adj05[a].add(b)
+        adj05[b].add(a)
+    sockets = []
+    for n in nodes:
+        if n["type"] != "jewel_socket" or n["id"] not in match:
+            continue
+        j = match[n["id"]]
+        if P[j][2] != RADIUS["jewel_socket"] or j in placed_nodes:
+            continue
+        nb = set()
+        for k in adj05[n["id"]]:
+            m = by_id.get(k)
+            o = near(m["p"]) if m else []
+            if not o or o[0][0] > TOL:
+                nb = None
+                break
+            nb.add(o[0][1])
+        if nb is None or nb != adj10[j]:
+            continue
+        sockets.append({"node": j, "id": n["id"], "name": n["name"], "neighbours": sorted(nb)})
+    sockets.sort(key=lambda s: s["node"])
     doc = {
         "note": "Clusters of the 1.0 planner graph identical to the current PoE2 tree (0.5): same cluster "
                 "position, same node positions (<= 3 px in main.jpg), same node sizes and the same links "
@@ -149,13 +187,15 @@ def main():
         "source": "poe2 0_5",
         "alignment": {"s": S, "t": list(T)},
         "clusters": clusters,
+        "jewel_sockets": sockets,
     }
     with open(out, "w") as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
         f.write("\n")
     n_nodes = sum(len(c["nodes"]) for c in clusters)
     jewels = [n["node"] for c in clusters for n in c["nodes"] if n["type"] == "jewel_socket"]
-    print(f"{len(clusters)} clusters, {n_nodes} nodes, jewel sockets {jewels}")
+    print(f"{len(clusters)} clusters, {n_nodes} nodes, jewel sockets in clusters {jewels}")
+    print(f"jewel sockets (same place and links): {[s['node'] for s in sockets]}")
 
 
 if __name__ == "__main__":

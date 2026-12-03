@@ -91,6 +91,15 @@ struct MainSpec {
 #[derive(Deserialize)]
 struct SameAsCurrentFile {
     clusters: Vec<SameCluster>,
+    /// Jewel sockets da 0.5 no mesmo sítio e com as mesmas ligações na 1.0.
+    #[serde(default)]
+    jewel_sockets: Vec<SameSocket>,
+}
+
+#[derive(Deserialize)]
+struct SameSocket {
+    node: usize,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +175,8 @@ pub struct AltNode {
     pub choices: Vec<Vec<String>>,
     /// Nome/stats copiados da árvore atual (cluster igual), não da revelação.
     pub from_current: bool,
+    /// Jewel socket (o da 0.5 no mesmo sítio e com as mesmas ligações).
+    pub jewel_socket: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -580,6 +591,9 @@ impl AltLayer {
                 (alloc_col, 2.0)
             } else if preview.contains(&i) {
                 (prev_col, 2.0)
+            } else if n.jewel_socket {
+                // Losango à parte (abaixo); sem anel.
+                continue;
             } else if n.from_current {
                 if !show_faint {
                     continue;
@@ -594,6 +608,17 @@ impl AltLayer {
             };
             rings.push((x, y, r, col, w));
         }
+        // Jewel sockets: losango cor de jewel, sempre visível (são poucos).
+        let jewel_col = hsla(0.40, 0.80, 0.55, 0.95);
+        let diamonds: Vec<(f32, f32, f32)> = self
+            .nodes
+            .iter()
+            .filter(|n| n.jewel_socket)
+            .map(|n| {
+                let r = Self::marker_radius(n, scale) * 1.35 + 2.0;
+                (n.x * scale + panx, n.y * scale + pany, r)
+            })
+            .collect();
         if let Some(h) = hover.and_then(|h| self.nodes.get(h)) {
             let r = Self::marker_radius(h, scale) + 3.0;
             rings.push((h.x * scale + panx, h.y * scale + pany, r, hover_col, 2.0));
@@ -706,6 +731,24 @@ impl AltLayer {
                         window.paint_path(p, *col);
                     }
                 }
+                for (x, y, r) in &diamonds {
+                    if !vis(*x, *y) {
+                        continue;
+                    }
+                    let mut pb = PathBuilder::stroke(px(2.0));
+                    let pts = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+                    for (i, (dx, dy)) in pts.iter().enumerate() {
+                        let p = point(o.x + px(x + dx * r), o.y + px(y + dy * r));
+                        if i == 0 {
+                            pb.move_to(p);
+                        } else {
+                            pb.line_to(p);
+                        }
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, jewel_col);
+                    }
+                }
                 for (x, y, text) in &labels {
                     let w = label_width(text.len());
                     let bg = Bounds::new(
@@ -792,6 +835,7 @@ impl AltTree {
                 stats: Vec::new(),
                 choices: Vec::new(),
                 from_current: false,
+                jewel_socket: false,
             })
             .collect();
         let graph_len = nodes.len();
@@ -824,6 +868,7 @@ impl AltTree {
                     stats: p.stats,
                     choices: Vec::new(),
                     from_current: false,
+                jewel_socket: false,
                 }),
                 _ => {}
             }
@@ -843,6 +888,15 @@ impl AltTree {
                         n.choices = sn.choices;
                         n.from_current = true;
                     }
+                }
+            }
+            for js in same.jewel_sockets {
+                if let Some(n) = nodes.get_mut(js.node).filter(|_| js.node < graph_len) {
+                    if n.name.is_none() {
+                        n.name = Some(js.name);
+                        n.from_current = true;
+                    }
+                    n.jewel_socket = true;
                 }
             }
         }
@@ -884,6 +938,7 @@ impl AltTree {
                     stats: n.stats,
                     choices: n.choices,
                     from_current: false,
+                jewel_socket: false,
                 })
                 .collect();
             let edges = a
@@ -1031,11 +1086,17 @@ mod tests {
         }
         assert_eq!(t.edge_total, 5114);
         // Clusters iguais à árvore atual: nomes copiados, sem tocar nos da revelação.
-        let same = m.nodes.iter().filter(|n| n.from_current).count();
+        let same = m.nodes.iter().filter(|n| n.from_current && !n.jewel_socket).count();
         assert_eq!(same, 1004);
+        // Jewel sockets: só os da 0.5 com o mesmo sítio e as mesmas ligações;
+        // nenhum dos nós de raio 10 (pontas de keystone).
+        let jewels: Vec<usize> = (0..m.graph_len).filter(|&i| m.nodes[i].jewel_socket).collect();
+        assert_eq!(jewels, [660, 1184, 1527, 2041, 2313, 2513, 2909, 3703, 4014]);
+        assert!(jewels.iter().all(|&i| m.nodes[i].look
+            == NodeLook::Planner { radius: 4, red_marked: false, degree: m.adj[i].len() as u8 }));
         assert!(m.nodes[..m.graph_len]
             .iter()
-            .filter(|n| n.from_current)
+            .filter(|n| n.from_current && !n.jewel_socket)
             .all(|n| n.name.is_some() && (!n.stats.is_empty() || !n.choices.is_empty())));
         assert!(!m.nodes[2354].from_current);
         // Números: só a árvore principal, um por nó do grafo.

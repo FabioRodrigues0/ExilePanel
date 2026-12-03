@@ -4986,7 +4986,13 @@ impl ExileApp {
             name: n.name.as_deref(),
             stats: &n.stats,
             choices: &n.choices,
-            kind_label: if n.from_current {
+            kind_label: if n.jewel_socket {
+                format!(
+                    "{} · {}",
+                    alt_tree::look_label(n.look),
+                    ui::t("jewel socket in the current tree at this spot, with the same links (the 1.0 art does not show sockets apart)")
+                )
+            } else if n.from_current {
                 format!(
                     "{} · {}",
                     alt_tree::look_label(n.look),
@@ -5087,7 +5093,8 @@ impl ExileApp {
             if let Some(l) = t.layers.get(self.alt_tree_view) {
                 points = ui::tf("Points: {} (plan only)", &[&l.points_used()]);
                 if self.alt_tree_view == 0 {
-                    let same = l.nodes.iter().filter(|n| n.from_current).count();
+                    let same = l.nodes.iter().filter(|n| n.from_current && !n.jewel_socket).count();
+                    let jewels = l.nodes.iter().filter(|n| n.jewel_socket).count();
                     counts = Some(format!(
                         "{} · {}",
                         ui::tf(
@@ -5099,6 +5106,14 @@ impl ExileApp {
                             &[&same],
                         )
                     ));
+                    if jewels > 0 {
+                        counts = counts.map(|c| {
+                            format!(
+                                "{c} · {}",
+                                ui::tf("{} jewel sockets (green diamond)", &[&jewels])
+                            )
+                        });
+                    }
                 }
                 let groups: Vec<(&str, Vec<ui::preview_tree::UnplacedEntry>)> = l
                     .unplaced

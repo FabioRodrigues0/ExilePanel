@@ -11104,5 +11104,100 @@
     }
    ]
   }
+ ],
+ "jewel_sockets": [
+  {
+   "node": 660,
+   "id": 60735,
+   "name": "Jewel Socket",
+   "neighbours": [
+    418,
+    1156,
+    1205,
+    3910
+   ]
+  },
+  {
+   "node": 1184,
+   "id": 7960,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2391,
+    2439,
+    3406
+   ]
+  },
+  {
+   "node": 1527,
+   "id": 61419,
+   "name": "Jewel Socket",
+   "neighbours": [
+    1836,
+    2014,
+    2031,
+    2622
+   ]
+  },
+  {
+   "node": 2041,
+   "id": 55190,
+   "name": "Jewel Socket",
+   "neighbours": [
+    1443,
+    2808,
+    3475
+   ]
+  },
+  {
+   "node": 2313,
+   "id": 2491,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2010,
+    2628,
+    3304
+   ]
+  },
+  {
+   "node": 2513,
+   "id": 46882,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2454,
+    3210,
+    3247
+   ]
+  },
+  {
+   "node": 2909,
+   "id": 26196,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2279,
+    2703,
+    3278,
+    3405
+   ]
+  },
+  {
+   "node": 3703,
+   "id": 21984,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2490,
+    3292,
+    3312
+   ]
+  },
+  {
+   "node": 4014,
+   "id": 32763,
+   "name": "Jewel Socket",
+   "neighbours": [
+    2008,
+    3666,
+    3932
+   ]
+  }
  ]
 }
