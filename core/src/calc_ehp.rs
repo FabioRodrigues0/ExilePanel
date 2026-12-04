@@ -34,6 +34,28 @@ fn round(v: f64) -> f64 {
     v.round()
 }
 
+// CalcPerform `calcs.actionSpeedMod` (do inimigo): 1 + (max(−cap,
+// TemporalChainsActionSpeed) + ActionSpeed) / 100, com o mínimo
+// (`MinimumActionSpeed`) e a redução máxima (`MaximumActionSpeedReduction`).
+pub(crate) fn action_speed_mod(enemy: &ModDb, tc_cap: f64) -> (f64, Vec<Contribution>) {
+    let tc = enemy.sum("INC", &["TemporalChainsActionSpeed"]);
+    let other = enemy.sum("INC", &["ActionSpeed"]);
+    let mut m = 1. + (tc.max(-tc_cap) + other) / 100.;
+    m = m.max(enemy.max_c("MinimumActionSpeed", GLOBAL).unwrap_or(0.) / 100.);
+    if let Some(r) = enemy.max_c("MaximumActionSpeedReduction", GLOBAL) {
+        m = m.min((100. - r) / 100.);
+    }
+    let mut bd = vec![];
+    if tc != 0. {
+        bd.push(row(&format!("Temporal Chains action speed (%, cap -{tc_cap})"), tc.max(-tc_cap)));
+    }
+    bd.extend(enemy.breakdown(&["ActionSpeed"]));
+    if m != 1. {
+        bd.push(row("Enemy action speed (multiplier)", m));
+    }
+    (m, bd)
+}
+
 fn row(source: &str, value: f64) -> Contribution {
     Contribution { source: source.into(), mod_type: "VAL".into(), value }
 }
@@ -752,6 +774,35 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     if total_ehp.is_finite() {
         stats.insert("TotalEHP".into(), Stat { value: round(total_ehp), breakdown: ehp_bd });
     }
+
+    // ---- Tempo de sobrevivência (CalcDefence "survival time") ----
+    // Hits que aguentas × tempo entre ataques do inimigo. O tempo vem da
+    // Configuração ("Enemy attack / cast time", 700 ms), dividido pela
+    // velocidade (`Speed`) e pela velocidade de acção do inimigo
+    // (`calcs.actionSpeedMod`): abrandamentos (Temporal Chains com cap,
+    // Chill, Hinder...) baixam o dano do inimigo por segundo sem mexer no
+    // EHP por hit.
+    let (action, action_bd) = action_speed_mod(enemy, misc("TemporalChainsEffectCap", 75.));
+    let base_time = num("enemySpeed").filter(|v| *v > 0.).unwrap_or(700.);
+    let speed_inc = enemy.sum("INC", &["Speed"]);
+    let skill_time = base_time / (1. + speed_inc / 100.) / 1000. / action;
+    let survival = total_hits * skill_time;
+    if survival.is_finite() {
+        let mut bd = vec![
+            row("Total hits you can take", total_hits),
+            row("Enemy attack / cast time (s)", base_time / 1000.),
+        ];
+        if speed_inc != 0. {
+            bd.push(row("Enemy increased speed (%)", speed_inc));
+        }
+        bd.extend(action_bd);
+        bd.push(row("Seconds between enemy hits", skill_time));
+        stats.insert("EHPSurvivalTime".into(), Stat { value: survival, breakdown: bd });
+    }
+    stats.insert(
+        "EnemyActionSpeed".into(),
+        Stat { value: ((action - 1.) * 1000.).round() / 10., breakdown: vec![] },
+    );
     for (i, t) in TYPES.iter().enumerate() {
         if !max_hit[i].is_finite() {
             continue;
@@ -798,5 +849,44 @@ mod tests {
         assert_eq!(v("ColdMaximumHitTaken"), 1000.);
         // Por hit: 500 físico + 125 fogo = 625 → 1.6 hits × 1000 de dano bruto.
         assert_eq!(v("TotalEHP"), 1600.);
+        // 1.6 hits × 0.7 s (700 ms por omissão).
+        assert!((v("EHPSurvivalTime") - 1.12).abs() < 1e-9, "{}", v("EHPSurvivalTime"));
+    }
+
+    // Abrandar o inimigo (Temporal Chains, ActionSpeed) aumenta o tempo de
+    // sobrevivência sem mexer no EHP por hit; TC tem cap de 75%.
+    #[test]
+    fn enemy_slow_raises_survival_time_only() {
+        let c = super::super::constants("poe1");
+        let run = |tc: f64, other: f64| {
+            let mut stats: HashMap<String, Stat> = HashMap::new();
+            stats.insert("Life".into(), stat(1000.));
+            let mut input = HashMap::new();
+            input.insert("enemyPhysicalDamage".to_string(), JsonValue::from(500.));
+            input.insert("enemySpeed".to_string(), JsonValue::from(1000.));
+            let mut db = ModDb::default();
+            let mut enemy = ModDb::default();
+            if tc != 0. {
+                enemy.add("TemporalChainsActionSpeed", "INC", tc, "Curse: Temporal Chains");
+            }
+            if other != 0. {
+                enemy.add("ActionSpeed", "INC", other, "Chill");
+            }
+            db.enemy = Some(Box::new(enemy));
+            compute(&db, &mut stats, Inputs { poe2: false, c: &c, input: &input, placeholder: &HashMap::new() });
+            let v = |k: &str| stats.get(k).map(|s| s.value).unwrap();
+            (v("TotalEHP"), v("EHPSurvivalTime"), v("EnemyActionSpeed"))
+        };
+        let (ehp0, t0, a0) = run(0., 0.);
+        assert_eq!(a0, 0.);
+        assert!((t0 - 2.).abs() < 1e-9, "{t0}"); // 2 hits × 1 s
+        let (ehp1, t1, a1) = run(-40., 0.);
+        assert_eq!(ehp1, ehp0);
+        assert_eq!(a1, -40.);
+        assert!((t1 - 2. / 0.6).abs() < 0.01, "{t1}");
+        // Cap da Temporal Chains (75%), o resto (Chill) soma por fora.
+        let (_, t2, a2) = run(-90., -10.);
+        assert_eq!(a2, -85.);
+        assert!((t2 - 2. / 0.15).abs() < 0.01, "{t2}");
     }
 }

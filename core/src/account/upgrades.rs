@@ -142,7 +142,7 @@ pub type Baseline = HashMap<String, f64>;
 
 /// Stats que a avaliação precisa do estado actual (os deltas só trazem o que muda).
 pub fn baseline_from_calc(r: &crate::calc::CalcResult) -> Baseline {
-    let mut keys: Vec<String> = vec!["TotalEHP".into()];
+    let mut keys: Vec<String> = vec!["TotalEHP".into(), "EHPSurvivalTime".into()];
     for t in HIT_TYPES {
         keys.push(format!("{t}MaximumHitTaken"));
     }
@@ -189,6 +189,26 @@ fn pct_change(deltas: &[StatDelta], baseline: &Baseline, stat: &str) -> Option<f
 }
 
 /// Algum filtro exclui o candidato?
+/// Variação (%) do tempo de sobrevivência (`EHPSurvivalTime` = hits que
+/// aguentas × tempo entre hits do inimigo): igual à do EHP quando o inimigo
+/// não muda de velocidade, e apanha os abrandamentos (Temporal Chains,
+/// Chill...). Vem do `pct` do delta (sobre o valor novo, sem o arredondamento
+/// do delta a 0.1 s): Δ/actual = p / (1 − p).
+fn survival_pct(deltas: &[StatDelta], baseline: &Baseline) -> Option<f64> {
+    match deltas.iter().find(|d| d.stat == "EHPSurvivalTime") {
+        Some(d) => {
+            let p = d.pct / 100.0;
+            (p < 1.0 && d.base - d.delta > 1e-9).then(|| p / (1.0 - p) * 100.0)
+        }
+        None => baseline.get("EHPSurvivalTime").filter(|v| **v > 1e-9).map(|_| 0.0),
+    }
+}
+
+/// Parte defensiva da pontuação: tempo de sobrevivência, senão o EHP.
+fn defence_pct(deltas: &[StatDelta], baseline: &Baseline) -> Option<f64> {
+    survival_pct(deltas, baseline).or_else(|| pct_change(deltas, baseline, "TotalEHP"))
+}
+
 fn excluded(deltas: &[StatDelta], baseline: &Baseline, rules: &UpgradeRules) -> bool {
     // Resistências elementais: no cap continua no cap; abaixo não desce mais.
     for e in ELEMENTS {
@@ -223,6 +243,9 @@ fn excluded(deltas: &[StatDelta], baseline: &Baseline, rules: &UpgradeRules) -> 
             return true;
         }
     }
+    if survival_pct(deltas, baseline).is_some_and(|p| p < limit - 1e-9) {
+        return true;
+    }
     false
 }
 
@@ -243,7 +266,7 @@ pub fn evaluate_upgrade(
         .iter()
         .find(|s| current_of(deltas, baseline, s).is_some())
         .and_then(|s| pct_change(deltas, baseline, s));
-    let ehp_pct = pct_change(deltas, baseline, "TotalEHP");
+    let ehp_pct = defence_pct(deltas, baseline);
     let weak_pct = HIT_TYPES
         .iter()
         .filter_map(|t| {
@@ -701,6 +724,26 @@ mod tests {
             dps_pct: eval.and_then(|e| e.dps_pct),
             ehp_pct: eval.and_then(|e| e.ehp_pct),
         }
+    }
+
+    // Abrandar o inimigo: o EHP por hit não muda, o tempo de sobrevivência
+    // sim — conta na parte defensiva e na perda máxima.
+    #[test]
+    fn survival_time_drives_defence_score() {
+        let r = UpgradeRules::default();
+        let mut b = base_line();
+        b.insert("EHPSurvivalTime".into(), 10.0);
+        let sd = |cur: f64, new: f64| StatDelta { stat: "EHPSurvivalTime".into(), base: new, delta: new - cur, pct: (new - cur) / new * 100.0 };
+        // Sem Temporal Chains (−40% de velocidade de acção): 16.67 s → 10 s.
+        let loses_slow = vec![sd(16.6667, 10.0)];
+        assert!(evaluate_upgrade(&loses_slow, &b, &r).is_none(), "perder o abrandamento é perda defensiva > 5%");
+        // Ganhar o abrandamento: +66.7%.
+        let gains = vec![sd(10.0, 16.6667)];
+        let e = evaluate_upgrade(&gains, &b, &r).unwrap();
+        assert!((e.ehp_pct.unwrap() - 66.667).abs() < 0.01, "{:?}", e.ehp_pct);
+        // Sem delta de tempo: 0 (mesmo com o EHP no baseline).
+        let dps = vec![ch("CombinedDPS", 240.0, 252.0)];
+        assert_eq!(evaluate_upgrade(&dps, &b, &r).unwrap().ehp_pct, Some(0.0));
     }
 
     #[test]
