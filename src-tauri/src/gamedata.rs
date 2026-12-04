@@ -752,18 +752,8 @@ pub struct SlotOption {
 /// base_type → inventoryId(s) candidatos (o PoB/GGG usam estes nomes de slot).
 /// Rings e armas têm 2 slots → compara-se vs cada e fica o melhor.
 pub(crate) fn candidate_slots(item_type: &str) -> Vec<&'static str> {
-    let t = item_type.to_lowercase();
-    match t.as_str() {
-        "ring" => vec!["Ring", "Ring2"],
-        "amulet" => vec!["Amulet"],
-        "belt" => vec!["Belt"],
-        "helmet" | "helm" => vec!["Helm"],
-        "body armour" | "body armor" => vec!["BodyArmour"],
-        "gloves" => vec!["Gloves"],
-        "boots" => vec!["Boots"],
-        "quiver" | "shield" | "buckler" | "focus" => vec!["Offhand", "Weapon2"],
-        _ => vec!["Weapon", "Weapon2"], // armas (wand/bow/staff/mace/…)
-    }
+    // Mesmo mapeamento do core (tipo desconhecido/jewel/flask → sem slot).
+    core::gamedata::candidate_slots(item_type)
 }
 
 /// (item_id, inventoryId, base_type) dos items equipados cujo slot está em `slots`.

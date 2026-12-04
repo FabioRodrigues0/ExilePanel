@@ -244,8 +244,11 @@ struct ExileApp {
     /// até o canvas ter tamanho.
     debug_tree_hover_lock: Option<usize>,
     debug_tree_hover_tries: u8,
-    /// Personagem para a qual o último scan de upgrades correu (auto/manual).
+    /// Dono (`"{jogo}:{personagem}"`) do último scan de upgrades (auto/manual).
+    /// O poller dum scan só escreve resultados enquanto este for o seu dono.
     upgrades_scanned_for: Option<String>,
+    /// Cancela o worker do scan em curso (troca de personagem).
+    upgrades_cancel: Option<Arc<AtomicBool>>,
     /// Conexões sqlite persistentes (só no thread da UI).
     user_db: RefCell<Option<core::rusqlite::Connection>>,
     game_db: RefCell<Option<core::rusqlite::Connection>>,
@@ -1309,6 +1312,7 @@ impl ExileApp {
             debug_tree_hover_lock: None,
             debug_tree_hover_tries: 0,
             upgrades_scanned_for: None,
+            upgrades_cancel: None,
             user_db: RefCell::new(None),
             game_db: RefCell::new(None),
             vc_char: None,
@@ -1361,7 +1365,7 @@ impl ExileApp {
         self.support_swap_selects.clear();
         self.support_swap_selects_fp.clear();
         self.stash_jewel_cands.clear();
-        self.upgrades_scanned_for = None;
+        self.cancel_upgrades_scan();
         self.selected_item = None;
         self.selected_skill = None;
         self.imported_skills = None;
@@ -3245,10 +3249,15 @@ impl ExileApp {
         });
 
         self.stashes.upgrades_tab_id = tab_ids.first().cloned();
-        self.upgrades_scanned_for = Some(name.clone());
 
         let game = auth::game();
         let league = auth::league();
+        let scan_key = upgrades_owner_key(&game, &name);
+        self.cancel_upgrades_scan();
+        self.upgrades_scanned_for = Some(scan_key.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.upgrades_cancel = Some(cancel.clone());
+        let worker_cancel = cancel.clone();
         let rules = self.settings.upgrade_rules_for(&game, &name);
         let cached = crate::upgrades_panel::load_upgrades_cache(&game, &name, &league);
         let total_tabs = tab_ids.len();
@@ -3333,6 +3342,10 @@ impl ExileApp {
                     let mut scored_any_tab = false;
 
                     for (i, tab_id) in tab_ids.iter().enumerate() {
+                        if worker_cancel.load(Ordering::Relaxed) {
+                            eprintln!("[upgrades] scan cancelado (troca de personagem)");
+                            return Err("cancelled".to_string());
+                        }
                         if i > 0 {
                             std::thread::sleep(Duration::from_millis(250));
                         }
@@ -3464,6 +3477,12 @@ impl ExileApp {
                 };
                 let stalled = snap.finished.is_none() && snap.last_progress.elapsed() > stall;
                 let stop = this.update(cx, |app, cx| {
+                    // Scan doutra personagem (trocou entretanto): não escreve nada.
+                    if app.upgrades_scanned_for.as_deref() != Some(scan_key.as_str())
+                        || cancel.load(Ordering::Relaxed)
+                    {
+                        return true;
+                    }
                     if !snap.jewels.is_empty() {
                         app.stash_jewel_cands = snap.jewels.clone();
                         app.jewel_selects_fp.clear();
@@ -3529,6 +3548,44 @@ impl ExileApp {
         .detach();
     }
 
+    /// Pára o worker do scan em curso e esquece os resultados (troca de
+    /// personagem/jogo). O próximo `ensure_upgrades_scan` recalcula.
+    fn cancel_upgrades_scan(&mut self) {
+        if let Some(c) = self.upgrades_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.upgrades_scanned_for = None;
+        self.stashes.upgrades = stash_screen::UpgradesLoad::Idle;
+    }
+
+    /// Upgrades a mostrar para a personagem activa: só os calculados para ela
+    /// (mesmo jogo) e cuja peça substituída ainda está equipada.
+    fn upgrades_view(&mut self, active: &Option<String>) -> stash_screen::UpgradesLoad {
+        use stash_screen::UpgradesLoad;
+        let Some(name) = active.clone() else {
+            return UpgradesLoad::Idle;
+        };
+        let game = self.settings.game.clone();
+        let equipped: Vec<String> = self
+            .view_items(active)
+            .iter()
+            .filter(|it| it.container == "equipment")
+            .map(|it| it.item_id.clone())
+            .collect();
+        let ids: Vec<&str> = equipped.iter().map(String::as_str).collect();
+        let keep = |v: &[core::account::upgrades::UpgradeItem]| -> Vec<core::account::upgrades::UpgradeItem> {
+            v.iter().filter(|u| u.belongs_to(&game, &name, &ids)).cloned().collect()
+        };
+        match &self.stashes.upgrades {
+            UpgradesLoad::Loading { progress, items } => UpgradesLoad::Loading {
+                progress: progress.clone(),
+                items: keep(items),
+            },
+            UpgradesLoad::Done(items) => UpgradesLoad::Done(keep(items)),
+            other => other.clone(),
+        }
+    }
+
     /// Auto-scan (ou refresh forçado) quando há personagem + tabs de stash.
     /// Não dispara em ciclo: só com `Idle`, mudança de personagem, ou `force`.
     pub(crate) fn ensure_upgrades_scan(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -3567,21 +3624,22 @@ impl ExileApp {
             }
             TabsLoad::Loading => {}
             TabsLoad::Done(tabs) => {
-                if self.stashes.upgrades.is_running() {
+                let key = upgrades_owner_key(&auth::game(), &name);
+                let char_changed = self.upgrades_scanned_for.as_deref() != Some(key.as_str());
+                if !char_changed && self.stashes.upgrades.is_running() {
                     return;
                 }
-                let char_changed =
-                    self.upgrades_scanned_for.as_deref() != Some(name.as_str());
-                let need = force
-                    || matches!(self.stashes.upgrades, UpgradesLoad::Idle)
-                    || (char_changed
-                        && !self.stashes.upgrades.is_running());
+                let need = force || char_changed || matches!(self.stashes.upgrades, UpgradesLoad::Idle);
                 if !need {
                     return;
                 }
                 let ids = crate::upgrades_panel::upgrade_scan_tab_ids(tabs);
+                if char_changed {
+                    // Resultados/scan doutra personagem: descarta e recalcula.
+                    self.cancel_upgrades_scan();
+                }
                 if ids.is_empty() {
-                    self.upgrades_scanned_for = Some(name);
+                    self.upgrades_scanned_for = Some(key);
                     self.stashes.upgrades = UpgradesLoad::Done(vec![]);
                     cx.notify();
                     return;
@@ -4334,6 +4392,7 @@ impl ExileApp {
         } else {
             Vec::new()
         };
+        let upgrades_view = self.upgrades_view(&active);
         let th = &self.theme;
         match &self.calc_load {
             CalcLoad::Done(r) => {
@@ -4343,7 +4402,7 @@ impl ExileApp {
                     &self.settings.game,
                     &items,
                     &None,
-                    &self.stashes.upgrades,
+                    &upgrades_view,
                     cx,
                 );
                 let main_group = Self::main_group_for(&self.settings, r);
@@ -6003,6 +6062,7 @@ impl Render for ExileApp {
                     let sel_contrib = selected
                         .as_ref()
                         .and_then(|id| self.contrib_state(&format!("item:{id}")));
+                    let upgrades_view = self.upgrades_view(&active);
                     let upgrade_rules = active
                         .as_deref()
                         .map(|n| self.settings.upgrade_rules_for(&self.settings.game, n))
@@ -6017,7 +6077,7 @@ impl Render for ExileApp {
                         &self.jewel_selects,
                         &jewel_rows,
                         sel_contrib,
-                        &self.stashes.upgrades,
+                        &upgrades_view,
                         &self.stashes.tabs,
                         &upgrade_rules,
                         &items_for_sync,
@@ -8649,4 +8709,9 @@ fn main() {
 
         cx.activate(true);
     });
+}
+
+/// Dono dum scan de upgrades: jogo + personagem.
+fn upgrades_owner_key(game: &str, name: &str) -> String {
+    format!("{game}:{name}")
 }

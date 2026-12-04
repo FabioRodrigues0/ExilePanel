@@ -40,6 +40,28 @@ pub struct UpgradeItem {
     /// Variação % do TotalEHP (None = sem valor actual).
     #[serde(default)]
     pub ehp_pct: Option<f64>,
+    /// Jogo e personagem para quem a sugestão foi calculada.
+    #[serde(default)]
+    pub game: String,
+    #[serde(default)]
+    pub character: String,
+    /// id do item equipado que substitui (None = slot vazio).
+    #[serde(default)]
+    pub replaced_id: Option<String>,
+}
+
+impl UpgradeItem {
+    /// A sugestão é desta personagem e a peça substituída ainda está equipada
+    /// (`equipped_ids` = ids do equipamento actual)? Sugestões sem dono (cache
+    /// antiga) nunca passam.
+    pub fn belongs_to(&self, game: &str, character: &str, equipped_ids: &[&str]) -> bool {
+        self.game == game
+            && self.character == character
+            && self
+                .replaced_id
+                .as_deref()
+                .is_none_or(|id| equipped_ids.contains(&id))
+    }
 }
 
 const UPGRADE_STATS: &[&str] = &[
@@ -476,6 +498,20 @@ pub fn character_defence_profile(
     defence_profile(&pieces)
 }
 
+/// Slots de equipamento onde a base cabe (vazio = jewel, flask, charm, base
+/// desconhecida… → não é candidato a upgrade de equipamento).
+pub fn item_slots(game_db: &Connection, game: &str, base: &str) -> Vec<&'static str> {
+    let item_type: Option<String> = game_db
+        .query_row(
+            "SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2",
+            (game, base),
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    gamedata::candidate_slots(item_type.as_deref().unwrap_or(""))
+}
+
 /// Ordena por `score` descendente.
 pub fn sort_upgrades(upgrades: &mut [UpgradeItem]) {
     upgrades.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -504,8 +540,11 @@ pub fn stash_upgrades_into(
         .iter()
         .filter(|it| {
             matches!(it.frame_type, 0 | 1 | 2 | 3 | 9)
-                && it.base_type.is_some()
                 && !it.type_line.is_empty()
+                && it
+                    .base_type
+                    .as_deref()
+                    .is_some_and(|b| !item_slots(game_db, game, b).is_empty())
         })
         .collect();
 
@@ -561,6 +600,17 @@ pub fn stash_upgrades_into(
             }
         };
 
+        // Defesa extra: o slot comparado tem de ser um onde a peça cabe.
+        let slot_ok = result.compared_slot.as_deref().is_none_or(|cs| {
+            it.base_type
+                .as_deref()
+                .is_some_and(|b| item_slots(game_db, game, b).contains(&cs))
+        });
+        if !slot_ok {
+            sort_upgrades(upgrades);
+            on_progress(i + 1, n, upgrades);
+            continue;
+        }
         if let Some(eval) = evaluate_upgrade(&result.deltas, &baseline, rules) {
             let replaces_name = result
                 .replaced_item
@@ -579,6 +629,9 @@ pub fn stash_upgrades_into(
                 frame_type: it.frame_type,
                 ilvl: it.ilvl,
                 slot: result.compared_slot,
+                replaced_id: result.replaced_item.clone(),
+                game: game.to_string(),
+                character: name.to_string(),
                 replaces_name,
                 explicit_mods: json_mod_texts(&it.explicit_mods),
                 implicit_mods: json_mod_texts(&it.implicit_mods),
@@ -726,6 +779,9 @@ mod tests {
             score: eval.map_or(0.0, |e| e.score),
             dps_pct: eval.and_then(|e| e.dps_pct),
             ehp_pct: eval.and_then(|e| e.ehp_pct),
+            game: "poe1".into(),
+            character: "X".into(),
+            replaced_id: None,
         }
     }
 
@@ -910,7 +966,8 @@ mod tests {
                (3,'poe1','EvaGloves','Gloves'),(4,'poe1','EvaBoots','Boots'),
                (5,'poe1','ArmBoots','Boots'),(6,'poe1','HybBoots','Boots'),
                (7,'poe1','Ring','Ring'),(8,'poe1','Sword','One Hand Sword'),
-               (9,'poe1','ArmShield','Shield');
+               (9,'poe1','ArmShield','Shield'),
+               (10,'poe1','Cobalt Jewel','Jewel'),(11,'poe1','Life Flask','LifeFlask');
              INSERT INTO base_item_armour VALUES
                (1,0,100,0),(2,0,300,0),(3,0,80,0),(4,0,90,0),
                (5,90,0,0),(6,50,50,0),(9,200,0,0);",
@@ -966,6 +1023,47 @@ mod tests {
         ];
         stash_upgrades_into(&u, &g, "poe1", "X", &ok, None, None, None, &UpgradeRules::default(), &mut out, |_, n, _| total = Some(n));
         assert_eq!(total, Some(3));
+    }
+
+    #[test]
+    fn jewels_and_flasks_are_not_slot_candidates() {
+        let (u, g) = mem_dbs();
+        assert!(item_slots(&g, "poe1", "Cobalt Jewel").is_empty());
+        assert!(item_slots(&g, "poe1", "Life Flask").is_empty());
+        assert!(item_slots(&g, "poe1", "Base Desconhecida").is_empty());
+        assert_eq!(item_slots(&g, "poe1", "Sword"), vec!["Weapon", "Weapon2"]);
+        // Um jewel e uma flask na stash nunca chegam a ser comparados (com uma
+        // arma ou outro slot qualquer).
+        let items = vec![stash(2, "j", "Cobalt Jewel", &[]), stash(1, "f", "Life Flask", &[])];
+        let mut total = None;
+        let mut out = vec![];
+        stash_upgrades_into(&u, &g, "poe1", "X", &items, None, None, None, &UpgradeRules::default(), &mut out, |_, n, _| total = Some(n));
+        assert_eq!(total, None);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn suggestions_belong_to_active_character() {
+        let r = UpgradeRules::default();
+        let mut u = item("a", vec![ch("CombinedDPS", 100.0, 110.0)], &r);
+        u.replaced_id = Some("w".into());
+        assert!(u.belongs_to("poe1", "X", &["w", "h"]));
+        // Outra personagem do mesmo jogo, ou outro jogo → escondida.
+        assert!(!u.belongs_to("poe1", "Y", &["w", "h"]));
+        assert!(!u.belongs_to("poe2", "X", &["w", "h"]));
+        // A peça substituída já não está equipada → escondida.
+        assert!(!u.belongs_to("poe1", "X", &["h"]));
+        // Slot vazio (sem peça substituída) → mostra.
+        u.replaced_id = None;
+        assert!(u.belongs_to("poe1", "X", &[]));
+        // Cache antiga sem dono → nunca mostra.
+        let old: UpgradeItem = serde_json::from_value(serde_json::json!({
+            "name": "z", "type_line": "", "base_type": null, "icon": null, "frame_type": 2,
+            "ilvl": 1, "slot": "Weapon", "replaces_name": null, "explicit_mods": [],
+            "implicit_mods": [], "sockets": [], "deltas": [], "lines_matched": 0, "lines_total": 0
+        }))
+        .unwrap();
+        assert!(!old.belongs_to("poe1", "X", &[]));
     }
 
     #[test]

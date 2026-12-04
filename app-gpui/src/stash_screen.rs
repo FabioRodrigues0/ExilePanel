@@ -58,6 +58,7 @@ pub enum SellLoad {
 }
 
 /// Resultado de `stash_upgrades` (Stashes + filtro no Items).
+#[derive(Clone)]
 pub enum UpgradesLoad {
     Idle,
     /// Scan em curso: `progress` é o texto "N/M tabs", `items` já encontrados

@@ -408,9 +408,24 @@ pub fn candidate_slots(item_type: &str) -> Vec<&'static str> {
         "body armour" | "body armor" => vec!["BodyArmour"],
         "gloves" => vec!["Gloves"],
         "boots" => vec!["Boots"],
-        "quiver" | "shield" | "buckler" | "focus" => vec!["Offhand", "Weapon2"],
-        _ => vec!["Weapon", "Weapon2"],
+        "quiver" | "shield" | "buckler" | "focus" | "foci" => vec!["Offhand", "Weapon2"],
+        t if is_weapon_kind(t) => vec!["Weapon", "Weapon2"],
+        // Jewels, flasks, charms, gems, bases sem tipo conhecido…: não cabem em
+        // nenhum slot de equipamento comparável (antes caíam em "arma").
+        _ => vec![],
     }
+}
+
+/// `item_type` (minúsculas) é uma arma? Lista explícita + "one/two hand(ed) …",
+/// para um tipo desconhecido nunca ser tratado como arma.
+fn is_weapon_kind(t: &str) -> bool {
+    matches!(
+        t,
+        "bow" | "crossbow" | "claw" | "dagger" | "rune dagger" | "spear" | "flail" | "staff"
+            | "warstaff" | "quarterstaff" | "wand" | "sceptre" | "talisman" | "fishing rod"
+    ) || t.starts_with("one hand")
+        || t.starts_with("two hand")
+        || t.starts_with("thrusting one hand")
 }
 
 pub fn equipped_in_slots(conn: &Connection, game: &str, name: &str, slots: &[&str]) -> Vec<(String, String, String)> {
@@ -2075,5 +2090,24 @@ mod timeless_node_power_tests {
             },
         );
         assert!(crate::tree_jewels::stats_for_power_add(&ovr, &["orig".into()], 42).is_none());
+    }
+}
+
+#[cfg(test)]
+mod candidate_slot_tests {
+    use super::candidate_slots;
+
+    #[test]
+    fn only_compatible_slots() {
+        assert_eq!(candidate_slots("Ring"), vec!["Ring", "Ring2"]);
+        assert_eq!(candidate_slots("Boots"), vec!["Boots"]);
+        assert_eq!(candidate_slots("Shield"), vec!["Offhand", "Weapon2"]);
+        for w in ["Wand", "Bow", "One Hand Sword", "Two Handed Axe", "Thrusting One Hand Sword", "Claw", "Staff"] {
+            assert_eq!(candidate_slots(w), vec!["Weapon", "Weapon2"], "{w}");
+        }
+        // Antes: tudo o que não era reconhecido caía em arma.
+        for t in ["Jewel", "AbyssJewel", "Abyss Jewel", "Flask", "LifeFlask", "Charm", "Active Skill Gem", ""] {
+            assert!(candidate_slots(t).is_empty(), "{t}");
+        }
     }
 }
