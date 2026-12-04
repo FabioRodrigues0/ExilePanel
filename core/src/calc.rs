@@ -946,8 +946,10 @@ pub fn top_skill(r: &CalcResult) -> Option<(i64, String, Option<String>)> {
         }
         0.
     };
+    // Explosões de inimigos (dano por kill) não são a skill principal.
     r.skills
         .iter()
+        .filter(|s| s.source.as_deref() != Some("Explode"))
         .max_by(|a, b| head(a).total_cmp(&head(b)))
         .map(|s| (s.group, s.name.clone(), s.part.clone()))
 }
@@ -1271,6 +1273,8 @@ fn calculate_with(
     let mut item_supports: Vec<skills::ItemSupport> = vec![];
     // "Curse Enemies with X on Hit" e afins (ExtraSkill).
     let mut item_skills: Vec<skills::ItemSkill> = vec![];
+    // "Enemies you Kill Explode..." (ExplodeMod).
+    let mut explodes: Vec<skills::Explode> = vec![];
 
     // Base (CalcSetup.lua).
     if let Some(bc) = &base_class {
@@ -1807,6 +1811,35 @@ fn calculate_with(
                         used = true;
                     }
                     _ => skipped.push("condition not supported yet".into()),
+                }
+                continue;
+            }
+            // ModParser `ExplodeMod` (+ o marcador `CanExplode`): chance (com
+            // as condições da linha) num mod próprio por fonte; o dano é a
+            // skill `EnemyExplode` (calc_skills `Explode`).
+            if e.name == "CanExplode" {
+                used = true;
+                continue;
+            }
+            if e.name == "ExplodeMod" && e.kind == "LIST" {
+                let item = (owner_type == "item").then_some(owner_id.as_str());
+                let parsed = (|| {
+                    let tags = mods::resolve_tags(&e.tags, &values, item, item_hand)?;
+                    if mods::unsupported_tag(&tags).is_some() {
+                        return None;
+                    }
+                    let amount = eval(&e.value["amount"], &values)?;
+                    let chance = eval(&e.value["chance"], &values).unwrap_or(1.);
+                    Some((tags, amount, chance, e.value["type"].as_str()?.to_string()))
+                })();
+                match parsed {
+                    Some((tags, amount, chance, dtype)) => {
+                        let key = format!("ExplodeChance:{}", explodes.len());
+                        db.add_tagged(&key, "BASE", chance, &source, 0, 0, 0, tags);
+                        explodes.push(skills::Explode { key, amount, dtype, source: source.clone() });
+                        used = true;
+                    }
+                    None => skipped.push("condition not supported yet".into()),
                 }
                 continue;
             }
@@ -3303,10 +3336,31 @@ fn calculate_with(
     // ---- Skills (gems da personagem, calc_skills.rs) ----
     let _t_sk = std::time::Instant::now();
     let (skill_list, skill_notes, skill_buffs) = skills::compute(
-        conn, game_db, game, name, weapon_set, &c, &mut db, &hand_ctx, &gem_props, &item_supports, &item_skills, fixed, exclude,
+        conn, game_db, game, name, weapon_set, &c, &mut db, &hand_ctx, &gem_props, &item_supports, &item_skills, &explodes, fixed, exclude,
     );
     if std::env::var("TIME").is_ok() {
         eprintln!("[TIME] skills::compute = {} ms", _t_sk.elapsed().as_millis());
+    }
+    // Explosões de inimigos mortos: componente à parte (dano médio por kill,
+    // somado sobre as fontes), pra aparecer nas diferenças dos upgrades.
+    {
+        let per_kill: Vec<(String, f64)> = skill_list
+            .iter()
+            .filter(|s| s.source.as_deref() == Some("Explode"))
+            .filter_map(|s| {
+                let v = ["AverageDamage", "CombinedDPS"].iter().find_map(|k| s.stats.get(*k))?.value;
+                (v > 0.).then(|| (s.name.clone(), v))
+            })
+            .collect();
+        if !per_kill.is_empty() {
+            stats.insert(
+                "EnemyExplosionDamage".into(),
+                Stat {
+                    value: per_kill.iter().map(|(_, v)| v).sum(),
+                    breakdown: per_kill.into_iter().map(|(n, v)| Contribution { source: n, mod_type: "BASE".into(), value: v }).collect(),
+                },
+            );
+        }
     }
     // Rage final (a de `combat_buffs`, já com os buffs das skills — que também
     // podem dar o Condition:CanGainRage).
@@ -3737,6 +3791,61 @@ mod tests {
         assert!(without < 0., "trocar as luvas da curse devia baixar o DPS: {without}");
         let same = dps(&["Curse Enemies with Flammability on Hit"]);
         assert!(same.abs() < 1e-6, "mesma curse: {same}");
+    }
+
+    // "Enemies you Kill Explode..." (ExplodeMod): skill de explosão à parte,
+    // dano = % × vida do monstro × chance, com as condições da linha.
+    #[test]
+    fn enemy_explosions() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/gamedata.db");
+        if !std::path::Path::new(path).exists() {
+            return;
+        }
+        let game_db = Connection::open_with_flags(
+            format!("file:{path}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        let run = |curse: bool, lines: &[(&str, &str, &str)]| {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::migrate(&conn).unwrap();
+            conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe1', 'T', 'Witch', 90, '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, tree_version, report) VALUES ('poe1', 'T', 'now', 'test', '3_30', '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES ('poe1', 'T', 0, 0, 'Fireball', 'Fireball', 0, 20, 0)", []).unwrap();
+            if curse {
+                conn.execute("INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES ('poe1', 'T', 1, 0, 'Enfeeble', 'Enfeeble', 0, 20, 0)", []).unwrap();
+            }
+            conn.execute("INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe1', 'T', 'r', 'equipment', 'Ring', '', 'Iron Ring', '{}')", []).unwrap();
+            for (i, (text, tpl, vals)) in lines.iter().enumerate() {
+                conn.execute(
+                    r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe1', 'T', 'item', 'r', ?1, 'explicit', ?2, ?3, ?4)"#,
+                    (i as i64, text, tpl, vals),
+                )
+                .unwrap();
+            }
+            let r = calculate(&conn, &game_db, "poe1", "T", 1).unwrap();
+            assert_eq!(top_skill(&r).map(|t| t.1), Some("Fireball".to_string()));
+            assert!(!r.ignored.iter().any(|i| i.text.contains("Explode")), "{:?}", r.ignored.iter().map(|i| (&i.text, &i.reason)).collect::<Vec<_>>());
+            r.stats.get("EnemyExplosionDamage").map_or(0., |s| s.value)
+        };
+        let phys = |n: &str| (format!("Enemies you Kill Explode, dealing {n}% of their Life as Physical Damage"), format!("[{n}]"));
+        let (t5, v5) = phys("5");
+        let (t10, v10) = phys("10");
+        let tpl = "Enemies you Kill Explode, dealing #% of their Life as Physical Damage";
+        assert_eq!(run(false, &[]), 0.);
+        let d5 = run(false, &[(&t5, tpl, &v5)]);
+        let d10 = run(false, &[(&t10, tpl, &v10)]);
+        assert!(d5 > 0., "{d5}");
+        assert!((d10 / d5 - 2.).abs() < 0.01, "{d5} {d10}");
+        // Condição da linha: só com o inimigo amaldiçoado; chance 50% de 25%.
+        let cursed = "Cursed Enemies you or your Minions Kill have a #% chance to Explode, dealing a quarter of their maximum Life as Chaos Damage";
+        let ct = cursed.replace('#', "50");
+        assert_eq!(run(false, &[(&ct, cursed, "[50]")]), 0.);
+        let dc = run(true, &[(&ct, cursed, "[50]")]);
+        assert!(dc > 0., "{dc}");
+        // Mesmo nível, mesma vida: 25% × 0.5 = 12.5% (vs 5% físico, sem mods
+        // de dano: só a mitigação/efetividade pode diferir — ordem de grandeza).
+        assert!(dc / d5 > 1.5 && dc / d5 < 3.5, "{dc} {d5}");
     }
 
     #[test]

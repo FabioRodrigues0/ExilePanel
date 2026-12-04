@@ -139,6 +139,22 @@ pub struct ItemSkill {
     pub source: String,
 }
 
+// Explosão de inimigos mortos (ModParser `ExplodeMod`): "Enemies you Kill
+// Explode, dealing X% of their Life as Y", "Cursed Enemies ... chance to
+// Explode...". Como o PoB (CalcSetup `explodeSources` → skill escondida
+// `EnemyExplode`, grupo "On Kill Monster Explosion", parte "This Source
+// Only"): uma skill por fonte, dano base = amount% × vida do monstro (tabela
+// por nível do inimigo), escalado pelos mods do jogador como qualquer golpe
+// de área. A chance (e as condições da linha, ex. inimigo amaldiçoado) vem do
+// mod `key` no ModDb; o resultado é o dano médio por kill (× chance).
+#[derive(Clone, Debug)]
+pub struct Explode {
+    pub key: String,
+    pub amount: f64,
+    pub dtype: String,
+    pub source: String,
+}
+
 #[derive(Clone)]
 struct GemRow {
     group: i64,
@@ -165,6 +181,8 @@ struct GemRow {
     level_bonus: Vec<Contribution>,
     quality_bonus: Vec<Contribution>,
     gem: Option<GemInfo>,
+    // Skill de explosão (`EnemyExplode`) desta fonte.
+    explode: Option<Explode>,
 }
 
 // Caches de dados ESTÁTICOS do Admin (gems): eram relidos da BD em cada
@@ -880,6 +898,7 @@ pub fn compute(
     gem_props: &[GemProp],
     item_supports: &[ItemSupport],
     item_skills: &[ItemSkill],
+    explodes: &[Explode],
     // SkillsTab: no cálculo do outro weapon set, os grupos válidos no set
     // ativo (curses, auras...) ficam com os buffs calculados lá.
     fixed: Option<&(Vec<Buff>, HashSet<i64>)>,
@@ -917,6 +936,7 @@ pub fn compute(
                 level_bonus: vec![],
                 quality_bonus: vec![],
                 gem: None,
+                explode: None,
             })
         });
         // Gems em armas do outro weapon set não contam.
@@ -992,6 +1012,7 @@ pub fn compute(
                 level_bonus: vec![],
                 quality_bonus: vec![],
                 gem: None,
+                explode: None,
             });
             next_group += 1;
         }
@@ -1108,9 +1129,35 @@ pub fn compute(
                 level_bonus: vec![],
                 quality_bonus: vec![],
                 gem: gem_info(game_db, game, &is.skill_id),
+                explode: None,
             });
             item_skill_groups.insert(next_group);
             next_group += 1;
+        }
+        // Explosões: um grupo, uma skill por fonte (sem supports).
+        if !explodes.is_empty() && def("EnemyExplode").is_some() {
+            for x in explodes {
+                gems.push(GemRow {
+                    group: next_group,
+                    slot: None,
+                    name: format!("On Kill Monster Explosion ({})", x.source),
+                    id: Some("EnemyExplode".into()),
+                    support: false,
+                    level: 1,
+                    quality: 0,
+                    source: Some("Explode".into()),
+                    host: None,
+                    item: None,
+                    raw_level: Some(1),
+                    granted: true,
+                    from_support: None,
+                    level_bonus: vec![],
+                    quality_bonus: vec![],
+                    gem: None,
+                    explode: Some(x.clone()),
+                });
+            }
+            item_skill_groups.insert(next_group);
         }
     }
 
@@ -1340,7 +1387,9 @@ pub fn compute(
                 });
                 continue;
             };
-            for part in parts_of(&d) {
+            // Explosão: só "This Source Only" (cada fonte é uma skill).
+            let parts: Vec<Part> = if active.explode.is_some() { parts_of(&d).into_iter().take(1).collect() } else { parts_of(&d) };
+            for part in parts {
                 let start = db.mods.len();
                 let nb = buffs.len();
                 let r = skill(
@@ -2570,6 +2619,28 @@ fn skill(
                 *skill_data.entry("PhysicalMin".into()).or_insert(0.) += bonus;
                 *skill_data.entry("PhysicalMax".into()).or_insert(0.) += bonus;
             }
+        }
+        // Explosão de inimigos (CalcOffence `monsterExplode` +
+        // `hitChanceIsExplodeChance`): {T}EffectiveExplodePercentage ×
+        // monsterLife / 100, × a chance (dano médio por kill).
+        if let Some(x) = &active.explode {
+            let lvl = (c.enemy_level.max(1.) as usize).min(c.monster_life.len());
+            let monster_life = c.monster_life.get(lvl.saturating_sub(1)).copied().unwrap_or(0.);
+            let chance = db.sum_c("BASE", &[&x.key], cfg).clamp(0., 1.);
+            let types: Vec<(&str, f64)> = if x.dtype == "RandomElement" {
+                vec![("Fire", x.amount / 3.), ("Cold", x.amount / 3.), ("Lightning", x.amount / 3.)]
+            } else {
+                ORDER.iter().filter(|t| **t == x.dtype).map(|t| (*t, x.amount)).collect()
+            };
+            for (t, pct) in types {
+                let v = pct * monster_life / 100. * chance;
+                skill_data.insert(format!("{t}Min"), v);
+                skill_data.insert(format!("{t}Max"), v);
+            }
+            notes.push(format!(
+                "Enemy explosion: {}% of the monster's life ({monster_life}, enemy level {lvl}) as {} × {:.0}% chance — average per kill.",
+                x.amount, x.dtype, chance * 100.
+            ));
         }
         let mut base: [(f64, f64); 5] = [(0., 0.); 5];
         let mut base_bd: Vec<Vec<Contribution>> = vec![vec![]; 5];
@@ -5034,6 +5105,7 @@ mod tests {
                 level_bonus: vec![],
                 quality_bonus: vec![],
                 gem: None,
+                explode: None,
             },
             def: Some(def.into()),
         }
