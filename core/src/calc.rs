@@ -1269,6 +1269,8 @@ fn calculate_with(
     let mut gem_props: Vec<GemProp> = vec![];
     // "Socketed Gems are Supported by Level X Y" (ExtraSupport).
     let mut item_supports: Vec<skills::ItemSupport> = vec![];
+    // "Curse Enemies with X on Hit" e afins (ExtraSkill).
+    let mut item_skills: Vec<skills::ItemSkill> = vec![];
 
     // Base (CalcSetup.lua).
     if let Some(bc) = &base_class {
@@ -1336,6 +1338,9 @@ fn calculate_with(
         // "increased bonuses gained from Equipped X" que escala este item
         // (Focus, Quiver em uso, Amulet).
         bonus: Option<&'static str>,
+        // Slot do item equipado (Gloves, Ring2...) — origem das skills dadas
+        // pelo item (prioridade das curses).
+        slot: Option<String>,
     }
     // Armas/escudo em uso no set ativo: (mão, nome pra mostrar, base, props).
     let mut hands: Vec<(u8, String, String, JsonValue)> = vec![];
@@ -1473,6 +1478,7 @@ fn calculate_with(
                     },
                     focus,
                     bonus,
+                    slot: top.then(|| slot.clone()),
                 },
             );
         }
@@ -1533,6 +1539,7 @@ fn calculate_with(
                     bonus_slot,
                     focus: None,
                     bonus,
+                    slot: added.item_slot.clone(),
                 },
             );
         }
@@ -1773,6 +1780,30 @@ fn calculate_with(
                 match (e.value["skillId"].as_str(), eval(&e.value["level"], &values)) {
                     (Some(id), Some(level)) if !socketed || item.is_some() => {
                         item_supports.push(skills::ItemSupport { item: if socketed { item } else { None }, skill_id: id.to_string(), level: level as i64, source: source.clone() });
+                        used = true;
+                    }
+                    _ => skipped.push("condition not supported yet".into()),
+                }
+                continue;
+            }
+            // ModParser `ExtraSkill`: só as disparadas (curse on hit / on
+            // block) de items; "Grants Level X Skill" vem nas skills da API.
+            // Nota: "Enemies you Kill Explode" (ExplodeMod/CanExplode) ainda
+            // não tem cálculo — fica nas linhas ignoradas.
+            if e.name == "ExtraSkill" && e.kind == "LIST" {
+                let id = e.value["skillId"].as_str();
+                let level = eval(&e.value["level"], &values).unwrap_or(1.);
+                let triggered = e.value["triggered"].as_bool() == Some(true);
+                let plain_tags = e.tags.as_array().map_or(true, |a| a.is_empty());
+                match (id, owner_type.as_str()) {
+                    (Some(id), "item") if triggered && plain_tags && e.value.get("itemRequirement").is_none() => {
+                        item_skills.push(skills::ItemSkill {
+                            item: Some(owner_id.clone()),
+                            slot: items.get(&owner_id).and_then(|i| i.slot.clone()),
+                            skill_id: id.to_string(),
+                            level: level as i64,
+                            source: source.clone(),
+                        });
                         used = true;
                     }
                     _ => skipped.push("condition not supported yet".into()),
@@ -3272,7 +3303,7 @@ fn calculate_with(
     // ---- Skills (gems da personagem, calc_skills.rs) ----
     let _t_sk = std::time::Instant::now();
     let (skill_list, skill_notes, skill_buffs) = skills::compute(
-        conn, game_db, game, name, weapon_set, &c, &mut db, &hand_ctx, &gem_props, &item_supports, fixed, exclude,
+        conn, game_db, game, name, weapon_set, &c, &mut db, &hand_ctx, &gem_props, &item_supports, &item_skills, fixed, exclude,
     );
     if std::env::var("TIME").is_ok() {
         eprintln!("[TIME] skills::compute = {} ms", _t_sk.elapsed().as_millis());
@@ -3597,6 +3628,83 @@ mod tests {
 
     // Liga + calcula as personagens reais. Mesmas variáveis que o teste de
     // character_link: `cargo test --release calc_real -- --ignored --nocapture`.
+    // "Curse Enemies with X on Hit" (ExtraSkill) aplica a curse no inimigo,
+    // conta pro limite, e "You can apply an additional Curse" sobe o limite.
+    // Sem rede: personagem sintética em memória + a BD do jogo local (o teste
+    // não corre se ela não existir).
+    #[test]
+    fn curse_on_hit_items() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/gamedata.db");
+        if !std::path::Path::new(path).exists() {
+            eprintln!("sem gamedata.db — teste saltado");
+            return;
+        }
+        // immutable: não cria -wal/-shm ao lado do ficheiro.
+        let game_db = Connection::open_with_flags(
+            format!("file:{path}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        let run = |items: &[(&str, &str, &str)]| {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::migrate(&conn).unwrap();
+            conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe1', 'T', 'Witch', 90, '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, tree_version, report) VALUES ('poe1', 'T', 'now', 'test', '3_30', '{}')", []).unwrap();
+            // Uma curse por gem (Enfeeble).
+            conn.execute(
+                "INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES ('poe1', 'T', 0, 0, 'Enfeeble', 'Enfeeble', 0, 20, 0)",
+                [],
+            )
+            .unwrap();
+            for (i, (id, slot, line)) in items.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe1', 'T', ?1, 'equipment', ?2, '', 'Test', '{}')",
+                    (id, slot),
+                )
+                .unwrap();
+                conn.execute(
+                    r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe1', 'T', 'item', ?1, ?2, 'explicit', ?3, ?3, '[]')"#,
+                    (id, i as i64, line),
+                )
+                .unwrap();
+            }
+            let r = calculate(&conn, &game_db, "poe1", "T", 1).unwrap();
+            let curses = r.notes.iter().find_map(|n| n.strip_prefix("Curses on the enemy: ")).unwrap_or("").to_string();
+            let on_enemy = r.stats.get("EnemyCurses").map(|s| s.value);
+            (curses, on_enemy, r)
+        };
+        // Só a gem: Enfeeble.
+        let (c, _, _) = run(&[]);
+        assert_eq!(c, "Enfeeble.");
+        // Luvas com curse on hit: limite 1 → fica a de maior prioridade (a do
+        // item, como no `determineCursePriority`).
+        let (c, _, r) = run(&[("g", "Gloves", "Curse Enemies with Vulnerability on Hit")]);
+        assert_eq!(c, "Vulnerability.", "{:?}", r.notes);
+        assert!(r.skills.iter().any(|s| s.name == "Vulnerability" && s.source.as_deref() == Some("Gloves")));
+        // +1 ao limite (anel): as duas.
+        let (c, _, _) = run(&[
+            ("g", "Gloves", "Curse Enemies with Vulnerability on Hit"),
+            ("r", "Ring", "You can apply an additional Curse"),
+        ]);
+        assert!(c.contains("Vulnerability") && c.contains("Enfeeble"), "{c}");
+        // Sem as luvas: a curse do item desaparece.
+        let (c, _, _) = run(&[("r", "Ring", "You can apply an additional Curse")]);
+        assert_eq!(c, "Enfeeble.");
+        // PoE2: o mesmo mod, sem gems de curse.
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe2', 'T', 'Witch', 80, '{}')", []).unwrap();
+        conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, report) VALUES ('poe2', 'T', 'now', 'test', '{}')", []).unwrap();
+        conn.execute("INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe2', 'T', 'g', 'equipment', 'Gloves', '', 'Test', '{}')", []).unwrap();
+        conn.execute(
+            r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe2', 'T', 'item', 'g', 0, 'explicit', ?1, ?1, '[]')"#,
+            ["Curse Enemies with Vulnerability on Hit"],
+        )
+        .unwrap();
+        let r = calculate(&conn, &game_db, "poe2", "T", 1).unwrap();
+        assert!(r.notes.iter().any(|n| n.starts_with("Curses on the enemy: ") && n.contains("Vulnerability")), "{:?}", r.notes);
+    }
+
     #[test]
     #[ignore]
     fn calc_real_characters() {

@@ -125,6 +125,20 @@ pub struct ItemSupport {
     pub source: String,
 }
 
+// Skill dada por um mod de item (ModParser `ExtraSkill`), por agora só as
+// curses disparadas: "Curse Enemies with X on Hit" e afins. Entra como uma
+// gem própria num grupo à parte (sem supports, `noSupports`), com o slot do
+// item como origem — a prioridade da curse (`determineCursePriority`) e o
+// limite de curses são os mesmos das gems.
+#[derive(Clone)]
+pub struct ItemSkill {
+    pub item: Option<String>,
+    pub slot: Option<String>,
+    pub skill_id: String,
+    pub level: i64,
+    pub source: String,
+}
+
 #[derive(Clone)]
 struct GemRow {
     group: i64,
@@ -865,6 +879,7 @@ pub fn compute(
     hands: &[HandCtx],
     gem_props: &[GemProp],
     item_supports: &[ItemSupport],
+    item_skills: &[ItemSkill],
     // SkillsTab: no cálculo do outro weapon set, os grupos válidos no set
     // ativo (curses, auras...) ficam com os buffs calculados lá.
     fixed: Option<&(Vec<Buff>, HashSet<i64>)>,
@@ -873,7 +888,7 @@ pub fn compute(
     exclude: &[(String, String)],
 ) -> (Vec<SkillOut>, Vec<String>, Vec<Buff>) {
     let mut notes = vec![];
-    let gems: Vec<GemRow> = {
+    let mut gems: Vec<GemRow> = {
         let Ok(mut st) = conn.prepare_cached(
             "SELECT s.group_index, s.name, s.granted_effect_id, s.support, COALESCE(s.level, 1), COALESCE(s.quality, 0), s.source,
                     COALESCE(i.slot, CASE WHEN s.source IN ('Weapon', 'Offhand', 'Weapon2', 'Offhand2') THEN s.source END),
@@ -1057,6 +1072,48 @@ pub fn compute(
         })
     };
 
+    // Curses dadas por mods de item (ver `ItemSkill`): grupo próprio no fim,
+    // pra não mexer nos índices dos grupos das gems. Sem supports.
+    let mut item_skill_groups: HashSet<i64> = HashSet::new();
+    {
+        let mut next_group = gems.iter().map(|g| g.group).max().map_or(0, |g| g + 1);
+        for is in item_skills {
+            let Some(d) = def(&is.skill_id) else {
+                notes.push(format!("{}: skill {} not in the game DB.", is.source, is.skill_id));
+                continue;
+            };
+            if !names(d.get("skillTypes")).iter().any(|t| t == "AppliesCurse") {
+                continue;
+            }
+            let name = d.get("name").and_then(|n| n.as_str()).unwrap_or(&is.skill_id).to_string();
+            let max: Option<i64> = game_db
+                .query_row_c("SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2", (game, &is.skill_id), |r| r.get(0))
+                .ok()
+                .flatten();
+            let level = max.map_or(is.level, |m| is.level.min(m)).max(1);
+            gems.push(GemRow {
+                group: next_group,
+                slot: is.slot.clone(),
+                name,
+                id: Some(is.skill_id.clone()),
+                support: false,
+                level,
+                quality: 0,
+                source: is.slot.clone(),
+                host: None,
+                item: is.item.clone(),
+                raw_level: Some(level),
+                granted: true,
+                from_support: None,
+                level_bonus: vec![],
+                quality_bonus: vec![],
+                gem: gem_info(game_db, game, &is.skill_id),
+            });
+            item_skill_groups.insert(next_group);
+            next_group += 1;
+        }
+    }
+
     let mut out = vec![];
     let mut admin_old = false;
     // A mesma skill aparece às vezes duas vezes (dada pela arma e no slot de
@@ -1186,7 +1243,7 @@ pub fn compute(
             }
         }
         // Supports dadas pelo item onde as gems do grupo estão (ou por todos).
-        for is in item_supports {
+        for is in item_supports.iter().filter(|_| !item_skill_groups.contains(&group)) {
             let in_item = |g: &&&GemRow| is.item.is_none() || g.host.as_ref() == is.item.as_ref();
             let Some(base) = in_group.iter().find(in_item) else { continue };
             if supports.iter().any(|s| s.gem.id.as_deref() == Some(is.skill_id.as_str())) {
