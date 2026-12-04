@@ -3703,6 +3703,40 @@ mod tests {
         .unwrap();
         let r = calculate(&conn, &game_db, "poe2", "T", 1).unwrap();
         assert!(r.notes.iter().any(|n| n.starts_with("Curses on the enemy: ") && n.contains("Vulnerability")), "{:?}", r.notes);
+
+        // Caminho dos upgrades (`item_delta_from_parsed`, o mesmo da stash):
+        // Fireball + luvas com Flammability on Hit. Trocar por luvas sem a
+        // curse baixa o DPS; com a mesma curse fica igual.
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe1', 'T', 'Witch', 90, '{}')", []).unwrap();
+        conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, tree_version, report) VALUES ('poe1', 'T', 'now', 'test', '3_30', '{}')", []).unwrap();
+        conn.execute("INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES ('poe1', 'T', 0, 0, 'Fireball', 'Fireball', 0, 20, 0)", []).unwrap();
+        conn.execute("INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe1', 'T', 'g', 'equipment', 'Gloves', '', 'Silk Gloves', '{}')", []).unwrap();
+        conn.execute(
+            r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe1', 'T', 'item', 'g', 0, 'explicit', ?1, ?1, '[]')"#,
+            ["Curse Enemies with Flammability on Hit"],
+        )
+        .unwrap();
+        let cand = |mods: &[&str]| crate::price_check::parser::ParsedItem {
+            rarity: "Rare".into(),
+            name: "Cand".into(),
+            base_type: Some("Silk Gloves".into()),
+            item_level: Some(80),
+            mods: mods
+                .iter()
+                .map(|t| crate::price_check::parser::ModLine { text: t.to_string(), stat_id: None, value: None, group: None, is_implicit: false })
+                .collect(),
+            ..Default::default()
+        };
+        let dps = |mods: &[&str]| {
+            let r = crate::gamedata::item_delta_from_parsed(&conn, &game_db, "poe1", &cand(mods), "T", 1, Some("g"), None, None, None).unwrap();
+            r.deltas.iter().find(|d| d.stat == "CombinedDPS").map_or(0., |d| d.delta)
+        };
+        let without = dps(&["+10 to maximum Life"]);
+        assert!(without < 0., "trocar as luvas da curse devia baixar o DPS: {without}");
+        let same = dps(&["Curse Enemies with Flammability on Hit"]);
+        assert!(same.abs() < 1e-6, "mesma curse: {same}");
     }
 
     #[test]
