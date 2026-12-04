@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::Path};
 
+use crate::account::upgrades::UpgradeRules;
+
 pub const DEFAULT_HOTKEY: &str = "Alt+D";
 pub const SETTINGS_FILE: &str = "settings.json";
 
@@ -26,6 +28,9 @@ pub struct AppSettings {
     /// re-import/refresh não a apagar.
     #[serde(default)]
     pub main_skills: HashMap<String, MainSkillPref>,
+    /// Regras de pontuação dos upgrades, por personagem (mesma chave).
+    #[serde(default)]
+    pub upgrade_rules: HashMap<String, UpgradeRules>,
 }
 
 /// Skill principal gravada: o grupo de socket + o nome (o grupo pode mudar
@@ -50,6 +55,19 @@ impl AppSettings {
     /// Grava a skill principal da personagem (chamar `save_to_path` a seguir).
     pub fn set_main_skill(&mut self, game: &str, character: &str, pref: MainSkillPref) {
         self.main_skills.insert(Self::main_skill_key(game, character), pref);
+    }
+
+    /// Regras de upgrade da personagem (defaults se nunca gravadas).
+    pub fn upgrade_rules_for(&self, game: &str, character: &str) -> UpgradeRules {
+        self.upgrade_rules
+            .get(&Self::main_skill_key(game, character))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Grava as regras de upgrade da personagem (chamar `save_to_path` a seguir).
+    pub fn set_upgrade_rules(&mut self, game: &str, character: &str, rules: UpgradeRules) {
+        self.upgrade_rules.insert(Self::main_skill_key(game, character), rules);
     }
 
     /// Liga guardada do jogo dado.
@@ -113,6 +131,7 @@ impl Default for AppSettings {
             league_poe1: String::new(),
             league_poe2: String::new(),
             main_skills: HashMap::new(),
+            upgrade_rules: HashMap::new(),
         }
     }
 }
@@ -157,6 +176,26 @@ mod tests {
             Some(&MainSkillPref { group: 6, name: "Shield Shatter".into() })
         );
         assert!(back.main_skill_for("poe2", "ChillieBlock").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn upgrade_rules_per_character_roundtrip() {
+        use crate::account::upgrades::UpgradePreset;
+        let old = r#"{"league":"Covens","hotkey":"Alt+D","game":"poe1"}"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.upgrade_rules_for("poe1", "A"), UpgradeRules::default());
+
+        let dir = std::env::temp_dir().join(format!("ep-settings-rules-{}", std::process::id()));
+        let path = dir.join(SETTINGS_FILE);
+        let mut s = AppSettings::default();
+        let rules = UpgradeRules { max_defence_loss: 0.1, ..UpgradeRules::from_preset(UpgradePreset::Bossing) };
+        s.set_upgrade_rules("poe2", "A", rules.clone());
+        save_to_path(&path, &s).unwrap();
+        let back = load_from_path(&path);
+        assert_eq!(back.upgrade_rules_for("poe2", "A"), rules);
+        assert_eq!(back.upgrade_rules_for("poe2", "B"), UpgradeRules::default());
+        assert_eq!(back.upgrade_rules_for("poe1", "A"), UpgradeRules::default());
         let _ = fs::remove_dir_all(dir);
     }
 }

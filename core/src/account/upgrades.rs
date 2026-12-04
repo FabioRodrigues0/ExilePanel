@@ -3,6 +3,8 @@
 //! Cálculo síncrono e agnóstico do jogo; o fetch HTTP da tab fica no chamador.
 //! Gate PoE1 (API GGG) também fica na orquestração/UI.
 
+use std::collections::HashMap;
+
 use rusqlite::Connection;
 
 use super::stash::{StashItem, StashSocket};
@@ -29,6 +31,15 @@ pub struct UpgradeItem {
     pub deltas: Vec<StatDelta>,
     pub lines_matched: usize,
     pub lines_total: usize,
+    /// Pontuação das `UpgradeRules` usadas no scan (maior = melhor).
+    #[serde(default)]
+    pub score: f64,
+    /// Variação % do DPS de referência (None = sem valor actual).
+    #[serde(default)]
+    pub dps_pct: Option<f64>,
+    /// Variação % do TotalEHP (None = sem valor actual).
+    #[serde(default)]
+    pub ehp_pct: Option<f64>,
 }
 
 const UPGRADE_STATS: &[&str] = &[
@@ -45,7 +56,214 @@ const UPGRADE_STATS: &[&str] = &[
     "ColdResistTotal",
     "LightningResistTotal",
     "ChaosResistTotal",
+    "TotalEHP",
+    "PhysicalMaximumHitTaken",
+    "FireMaximumHitTaken",
+    "ColdMaximumHitTaken",
+    "LightningMaximumHitTaken",
+    "ChaosMaximumHitTaken",
 ];
+
+/// Stat de DPS de referência, por ordem de preferência.
+const DPS_STATS: &[&str] = &["CombinedDPS", "EffectiveDPS", "TotalDPS", "DPS"];
+/// Tipos de dano com `{Tipo}MaximumHitTaken` (calc_ehp).
+const HIT_TYPES: &[&str] = &["Physical", "Fire", "Cold", "Lightning", "Chaos"];
+const ELEMENTS: &[&str] = &["Fire", "Cold", "Lightning"];
+/// Os deltas vêm arredondados a 0.1 → tolerância nas comparações.
+const ROUND_EPS: f64 = 0.051;
+
+/// Perfil de pesos para ordenar upgrades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum UpgradePreset {
+    #[default]
+    Balanced,
+    Mapping,
+    Bossing,
+}
+
+impl UpgradePreset {
+    pub const ALL: [UpgradePreset; 3] = [Self::Balanced, Self::Mapping, Self::Bossing];
+
+    /// (w_dps, w_def)
+    pub fn weights(self) -> (f64, f64) {
+        match self {
+            Self::Balanced => (1.0, 1.0),
+            Self::Mapping => (1.5, 0.75),
+            Self::Bossing => (1.0, 1.5),
+        }
+    }
+}
+
+/// Regras de pontuação/filtro dos upgrades, gravadas por personagem.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct UpgradeRules {
+    pub preset: UpgradePreset,
+    /// Peso da variação % do DPS de referência.
+    pub w_dps: f64,
+    /// Peso da variação % do TotalEHP.
+    pub w_def: f64,
+    /// Peso do bónus do Max Hit do tipo de dano mais fraco.
+    pub w_weak: f64,
+    /// Perda máxima tolerada (fracção, 0.05 = 5%) do TotalEHP e de cada Max Hit.
+    pub max_defence_loss: f64,
+}
+
+impl Default for UpgradeRules {
+    fn default() -> Self {
+        Self::from_preset(UpgradePreset::Balanced)
+    }
+}
+
+impl UpgradeRules {
+    pub const DEFAULT_WEAK: f64 = 0.5;
+    pub const DEFAULT_MAX_LOSS: f64 = 0.05;
+
+    pub fn from_preset(preset: UpgradePreset) -> Self {
+        let (w_dps, w_def) = preset.weights();
+        Self {
+            preset,
+            w_dps,
+            w_def,
+            w_weak: Self::DEFAULT_WEAK,
+            max_defence_loss: Self::DEFAULT_MAX_LOSS,
+        }
+    }
+
+    /// Troca de preset mantendo a margem e o peso do ponto fraco.
+    pub fn with_preset(&self, preset: UpgradePreset) -> Self {
+        let (w_dps, w_def) = preset.weights();
+        Self { preset, w_dps, w_def, ..self.clone() }
+    }
+}
+
+/// Valores actuais da build (antes de trocar o item), por stat.
+pub type Baseline = HashMap<String, f64>;
+
+/// Stats que a avaliação precisa do estado actual (os deltas só trazem o que muda).
+pub fn baseline_from_calc(r: &crate::calc::CalcResult) -> Baseline {
+    let mut keys: Vec<String> = vec!["TotalEHP".into()];
+    for t in HIT_TYPES {
+        keys.push(format!("{t}MaximumHitTaken"));
+    }
+    for e in ELEMENTS {
+        keys.push(format!("{e}ResistTotal"));
+        keys.push(format!("{e}ResistMax"));
+    }
+    keys.into_iter()
+        .filter_map(|k| r.stats.get(&k).map(|s| (k, s.value)))
+        .collect()
+}
+
+/// Resultado da avaliação dum candidato que passou os filtros.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpgradeEval {
+    pub score: f64,
+    pub dps_pct: Option<f64>,
+    pub ehp_pct: Option<f64>,
+}
+
+/// `StatDelta.base` é o valor COM o item e `delta = novo − actual`.
+fn current_of(deltas: &[StatDelta], baseline: &Baseline, stat: &str) -> Option<f64> {
+    match deltas.iter().find(|d| d.stat == stat) {
+        Some(d) => Some(d.base - d.delta),
+        None => baseline.get(stat).copied(),
+    }
+}
+
+fn new_of(deltas: &[StatDelta], baseline: &Baseline, stat: &str) -> Option<f64> {
+    match deltas.iter().find(|d| d.stat == stat) {
+        Some(d) => Some(d.base),
+        None => baseline.get(stat).copied(),
+    }
+}
+
+/// Variação % (delta / actual × 100). Actual 0/ausente → None.
+fn pct_change(deltas: &[StatDelta], baseline: &Baseline, stat: &str) -> Option<f64> {
+    let cur = current_of(deltas, baseline, stat)?;
+    if cur.abs() < 1e-9 {
+        return None;
+    }
+    let delta = deltas.iter().find(|d| d.stat == stat).map_or(0.0, |d| d.delta);
+    Some(delta / cur * 100.0)
+}
+
+/// Algum filtro exclui o candidato?
+fn excluded(deltas: &[StatDelta], baseline: &Baseline, rules: &UpgradeRules) -> bool {
+    // Resistências elementais: no cap continua no cap; abaixo não desce mais.
+    for e in ELEMENTS {
+        let total = format!("{e}ResistTotal");
+        let max = format!("{e}ResistMax");
+        let (Some(cur), Some(new)) = (
+            current_of(deltas, baseline, &total),
+            new_of(deltas, baseline, &total),
+        ) else {
+            continue;
+        };
+        let cur_max = current_of(deltas, baseline, &max);
+        let new_max = new_of(deltas, baseline, &max);
+        let capped = cur_max.is_some_and(|m| cur + ROUND_EPS >= m);
+        if capped {
+            if new_max.is_some_and(|m| new + ROUND_EPS < m) {
+                return true;
+            }
+        } else if new + ROUND_EPS < cur {
+            return true;
+        }
+    }
+    // TODO: requisitos de atributos do item — o calc ainda não expõe os
+    // requisitos da peça nem se ficam cumpridos; sem dado não se filtra.
+
+    // TotalEHP e Max Hit por tipo: perda acima da margem exclui.
+    let limit = -rules.max_defence_loss.max(0.0) * 100.0;
+    let defence = std::iter::once("TotalEHP".to_string())
+        .chain(HIT_TYPES.iter().map(|t| format!("{t}MaximumHitTaken")));
+    for stat in defence {
+        if pct_change(deltas, baseline, &stat).is_some_and(|p| p < limit - 1e-9) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Avalia um candidato: `None` = não é upgrade (filtrado ou sem ganho).
+///
+/// `score = w_dps·%DPS + w_def·%TotalEHP + w_weak·%MaxHit(tipo mais fraco, só ganho)`.
+/// Sem nenhum termo calculável (build sem DPS nem EHP) cai no critério antigo
+/// (algum ganho relevante) com score 0.
+pub fn evaluate_upgrade(
+    deltas: &[StatDelta],
+    baseline: &Baseline,
+    rules: &UpgradeRules,
+) -> Option<UpgradeEval> {
+    if excluded(deltas, baseline, rules) {
+        return None;
+    }
+    let dps_pct = DPS_STATS
+        .iter()
+        .find(|s| current_of(deltas, baseline, s).is_some())
+        .and_then(|s| pct_change(deltas, baseline, s));
+    let ehp_pct = pct_change(deltas, baseline, "TotalEHP");
+    let weak_pct = HIT_TYPES
+        .iter()
+        .filter_map(|t| {
+            let stat = format!("{t}MaximumHitTaken");
+            current_of(deltas, baseline, &stat)
+                .filter(|v| *v > 1e-9)
+                .map(|v| (v, stat))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .and_then(|(_, stat)| pct_change(deltas, baseline, &stat))
+        .map(|p| p.max(0.0));
+
+    if dps_pct.is_none() && ehp_pct.is_none() {
+        return is_upgrade(deltas).then_some(UpgradeEval { score: 0.0, dps_pct, ehp_pct });
+    }
+    let score = rules.w_dps * dps_pct.unwrap_or(0.0)
+        + rules.w_def * ehp_pct.unwrap_or(0.0)
+        + rules.w_weak * weak_pct.unwrap_or(0.0);
+    (score > 1e-6).then_some(UpgradeEval { score, dps_pct, ehp_pct })
+}
 
 /// `ParsedItem` mínimo a partir dum `StashItem` (pura).
 pub fn parsed_from_stash_item(it: &StashItem) -> ParsedItem {
@@ -94,22 +312,6 @@ pub fn is_upgrade(deltas: &[StatDelta]) -> bool {
     any_positive && relevant
 }
 
-/// Score para ordenação: CombinedDPS se existir, senão o maior delta positivo.
-pub fn upgrade_score(deltas: &[StatDelta]) -> f64 {
-    deltas
-        .iter()
-        .find(|d| d.stat == "CombinedDPS")
-        .map(|d| d.delta)
-        .or_else(|| {
-            deltas
-                .iter()
-                .filter(|d| d.delta > 0.0)
-                .map(|d| d.delta)
-                .max_by(|a, b| a.total_cmp(b))
-        })
-        .unwrap_or(0.0)
-}
-
 fn json_mod_texts(mods: &[serde_json::Value]) -> Vec<String> {
     mods.iter()
         .filter_map(|v| match v {
@@ -154,6 +356,11 @@ fn resolve_replaced_name(conn: &Connection, game: &str, char_name: &str, rid: &s
     }
 }
 
+/// Ordena por `score` descendente.
+pub fn sort_upgrades(upgrades: &mut [UpgradeItem]) {
+    upgrades.sort_by(|a, b| b.score.total_cmp(&a.score));
+}
+
 /// Avalia items da stash (já fetched) contra a build `name`. Sem HTTP.
 #[allow(clippy::too_many_arguments)]
 /// Acumula upgrades de `items` em `upgrades` (já ordenado após cada candidato).
@@ -168,6 +375,7 @@ pub fn stash_upgrades_into(
     weapon_set: Option<i64>,
     skill_group: Option<i64>,
     skill_name: Option<&str>,
+    rules: &UpgradeRules,
     upgrades: &mut Vec<UpgradeItem>,
     mut on_progress: impl FnMut(usize, usize, &Vec<UpgradeItem>),
 ) {
@@ -182,6 +390,15 @@ pub fn stash_upgrades_into(
         .collect();
 
     let n = candidates.len();
+    // Estado actual da build (resists/cap, EHP, Max Hit): os deltas só trazem o
+    // que muda. Mesmo set de armas que `item_delta_from_parsed` (0 → 1).
+    let baseline = if n == 0 {
+        Baseline::new()
+    } else {
+        crate::calc::calculate(conn, game_db, game, name, if ws <= 0 { 1 } else { ws })
+            .map(|r| baseline_from_calc(&r))
+            .unwrap_or_default()
+    };
     for (i, it) in candidates.into_iter().enumerate() {
         let parsed = parsed_from_stash_item(it);
         let lines_total = parsed.mods.len();
@@ -199,15 +416,13 @@ pub fn stash_upgrades_into(
         ) {
             Ok(r) => r,
             Err(_) => {
-                upgrades.sort_by(|a, b| {
-                    upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas))
-                });
+                sort_upgrades(upgrades);
                 on_progress(i + 1, n, upgrades);
                 continue;
             }
         };
 
-        if is_upgrade(&result.deltas) {
+        if let Some(eval) = evaluate_upgrade(&result.deltas, &baseline, rules) {
             let replaces_name = result
                 .replaced_item
                 .as_deref()
@@ -232,12 +447,13 @@ pub fn stash_upgrades_into(
                 deltas: result.deltas,
                 lines_matched: result.lines_matched,
                 lines_total,
+                score: eval.score,
+                dps_pct: eval.dps_pct,
+                ehp_pct: eval.ehp_pct,
             });
         }
 
-        upgrades.sort_by(|a, b| {
-            upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas))
-        });
+        sort_upgrades(upgrades);
         on_progress(i + 1, n, upgrades);
     }
 }
@@ -251,6 +467,7 @@ pub fn stash_upgrades(
     weapon_set: Option<i64>,
     skill_group: Option<i64>,
     skill_name: Option<&str>,
+    rules: &UpgradeRules,
 ) -> Vec<UpgradeItem> {
     let mut upgrades = Vec::new();
     stash_upgrades_into(
@@ -262,6 +479,7 @@ pub fn stash_upgrades(
         weapon_set,
         skill_group,
         skill_name,
+        rules,
         &mut upgrades,
         |_, _, _| {},
     );
@@ -325,53 +543,160 @@ mod tests {
         assert!(is_upgrade(&[delta("CombinedDPS", 1.5), delta("Life", -2.0)]));
     }
 
-    #[test]
-    fn upgrade_score_prefers_combined_dps() {
-        let ds = vec![delta("Life", 50.0), delta("CombinedDPS", 12.0)];
-        assert!((upgrade_score(&ds) - 12.0).abs() < 1e-9);
-        let only_life = vec![delta("Life", 50.0)];
-        assert!((upgrade_score(&only_life) - 50.0).abs() < 1e-9);
-        assert_eq!(upgrade_score(&[]), 0.0);
+    /// Delta com valores actual → novo (base do StatDelta = valor novo).
+    fn ch(stat: &str, cur: f64, new: f64) -> StatDelta {
+        StatDelta { stat: stat.into(), base: new, delta: new - cur, pct: 0.0 }
+    }
+
+    /// Build de referência: resists no cap (75), EHP 10000, Max Hit por tipo
+    /// (Chaos é o mais fraco).
+    fn base_line() -> Baseline {
+        let mut b = Baseline::new();
+        b.insert("TotalEHP".into(), 10_000.0);
+        for (t, v) in [("Physical", 4000.0), ("Fire", 8000.0), ("Cold", 8000.0), ("Lightning", 8000.0), ("Chaos", 3000.0)] {
+            b.insert(format!("{t}MaximumHitTaken"), v);
+        }
+        for e in ["Fire", "Cold", "Lightning"] {
+            b.insert(format!("{e}ResistTotal"), 80.0);
+            b.insert(format!("{e}ResistMax"), 75.0);
+        }
+        b
+    }
+
+    fn score(ds: &[StatDelta], rules: &UpgradeRules) -> Option<f64> {
+        evaluate_upgrade(ds, &base_line(), rules).map(|e| e.score)
+    }
+
+    fn item(name: &str, deltas: Vec<StatDelta>, rules: &UpgradeRules) -> UpgradeItem {
+        let eval = evaluate_upgrade(&deltas, &base_line(), rules);
+        UpgradeItem {
+            name: name.into(),
+            type_line: String::new(),
+            base_type: None,
+            icon: None,
+            frame_type: 2,
+            ilvl: 1,
+            slot: None,
+            replaces_name: None,
+            explicit_mods: vec![],
+            implicit_mods: vec![],
+            sockets: vec![],
+            deltas,
+            lines_matched: 1,
+            lines_total: 1,
+            score: eval.map_or(0.0, |e| e.score),
+            dps_pct: eval.and_then(|e| e.dps_pct),
+            ehp_pct: eval.and_then(|e| e.ehp_pct),
+        }
     }
 
     #[test]
-    fn sort_by_score_desc() {
-        let mut items = vec![
-            UpgradeItem {
-                name: "a".into(),
-                type_line: String::new(),
-                base_type: None,
-                icon: None,
-                frame_type: 2,
-                ilvl: 1,
-                slot: None,
-                replaces_name: None,
-                explicit_mods: vec![],
-                implicit_mods: vec![],
-                sockets: vec![],
-                deltas: vec![delta("CombinedDPS", 5.0)],
-                lines_matched: 1,
-                lines_total: 1,
-            },
-            UpgradeItem {
-                name: "b".into(),
-                type_line: String::new(),
-                base_type: None,
-                icon: None,
-                frame_type: 2,
-                ilvl: 1,
-                slot: None,
-                replaces_name: None,
-                explicit_mods: vec![],
-                implicit_mods: vec![],
-                sockets: vec![],
-                deltas: vec![delta("CombinedDPS", 20.0)],
-                lines_matched: 1,
-                lines_total: 1,
-            },
-        ];
-        items.sort_by(|a, b| upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas)));
-        assert_eq!(items[0].name, "b");
-        assert_eq!(items[1].name, "a");
+    fn life_does_not_beat_five_pct_dps_in_balanced() {
+        let r = UpgradeRules::default();
+        // +50 Life → +0.5% EHP (absoluto maior, relativo menor).
+        let life = vec![ch("Life", 5000.0, 5050.0), ch("TotalEHP", 10_000.0, 10_050.0)];
+        // +5% DPS (+12 absoluto).
+        let dps = vec![ch("CombinedDPS", 240.0, 252.0)];
+        let (sl, sd) = (score(&life, &r).unwrap(), score(&dps, &r).unwrap());
+        assert!((sd - 5.0).abs() < 1e-9, "{sd}");
+        assert!(sd > sl, "dps {sd} vs life {sl}");
+        let e = evaluate_upgrade(&dps, &base_line(), &r).unwrap();
+        assert_eq!(e.ehp_pct, Some(0.0));
+    }
+
+    #[test]
+    fn capped_resist_dropping_below_cap_is_excluded() {
+        let r = UpgradeRules::default();
+        let ds = vec![ch("CombinedDPS", 100.0, 150.0), ch("FireResistTotal", 80.0, 70.0)];
+        assert!(score(&ds, &r).is_none());
+        // Perde overcap mas fica no cap → aceite.
+        let ok = vec![ch("CombinedDPS", 100.0, 150.0), ch("FireResistTotal", 80.0, 75.0)];
+        assert!(score(&ok, &r).is_some());
+        // Abaixo do cap e desce mais → excluído; sobe → aceite.
+        let mut b = base_line();
+        b.insert("ColdResistTotal".into(), 40.0);
+        let down = vec![ch("CombinedDPS", 100.0, 150.0), ch("ColdResistTotal", 40.0, 30.0)];
+        assert!(evaluate_upgrade(&down, &b, &r).is_none());
+        let up = vec![ch("ColdResistTotal", 40.0, 60.0), ch("TotalEHP", 10_000.0, 10_400.0)];
+        assert!(evaluate_upgrade(&up, &b, &r).is_some());
+    }
+
+    #[test]
+    fn defence_loss_above_margin_is_excluded() {
+        let r = UpgradeRules::default();
+        // -6% EHP > margem de 5%, mesmo com muito DPS.
+        let big_loss = vec![ch("CombinedDPS", 100.0, 200.0), ch("TotalEHP", 10_000.0, 9_400.0)];
+        assert!(score(&big_loss, &r).is_none());
+        // -4% EHP dentro da margem, ganho de DPS compensa.
+        let small_loss = vec![ch("CombinedDPS", 100.0, 120.0), ch("TotalEHP", 10_000.0, 9_600.0)];
+        assert!((score(&small_loss, &r).unwrap() - 16.0).abs() < 1e-9);
+        // Max Hit dum tipo a cair 10% também exclui.
+        let hit_loss = vec![ch("CombinedDPS", 100.0, 200.0), ch("FireMaximumHitTaken", 8000.0, 7200.0)];
+        assert!(score(&hit_loss, &r).is_none());
+        // Margem maior aceita.
+        let loose = UpgradeRules { max_defence_loss: 0.15, ..r };
+        assert!(score(&hit_loss, &loose).is_some());
+        assert!(score(&big_loss, &loose).is_some());
+    }
+
+    #[test]
+    fn presets_change_order() {
+        // A: +10% DPS. B: +8% EHP.
+        let a = vec![ch("CombinedDPS", 100.0, 110.0)];
+        let b = vec![ch("TotalEHP", 10_000.0, 10_800.0)];
+        let order = |p: UpgradePreset| {
+            let r = UpgradeRules::from_preset(p);
+            let mut items = vec![item("b", b.clone(), &r), item("a", a.clone(), &r)];
+            sort_upgrades(&mut items);
+            items[0].name.clone()
+        };
+        assert_eq!(order(UpgradePreset::Mapping), "a"); // 15 vs 6
+        assert_eq!(order(UpgradePreset::Bossing), "b"); // 10 vs 12
+        assert_eq!(order(UpgradePreset::Balanced), "a"); // 10 vs 8
+        let r = UpgradeRules::from_preset(UpgradePreset::Bossing);
+        assert_eq!((r.w_dps, r.w_def, r.w_weak, r.max_defence_loss), (1.0, 1.5, 0.5, 0.05));
+        // Trocar de preset mantém a margem.
+        let custom = UpgradeRules { max_defence_loss: 0.1, ..UpgradeRules::default() };
+        assert_eq!(custom.with_preset(UpgradePreset::Mapping).max_defence_loss, 0.1);
+    }
+
+    #[test]
+    fn weakest_max_hit_bonus() {
+        let r = UpgradeRules::default();
+        // Mesmo +10% Max Hit, mas Chaos (3000) é o tipo mais fraco.
+        let weak = vec![ch("ChaosMaximumHitTaken", 3000.0, 3300.0), ch("TotalEHP", 10_000.0, 10_100.0)];
+        let strong = vec![ch("FireMaximumHitTaken", 8000.0, 8800.0), ch("TotalEHP", 10_000.0, 10_100.0)];
+        let (sw, ss) = (score(&weak, &r).unwrap(), score(&strong, &r).unwrap());
+        assert!((sw - (1.0 + 0.5 * 10.0)).abs() < 1e-9, "{sw}");
+        assert!((ss - 1.0).abs() < 1e-9, "{ss}");
+        let no_weak = UpgradeRules { w_weak: 0.0, ..r };
+        assert!((score(&weak, &no_weak).unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zero_or_missing_current_is_ignored() {
+        let r = UpgradeRules::default();
+        // DPS actual 0 → termo ignorado (sem dividir por zero); EHP conta.
+        let ds = vec![ch("CombinedDPS", 0.0, 50.0), ch("TotalEHP", 10_000.0, 10_200.0)];
+        let e = evaluate_upgrade(&ds, &base_line(), &r).unwrap();
+        assert_eq!(e.dps_pct, None);
+        assert!((e.score - 2.0).abs() < 1e-9);
+        // Sem baseline nem DPS: critério antigo (ganho relevante), score 0.
+        let empty = Baseline::new();
+        let life = vec![ch("Life", 1000.0, 1050.0)];
+        assert_eq!(evaluate_upgrade(&life, &empty, &r).map(|e| e.score), Some(0.0));
+        assert!(evaluate_upgrade(&[ch("Foo", 1.0, 2.0)], &empty, &r).is_none());
+        // Sem ganho nenhum → não é upgrade.
+        assert!(score(&[ch("Life", 1000.0, 1000.0)], &r).is_none());
+    }
+
+    #[test]
+    fn rules_serde_defaults() {
+        let r: UpgradeRules = serde_json::from_str(r#"{"max_defence_loss":0.1}"#).unwrap();
+        assert_eq!(r.preset, UpgradePreset::Balanced);
+        assert_eq!((r.w_dps, r.w_def, r.max_defence_loss), (1.0, 1.0, 0.1));
+        let r = UpgradeRules::from_preset(UpgradePreset::Mapping);
+        let back: UpgradeRules = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
     }
 }

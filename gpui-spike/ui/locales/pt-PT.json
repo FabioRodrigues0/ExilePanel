@@ -606,5 +606,10 @@
  "Damage taken multiplier": "Multiplicador de dano recebido",
  "Enemy damage multiplier": "Multiplicador de dano do inimigo",
  "Resistance multiplier": "Multiplicador da resistência",
- "Damage reduction (%)": "Redução de dano (%)"
+ "Damage reduction (%)": "Redução de dano (%)",
+ "Balanced": "Equilibrado",
+ "Mapping": "Mapas",
+ "Bossing": "Bosses",
+ "Ranking": "Ordenação",
+ "Max EHP / Max Hit loss": "Perda máx. de EHP / Max Hit"
 }

@@ -1817,6 +1817,7 @@ pub fn render(
     sel_contrib: Option<ContribState>,
     upgrades: &crate::stash_screen::UpgradesLoad,
     stash_tabs: &crate::stash_screen::TabsLoad,
+    upgrade_rules: &core::account::upgrades::UpgradeRules,
     items: &[ItemView],
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
@@ -1951,7 +1952,7 @@ pub fn render(
                     .child(ui::t("Select an item to edit — or see upgrades below.")),
             )
             .child(crate::upgrades_panel::suggested_panel(
-                th, game, stash_tabs, upgrades, cx,
+                th, game, stash_tabs, upgrades, upgrade_rules, cx,
             ))
             .into_any_element(),
     };

@@ -3249,6 +3249,7 @@ impl ExileApp {
 
         let game = auth::game();
         let league = auth::league();
+        let rules = self.settings.upgrade_rules_for(&game, &name);
         let cached = crate::upgrades_panel::load_upgrades_cache(&game, &name, &league);
         let total_tabs = tab_ids.len();
         self.stashes.upgrades = UpgradesLoad::Loading {
@@ -3388,6 +3389,7 @@ impl ExileApp {
                             Some(0),
                             skill_group,
                             skill_name.as_deref(),
+                            &rules,
                             &mut live,
                             |scored, to_score, current| {
                                 if let Ok(mut g) = worker_slot.lock() {
@@ -4428,6 +4430,25 @@ impl ExileApp {
     fn sync_price_main_skill(&mut self, cx: &mut Context<Self>) {
         let skill = self.main_skill_ref();
         self.price.update(cx, |pc, _| pc.main_skill = skill);
+    }
+
+    /// Regras de upgrade da personagem activa (preset/margem) → grava e re-scan.
+    pub(crate) fn set_upgrade_rules(
+        &mut self,
+        rules: core::account::upgrades::UpgradeRules,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.active_char_name(cx) else {
+            return;
+        };
+        let game = self.settings.game.clone();
+        if self.settings.upgrade_rules_for(&game, &name) == rules {
+            return;
+        }
+        self.settings.set_upgrade_rules(&game, &name, rules);
+        self.save_settings();
+        self.ensure_upgrades_scan(true, cx);
+        cx.notify();
     }
 
     fn save_settings(&self) {
@@ -5982,6 +6003,10 @@ impl Render for ExileApp {
                     let sel_contrib = selected
                         .as_ref()
                         .and_then(|id| self.contrib_state(&format!("item:{id}")));
+                    let upgrade_rules = active
+                        .as_deref()
+                        .map(|n| self.settings.upgrade_rules_for(&self.settings.game, n))
+                        .unwrap_or_default();
                     items_screen::render(
                         &self.theme,
                         &self.settings.game,
@@ -5994,6 +6019,7 @@ impl Render for ExileApp {
                         sel_contrib,
                         &self.stashes.upgrades,
                         &self.stashes.tabs,
+                        &upgrade_rules,
                         &items_for_sync,
                         cx,
                     )

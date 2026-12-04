@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use core::account::pricing::{EXCHANGE_STASH_TYPES, ITEM_STASH_TYPES};
 use core::account::stash::StashTab;
-use core::account::upgrades::{upgrade_score, UpgradeItem};
+use core::account::upgrades::{UpgradeItem, UpgradePreset, UpgradeRules};
 use core::build_view::{ItemView, ModLineView};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, IntoElement, SharedString};
 use ui::{
@@ -252,22 +252,19 @@ fn append_slot_upgrade_cards(
 
 // ── Items: indicadores por slot + painel «Upgrades sugeridos» ───────────────
 
+/// «+5.0% DPS · +1.2% EHP» (só os termos com valor; senão o score).
 fn best_gain_label(u: &UpgradeItem) -> SharedString {
-    let score = upgrade_score(&u.deltas);
-    let stat = u
-        .deltas
-        .iter()
-        .find(|d| d.stat == "CombinedDPS")
-        .map(|d| d.stat.as_str())
-        .or_else(|| {
-            u.deltas
-                .iter()
-                .filter(|d| d.delta > 0.0)
-                .max_by(|a, b| a.delta.total_cmp(&b.delta))
-                .map(|d| d.stat.as_str())
-        })
-        .unwrap_or("gain");
-    SharedString::from(format!("+{:.0} {stat}", score))
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(p) = u.dps_pct.filter(|p| p.abs() >= 0.05) {
+        parts.push(format!("{p:+.1}% DPS"));
+    }
+    if let Some(p) = u.ehp_pct.filter(|p| p.abs() >= 0.05) {
+        parts.push(format!("{p:+.1}% EHP"));
+    }
+    if parts.is_empty() {
+        parts.push(format!("{:.1}", u.score));
+    }
+    SharedString::from(parts.join(" · "))
 }
 
 /// Dados do badge para um slot (None = sem upgrades nesse slot / sem Done).
@@ -283,7 +280,7 @@ pub fn slot_badge_data(slot: &str, snap: &UpgradesLoad) -> Option<UpgradeBadgeDa
     if for_slot.is_empty() {
         return None;
     }
-    for_slot.sort_by(|a, b| upgrade_score(&b.deltas).total_cmp(&upgrade_score(&a.deltas)));
+    for_slot.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = for_slot[0];
     let tip_lines: Vec<SharedString> = for_slot
         .iter()
@@ -421,12 +418,68 @@ fn start_items_upgrade_search(app: &mut ExileApp, cx: &mut Context<ExileApp>) {
     app.ensure_upgrades_scan(true, cx);
 }
 
+fn preset_label(p: UpgradePreset) -> &'static str {
+    match p {
+        UpgradePreset::Balanced => ui::t("Balanced"),
+        UpgradePreset::Mapping => ui::t("Mapping"),
+        UpgradePreset::Bossing => ui::t("Bossing"),
+    }
+}
+
+/// Margens de perda de EHP/Max Hit oferecidas no selector (fracção).
+const LOSS_CHOICES: [f64; 4] = [0.0, 0.02, 0.05, 0.10];
+
+/// Selector de preset + margem de perda tolerada (gravado por personagem).
+fn rules_controls(th: &Theme, rules: &UpgradeRules, cx: &mut Context<ExileApp>) -> gpui::Div {
+    let label = |text: &'static str| {
+        div()
+            .text_color(th.ramp_2)
+            .font_family(FONT)
+            .text_size(px(11.0))
+            .child(ui::t(text))
+    };
+    let mut presets = div().flex().flex_wrap().items_center().gap_1().child(label("Ranking"));
+    for p in UpgradePreset::ALL {
+        let next = rules.with_preset(p);
+        presets = presets.child(
+            div()
+                .id(SharedString::from(format!("upg-preset-{p:?}")))
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.set_upgrade_rules(next.clone(), cx);
+                }))
+                .child(button(th, preset_label(p), rules.preset == p)),
+        );
+    }
+    let mut margin = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(label("Max EHP / Max Hit loss"));
+    for m in LOSS_CHOICES {
+        let next = UpgradeRules { max_defence_loss: m, ..rules.clone() };
+        let selected = (rules.max_defence_loss - m).abs() < 1e-9;
+        margin = margin.child(
+            div()
+                .id(SharedString::from(format!("upg-loss-{}", (m * 100.0).round() as i64)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.set_upgrade_rules(next.clone(), cx);
+                }))
+                .child(button(th, format!("{:.0}%", m * 100.0), selected)),
+        );
+    }
+    div().flex().flex_col().gap_1().child(presets).child(margin)
+}
+
 /// Painel visível no Items: auto-scan + botão só como refresh.
 pub fn suggested_panel(
     th: &Theme,
     game: &str,
     tabs: &TabsLoad,
     upgrades: &UpgradesLoad,
+    rules: &UpgradeRules,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let host = cx.entity();
@@ -451,6 +504,7 @@ pub fn suggested_panel(
 
     let can_search = game == "poe1" && !matches!(tabs, TabsLoad::BlockedPoE2);
     if can_search {
+        box_ = box_.child(rules_controls(th, rules, cx));
         let btn_label = if upgrades.is_running() {
             ui::t("Searching…")
         } else {

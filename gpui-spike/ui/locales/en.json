@@ -606,5 +606,10 @@
  "Damage taken multiplier": "Damage taken multiplier",
  "Enemy damage multiplier": "Enemy damage multiplier",
  "Resistance multiplier": "Resistance multiplier",
- "Damage reduction (%)": "Damage reduction (%)"
+ "Damage reduction (%)": "Damage reduction (%)",
+ "Balanced": "Balanced",
+ "Mapping": "Mapping",
+ "Bossing": "Bossing",
+ "Ranking": "Ranking",
+ "Max EHP / Max Hit loss": "Max EHP / Max Hit loss"
 }
