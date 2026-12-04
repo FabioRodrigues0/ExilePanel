@@ -46,6 +46,7 @@ const UPGRADE_STATS: &[&str] = &[
     "CombinedDPS",
     "EffectiveDPS",
     "TotalDPS",
+    "AverageDamage",
     "Life",
     "EnergyShield",
     "Mana",
@@ -65,7 +66,9 @@ const UPGRADE_STATS: &[&str] = &[
 ];
 
 /// Stat de DPS de referência, por ordem de preferência.
-const DPS_STATS: &[&str] = &["CombinedDPS", "EffectiveDPS", "TotalDPS", "DPS"];
+// Skills de dano médio (`showAverage`: Hexblast, explosões...) só têm
+// AverageDamage — o mesmo headline que `top_skill` / `contribution_deltas`.
+const DPS_STATS: &[&str] = &["CombinedDPS", "EffectiveDPS", "TotalDPS", "DPS", "AverageDamage"];
 /// Tipos de dano com `{Tipo}MaximumHitTaken` (calc_ehp).
 const HIT_TYPES: &[&str] = &["Physical", "Fire", "Cold", "Lightning", "Chaos"];
 const ELEMENTS: &[&str] = &["Fire", "Cold", "Lightning"];
@@ -744,6 +747,15 @@ mod tests {
         // Sem delta de tempo: 0 (mesmo com o EHP no baseline).
         let dps = vec![ch("CombinedDPS", 240.0, 252.0)];
         assert_eq!(evaluate_upgrade(&dps, &b, &r).unwrap().ehp_pct, Some(0.0));
+    }
+
+    // Skill só de dano médio (showAverage): o ganho conta como DPS.
+    #[test]
+    fn average_damage_counts_as_dps() {
+        let r = UpgradeRules::default();
+        let e = evaluate_upgrade(&[ch("AverageDamage", 1000.0, 1100.0)], &base_line(), &r).unwrap();
+        assert!((e.dps_pct.unwrap() - 10.0).abs() < 1e-9);
+        assert!(evaluate_upgrade(&[ch("AverageDamage", 1000.0, 800.0)], &base_line(), &r).is_none());
     }
 
     #[test]
