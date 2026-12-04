@@ -65,7 +65,7 @@ impl RarityClass {
 
 /// Templates ("# de mod", números → `#`) ordenados e sem repetir — a parte da
 /// identidade que diz "que mods tem", independente dos rolls.
-fn mod_templates(texts: &[String]) -> Vec<String> {
+pub(crate) fn mod_templates(texts: &[String]) -> Vec<String> {
     let mut t: Vec<String> = texts
         .iter()
         .map(|s| template(s).to_lowercase())
@@ -100,6 +100,13 @@ pub fn identity_from_stash(game: &str, item: &StashItem) -> String {
     let name = if item.name.is_empty() { &item.type_line } else { &item.name };
     let templates = mod_templates(&item.mod_texts());
     identity_core(game, rc, base, name, &templates)
+}
+
+/// Identidade de um rare só a partir de base + textos de mods (sem nome) —
+/// a mesma chave que `identity_from_stash`/`identity_from_parsed` dão a um
+/// rare (o nome não entra na identidade dos rares).
+pub fn identity_for_rare(game: &str, base: &str, mod_texts: &[String]) -> String {
+    identity_core(game, RarityClass::Rare, base, "", &mod_templates(mod_texts))
 }
 
 pub fn identity_from_parsed(game: &str, item: &ParsedItem) -> String {

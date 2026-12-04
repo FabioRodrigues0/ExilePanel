@@ -4,6 +4,7 @@ pub mod jewel_edit;
 pub mod pob_import;
 pub mod pricing;
 pub mod stash;
+pub mod stashsage;
 pub mod upgrades;
 pub mod valuation;
 pub mod wealth;

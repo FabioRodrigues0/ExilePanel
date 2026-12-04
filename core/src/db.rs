@@ -184,5 +184,6 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         }
     }
     crate::account::valuation::migrate(conn)?;
+    crate::account::stashsage::migrate(conn)?;
     Ok(())
 }
