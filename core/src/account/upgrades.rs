@@ -356,6 +356,100 @@ fn resolve_replaced_name(conn: &Connection, game: &str, char_name: &str, rid: &s
     }
 }
 
+/// Tipo de defesa base duma peça (armour / evasão / energy shield).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefenceType {
+    Armour,
+    Evasion,
+    EnergyShield,
+}
+
+/// Tipos de defesa presentes na base (`[armour, evasion, es]`).
+pub type DefenceSet = [bool; 3];
+
+const DEFENCE_TYPES: [DefenceType; 3] =
+    [DefenceType::Armour, DefenceType::Evasion, DefenceType::EnergyShield];
+/// Slots com defesa base onde o perfil se aplica (armas, jóias, anéis e
+/// amuletos ficam de fora).
+const DEFENCE_SLOTS: &[&str] = &["Helm", "BodyArmour", "Gloves", "Boots", "Offhand"];
+/// Quota mínima dum tipo nas peças equipadas para o perfil ser claro.
+pub const DEFENCE_PROFILE_SHARE: f64 = 0.7;
+
+fn has(set: &DefenceSet, t: DefenceType) -> bool {
+    set[DEFENCE_TYPES.iter().position(|x| *x == t).unwrap_or(0)]
+}
+
+/// Perfil de defesa a partir das peças equipadas com defesa: cada peça vale 1,
+/// repartido em partes iguais pelos tipos que tem (híbrida armour/evasão = ½+½).
+/// Um tipo com ≥ `DEFENCE_PROFILE_SHARE` do total = perfil claro; senão `None`.
+pub fn defence_profile(pieces: &[DefenceSet]) -> Option<DefenceType> {
+    let mut share = [0.0f64; 3];
+    let mut total = 0.0;
+    for p in pieces {
+        let n = p.iter().filter(|b| **b).count();
+        if n == 0 {
+            continue;
+        }
+        for (i, b) in p.iter().enumerate() {
+            if *b {
+                share[i] += 1.0 / n as f64;
+            }
+        }
+        total += 1.0;
+    }
+    if total <= 0.0 {
+        return None;
+    }
+    DEFENCE_TYPES
+        .iter()
+        .enumerate()
+        .find(|(i, _)| share[*i] / total + 1e-9 >= DEFENCE_PROFILE_SHARE)
+        .map(|(_, t)| *t)
+}
+
+/// A peça é compatível com o perfil? Sem perfil, sem defesa base, ou com o tipo
+/// da personagem (incluindo híbridas) → sim.
+pub fn defence_compatible(profile: Option<DefenceType>, item: &DefenceSet) -> bool {
+    match profile {
+        None => true,
+        Some(t) => !item.iter().any(|b| *b) || has(item, t),
+    }
+}
+
+/// Tipos de defesa da base (`base_item_armour`) dum item de slot com defesa.
+/// `None` = não é peça de defesa (arma, jóia, anel…) ou base desconhecida.
+pub fn base_defences(game_db: &Connection, game: &str, base: &str) -> Option<DefenceSet> {
+    let (item_type, a, e, es): (Option<String>, Option<f64>, Option<f64>, Option<f64>) = game_db
+        .query_row(
+            "SELECT b.item_type, a.armour, a.evasion, a.energy_shield
+             FROM base_items b JOIN base_item_armour a ON a.base_item_id = b.id
+             WHERE b.game = ?1 AND b.name = ?2",
+            (game, base),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok()?;
+    let slots = gamedata::candidate_slots(item_type.as_deref().unwrap_or(""));
+    if !slots.iter().any(|s| DEFENCE_SLOTS.contains(s)) {
+        return None;
+    }
+    let pos = |v: Option<f64>| v.is_some_and(|x| x > 0.0);
+    Some([pos(a), pos(e), pos(es)])
+}
+
+/// Perfil de defesa da personagem pelas bases das peças equipadas.
+pub fn character_defence_profile(
+    conn: &Connection,
+    game_db: &Connection,
+    game: &str,
+    name: &str,
+) -> Option<DefenceType> {
+    let pieces: Vec<DefenceSet> = gamedata::equipped_in_slots(conn, game, name, DEFENCE_SLOTS)
+        .into_iter()
+        .filter_map(|(_, _, base)| base_defences(game_db, game, &base))
+        .collect();
+    defence_profile(&pieces)
+}
+
 /// Ordena por `score` descendente.
 pub fn sort_upgrades(upgrades: &mut [UpgradeItem]) {
     upgrades.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -386,6 +480,25 @@ pub fn stash_upgrades_into(
             matches!(it.frame_type, 0 | 1 | 2 | 3 | 9)
                 && it.base_type.is_some()
                 && !it.type_line.is_empty()
+        })
+        .collect();
+
+    // Perfil de defesa (armour/evasão/ES): peças de defesa sem o tipo da
+    // personagem nem são calculadas.
+    let profile = if candidates.is_empty() {
+        None
+    } else {
+        character_defence_profile(conn, game_db, game, name)
+    };
+    let candidates: Vec<&StashItem> = candidates
+        .into_iter()
+        .filter(|it| {
+            profile.is_none()
+                || it
+                    .base_type
+                    .as_deref()
+                    .and_then(|b| base_defences(game_db, game, b))
+                    .is_none_or(|set| defence_compatible(profile, &set))
         })
         .collect();
 
@@ -688,6 +801,116 @@ mod tests {
         assert!(evaluate_upgrade(&[ch("Foo", 1.0, 2.0)], &empty, &r).is_none());
         // Sem ganho nenhum → não é upgrade.
         assert!(score(&[ch("Life", 1000.0, 1000.0)], &r).is_none());
+    }
+
+    const A: DefenceSet = [true, false, false];
+    const E: DefenceSet = [false, true, false];
+    const ES: DefenceSet = [false, false, true];
+    const AE: DefenceSet = [true, true, false];
+    const EES: DefenceSet = [false, true, true];
+
+    #[test]
+    fn defence_profile_from_pieces() {
+        assert_eq!(defence_profile(&[E, E, E, E, EES]), Some(DefenceType::Evasion));
+        assert_eq!(defence_profile(&[A, A, A, AE]), Some(DefenceType::Armour));
+        assert_eq!(defence_profile(&[ES, ES, ES, ES]), Some(DefenceType::EnergyShield));
+        // Misto (60% evasão) → sem perfil.
+        assert_eq!(defence_profile(&[E, E, E, A, A]), None);
+        // Tudo híbrido armour/evasão → 50/50, sem perfil.
+        assert_eq!(defence_profile(&[AE, AE, AE]), None);
+        // Sem peças com defesa (ou bases desconhecidas) → sem perfil.
+        assert_eq!(defence_profile(&[]), None);
+        assert_eq!(defence_profile(&[[false; 3]]), None);
+    }
+
+    #[test]
+    fn defence_compatibility() {
+        let eva = Some(DefenceType::Evasion);
+        assert!(!defence_compatible(eva, &A));
+        assert!(!defence_compatible(eva, &ES));
+        assert!(defence_compatible(eva, &E));
+        assert!(defence_compatible(eva, &AE)); // híbrida com o tipo da personagem
+        let arm = Some(DefenceType::Armour);
+        assert!(!defence_compatible(arm, &E));
+        assert!(!defence_compatible(arm, &EES));
+        assert!(defence_compatible(arm, &AE));
+        let es = Some(DefenceType::EnergyShield);
+        assert!(!defence_compatible(es, &AE));
+        assert!(defence_compatible(es, &EES));
+        // Sem perfil claro → nada é filtrado.
+        assert!(defence_compatible(None, &A));
+        // Base sem defesa → não filtra.
+        assert!(defence_compatible(eva, &[false; 3]));
+    }
+
+    /// DBs em memória (nunca a BD real): game DB com bases e user DB com uma
+    /// personagem de evasão.
+    fn mem_dbs() -> (Connection, Connection) {
+        let g = Connection::open_in_memory().unwrap();
+        g.execute_batch(
+            "CREATE TABLE base_items (id INTEGER PRIMARY KEY, game TEXT, name TEXT, item_type TEXT);
+             CREATE TABLE base_item_armour (base_item_id INTEGER, armour REAL, evasion REAL, energy_shield REAL);
+             INSERT INTO base_items VALUES
+               (1,'poe1','EvaHelm','Helmet'),(2,'poe1','EvaBody','Body Armour'),
+               (3,'poe1','EvaGloves','Gloves'),(4,'poe1','EvaBoots','Boots'),
+               (5,'poe1','ArmBoots','Boots'),(6,'poe1','HybBoots','Boots'),
+               (7,'poe1','Ring','Ring'),(8,'poe1','Sword','One Hand Sword'),
+               (9,'poe1','ArmShield','Shield');
+             INSERT INTO base_item_armour VALUES
+               (1,0,100,0),(2,0,300,0),(3,0,80,0),(4,0,90,0),
+               (5,90,0,0),(6,50,50,0),(9,200,0,0);",
+        )
+        .unwrap();
+        let u = Connection::open_in_memory().unwrap();
+        u.execute_batch("CREATE TABLE characters (game TEXT, name TEXT, data TEXT);").unwrap();
+        let eq = serde_json::json!({"equipment": [
+            {"id":"h","inventoryId":"Helm","baseType":"EvaHelm"},
+            {"id":"b","inventoryId":"BodyArmour","baseType":"EvaBody"},
+            {"id":"g","inventoryId":"Gloves","baseType":"EvaGloves"},
+            {"id":"f","inventoryId":"Boots","baseType":"EvaBoots"},
+            {"id":"r","inventoryId":"Ring","baseType":"Ring"},
+            {"id":"w","inventoryId":"Weapon","baseType":"Sword"}
+        ]});
+        u.execute("INSERT INTO characters VALUES ('poe1','X',?1)", [eq.to_string()]).unwrap();
+        (u, g)
+    }
+
+    #[test]
+    fn defence_profile_from_equipped_bases() {
+        let (u, g) = mem_dbs();
+        assert_eq!(character_defence_profile(&u, &g, "poe1", "X"), Some(DefenceType::Evasion));
+        assert_eq!(base_defences(&g, "poe1", "ArmBoots"), Some(A));
+        assert_eq!(base_defences(&g, "poe1", "HybBoots"), Some(AE));
+        assert_eq!(base_defences(&g, "poe1", "ArmShield"), Some(A));
+        // Anéis e armas não são slots de defesa.
+        assert_eq!(base_defences(&g, "poe1", "Ring"), None);
+        assert_eq!(base_defences(&g, "poe1", "Sword"), None);
+        assert_eq!(character_defence_profile(&u, &g, "poe1", "Outro"), None);
+    }
+
+    #[test]
+    fn stash_scan_skips_off_profile_defence_pieces() {
+        let (u, g) = mem_dbs();
+        let items = vec![
+            stash(2, "a", "ArmBoots", &[]),
+            stash(2, "b", "ArmShield", &[]),
+        ];
+        // As duas são de armour pura numa personagem de evasão: nem chegam a ser
+        // calculadas (0 candidatos pontuados).
+        let mut total = None;
+        let mut out = vec![];
+        stash_upgrades_into(&u, &g, "poe1", "X", &items, None, None, None, &UpgradeRules::default(), &mut out, |_, n, _| total = Some(n));
+        assert!(out.is_empty());
+        assert_eq!(total, None);
+        // Controlo: evasão pura, híbrida com evasão e anel passam ao cálculo.
+        let ok = vec![
+            stash(2, "c", "EvaBoots", &[]),
+            stash(2, "d", "HybBoots", &[]),
+            stash(2, "e", "Ring", &[]),
+            stash(2, "f", "ArmBoots", &[]),
+        ];
+        stash_upgrades_into(&u, &g, "poe1", "X", &ok, None, None, None, &UpgradeRules::default(), &mut out, |_, n, _| total = Some(n));
+        assert_eq!(total, Some(3));
     }
 
     #[test]
