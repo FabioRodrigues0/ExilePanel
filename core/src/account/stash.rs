@@ -80,6 +80,10 @@ pub struct StashItem {
     // e links. Só existe em PoE1 (PoE2 não tem sockets linked).
     #[serde(default)]
     pub sockets: Vec<StashSocket>,
+    // Propriedades do item (`{"name": "Ring", "values": []}`, …). Em PoE2 a
+    // primeira sem valores é a classe do item (ver `item_class`).
+    #[serde(default)]
+    pub properties: Vec<serde_json::Value>,
     // implicitMods/explicitMods vêm como array de OBJETOS (`{"description":
     // "..."}`) ou strings — desserializados como Value cru p/ `mod_texts`
     // extrair o texto sem rebentar. Usados pelo sell-finder e pelo painel de
@@ -116,6 +120,29 @@ impl StashItem {
         out
     }
 
+    /// `mod_texts` sem o markup da GGG (`[EnergyShield|Energy Shield]` →
+    /// `Energy Shield`), como o texto do clipboard do jogo.
+    pub fn plain_mod_texts(&self) -> Vec<String> {
+        self.mod_texts()
+            .iter()
+            .map(|t| crate::tree_jewels::strip_poe_markup(t))
+            .collect()
+    }
+
+    /// Classe do item no formato do clipboard ("Rings", "Helmets", "Body
+    /// Armours"), a partir da 1ª propriedade sem valores (PoE2: "Ring",
+    /// "[Talisman]", "Helmet"). None se não houver.
+    pub fn item_class(&self) -> Option<String> {
+        let p = self.properties.first()?;
+        let has_values = p.get("values").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
+        if has_values {
+            return None;
+        }
+        let name = crate::tree_jewels::strip_poe_markup(p.get("name")?.as_str()?);
+        let name = name.trim();
+        (!name.is_empty()).then(|| pluralize_class(name))
+    }
+
     /// Sockets agrupados por link (cor por socket), nº total de sockets e nº
     /// de links do maior grupo — a partir do array `sockets` (PoE1). Mesma
     /// forma que `ParsedItem` usa, p/ dar ao trade search / delta. PoE2 não
@@ -137,6 +164,25 @@ impl StashItem {
         let socket_groups = groups.into_iter().map(|(_, c)| c).collect();
         (socket_groups, socket_count, link_count)
     }
+}
+
+/// "Ring" → "Rings", "Body Armour" → "Body Armours", "Quarterstaff" →
+/// "Quarterstaves", "Focus" → "Foci"; "Boots"/"Gloves" ficam.
+pub fn pluralize_class(singular: &str) -> String {
+    let s = singular.trim();
+    if let Some(pre) = s.strip_suffix("Staff") {
+        return format!("{pre}Staves");
+    }
+    if let Some(pre) = s.strip_suffix("staff") {
+        return format!("{pre}staves");
+    }
+    if s.ends_with("Focus") {
+        return format!("{}Foci", &s[..s.len() - 5]);
+    }
+    if s.ends_with('s') {
+        return s.to_string();
+    }
+    format!("{s}s")
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -464,5 +510,26 @@ mod tests {
         let (_, age) = c.get("poe1", "Std", "t1", TAB_CACHE_TTL, t0 + Duration::from_secs(30)).unwrap();
         assert_eq!(age, Duration::from_secs(30));
         assert!(c.get("poe1", "Std", "t1", TAB_CACHE_TTL, t0 + TAB_CACHE_TTL).is_none());
+    }
+
+    #[test]
+    fn item_class_and_plain_mods_like_clipboard() {
+        let raw = r#"{
+            "name": "Doom Loop", "typeLine": "Sapphire Ring", "baseType": "Sapphire Ring", "frameType": 2,
+            "properties": [{"name": "Ring", "values": []}],
+            "explicitMods": ["+53 to maximum [EnergyShield|Energy Shield]", "+12 to maximum Life"]
+        }"#;
+        let it: StashItem = serde_json::from_str(raw).unwrap();
+        assert_eq!(it.item_class().as_deref(), Some("Rings"));
+        assert_eq!(it.plain_mod_texts(), vec!["+53 to maximum Energy Shield", "+12 to maximum Life"]);
+        assert_eq!(pluralize_class("Helmet"), "Helmets");
+        assert_eq!(pluralize_class("Body Armour"), "Body Armours");
+        assert_eq!(pluralize_class("Boots"), "Boots");
+        assert_eq!(pluralize_class("Quarterstaff"), "Quarterstaves");
+        assert_eq!(pluralize_class("Focus"), "Foci");
+        assert_eq!(pluralize_class("Staff"), "Staves");
+        // Propriedade com valores (ex. Quality) não é classe.
+        let q: StashItem = serde_json::from_str(r#"{"typeLine": "x", "properties": [{"name": "Quality", "values": [["+20%", 1]]}]}"#).unwrap();
+        assert_eq!(q.item_class(), None);
     }
 }

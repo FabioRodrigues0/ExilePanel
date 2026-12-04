@@ -120,7 +120,7 @@ pub fn sale_value(
         return floor();
     };
     let base = it.base_type.as_deref().filter(|s| !s.is_empty()).unwrap_or(&it.type_line);
-    match stashsage::rare_value(conn, game, ss_league, base, &it.mod_texts()) {
+    match stashsage::rare_value(conn, game, ss_league, base, &it.plain_mod_texts()) {
         Some(stashsage::RareValue::Stored { chaos }) => Some((chaos, "stored".into(), None)),
         Some(stashsage::RareValue::Temporary { exalted, combo }) => {
             match pricing::chaos_value(&ninja.exchange, ds, exalted, "exalted", &ninja.primary_currency) {

@@ -681,19 +681,23 @@ pub fn build_item_text(item_class: Option<&str>, name: &str, base: &str, ilvl: u
 }
 
 impl RareInput {
-    /// Só rares (frameType 2). Mods = os mesmos de `StashItem::mod_texts`, para
-    /// a identidade coincidir com `valuation::identity_from_stash`.
+    /// Só rares (frameType 2). Mods = `StashItem::plain_mod_texts` (sem
+    /// markup), os mesmos que `wealth::sale_value` usa para achar o preço.
     pub fn from_stash(item: &StashItem) -> Option<Self> {
         if item.frame_type != 2 {
             return None;
         }
         let base = item.base_type.as_deref().filter(|s| !s.is_empty()).unwrap_or(&item.type_line).to_string();
-        let implicits: Vec<String> = item.implicit_mods.iter().filter_map(value_text).collect();
-        let explicits: Vec<String> = item.explicit_mods.iter().filter_map(value_text).collect();
+        // Sem markup da GGG e com «Item Class:», como o clipboard do jogo (o
+        // `/predict` recusa texto sem classe).
+        let plain = |v: &serde_json::Value| value_text(v).map(|t| crate::tree_jewels::strip_poe_markup(&t));
+        let implicits: Vec<String> = item.implicit_mods.iter().filter_map(plain).collect();
+        let explicits: Vec<String> = item.explicit_mods.iter().filter_map(plain).collect();
+        let class = item.item_class();
         Some(Self {
-            item_text: build_item_text(None, &item.name, &base, item.ilvl, &implicits, &explicits),
+            item_text: build_item_text(class.as_deref(), &item.name, &base, item.ilvl, &implicits, &explicits),
             base,
-            mod_texts: item.mod_texts(),
+            mod_texts: item.plain_mod_texts(),
         })
     }
 
