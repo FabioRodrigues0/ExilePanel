@@ -206,7 +206,9 @@ pub fn unsupported_tag(tags: &[JsonValue]) -> Option<String> {
             return Some(ty.to_string());
         }
         // Atores além do inimigo (minions, aliados, "parent") ainda não.
-        if let Some(a) = t["actor"].as_str() {
+        // PerStat do "parent" sem actor pai (mods do jogador, ex. "per 10
+        // Devotion"): ModStore usa o próprio — é o que o PerStat aqui faz.
+        if let Some(a) = t["actor"].as_str().filter(|a| !(*a == "parent" && ty == "PerStat")) {
             if a != "enemy" && a != "player" {
                 return Some(format!("{ty} ({a})"));
             }
@@ -822,5 +824,18 @@ mod tests {
         assert_eq!(r[1]["slotName"], json!("item1"));
         assert_eq!(r[2]["var"], json!("OffHandAttack"));
         assert_eq!(unsupported_tag(&[json!({"type": "ItemCondition"})]).as_deref(), Some("ItemCondition"));
+    }
+
+    // "3% increased Mana Cost Efficiency per 10 Devotion": PerStat do
+    // "parent" num mod do jogador = o próprio jogador (ModStore `getActor`).
+    #[test]
+    fn per_stat_parent_is_self() {
+        let t = json!({"type": "PerStat", "actor": "parent", "stat": "Devotion", "div": 10});
+        assert_eq!(unsupported_tag(&[t.clone()]), None);
+        assert!(unsupported_tag(&[json!({"type": "Condition", "actor": "parent", "var": "X"})]).is_some());
+        let mut db = ModDb::default();
+        tagged(&mut db, "ManaCostEfficiency", "INC", 3., json!([t]));
+        db.set_stat("Devotion", 125.);
+        assert_eq!(db.sum("INC", &["ManaCostEfficiency"]), 36.);
     }
 }

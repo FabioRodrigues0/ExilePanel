@@ -2198,6 +2198,13 @@ fn calculate_with(
         }
     }
     db.set_stat("LowestAttribute", str_.min(dex).min(int));
+    // CalcPerform "Special case for Devotion": output.Devotion = soma BASE
+    // (pros "per # Devotion" / "at least # Devotion").
+    let devotion = db.sum("BASE", &["Devotion"]);
+    db.set_stat("Devotion", devotion);
+    if devotion > 0. {
+        stats.insert("Devotion".into(), Stat { value: devotion, breakdown: db.breakdown(&["Devotion"]) });
+    }
     // Presence / Surrounded (CalcPerform.lua `calcBuffRadius`): raio vs
     // distância do inimigo (Configuração); Surrounded sozinho só se o mínimo
     // de inimigos baixar a 1 ("Require 5 fewer enemies to be Surrounded").
@@ -3846,6 +3853,53 @@ mod tests {
         // Mesmo nível, mesma vida: 25% × 0.5 = 12.5% (vs 5% físico, sem mods
         // de dano: só a mitigação/efetividade pode diferir — ordem de grandeza).
         assert!(dc / d5 > 1.5 && dc / d5 < 3.5, "{dc} {d5}");
+    }
+
+    // Devotion ("+# to Devotion") e "X per # Devotion" (PerStat do parent =
+    // jogador); Mana Cost Efficiency divide o custo.
+    #[test]
+    fn devotion_and_cost_efficiency() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/gamedata.db");
+        if !std::path::Path::new(path).exists() {
+            return;
+        }
+        let game_db = Connection::open_with_flags(
+            format!("file:{path}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        let run = |lines: &[(&str, &str, &str)]| {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::migrate(&conn).unwrap();
+            conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe1', 'T', 'Witch', 90, '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, tree_version, report) VALUES ('poe1', 'T', 'now', 'test', '3_30', '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES ('poe1', 'T', 0, 0, 'Fireball', 'Fireball', 0, 20, 0)", []).unwrap();
+            conn.execute("INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe1', 'T', 'j', 'equipment', 'Ring', '', 'Iron Ring', '{}')", []).unwrap();
+            for (i, (text, tpl, vals)) in lines.iter().enumerate() {
+                conn.execute(
+                    r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe1', 'T', 'item', 'j', ?1, 'explicit', ?2, ?3, ?4)"#,
+                    (i as i64, text, tpl, vals),
+                )
+                .unwrap();
+            }
+            let r = calculate(&conn, &game_db, "poe1", "T", 1).unwrap();
+            let cost = r.skills.iter().find(|s| s.name == "Fireball").and_then(|s| s.stats.get("CostMana")).map(|s| s.value).unwrap();
+            (cost, r.stats.get("Devotion").map(|s| s.value), r.ignored.iter().map(|i| i.text.clone()).collect::<Vec<_>>())
+        };
+        let (c0, d0, _) = run(&[]);
+        assert_eq!(d0, None);
+        // +100% de eficiência = metade do custo.
+        let (c1, _, ig) = run(&[("100% increased Mana Cost Efficiency", "#% increased Mana Cost Efficiency", "[100]")]);
+        assert!((c1 - c0 / 2.).abs() < 0.11, "{c0} {c1} {ig:?}");
+        // 50 Devotion × 2 jewels → 100; 10% per 10 → +100% de eficiência.
+        let (c2, d2, ig) = run(&[
+            ("+50 to Devotion", "+# to Devotion", "[50]"),
+            ("+50 to Devotion", "+# to Devotion", "[50]"),
+            ("10% increased Mana Cost Efficiency per 10 Devotion", "#% increased Mana Cost Efficiency per # Devotion", "[10, 10]"),
+        ]);
+        assert_eq!(d2, Some(100.));
+        assert!(ig.is_empty(), "{ig:?}");
+        assert!((c2 - c1).abs() < 1e-9, "{c1} {c2}");
     }
 
     #[test]

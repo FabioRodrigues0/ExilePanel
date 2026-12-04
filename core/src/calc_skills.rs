@@ -4631,9 +4631,15 @@ fn skill(
         let mult = (cost_mult * 100. + 0.0001).floor() / 100.;
         let base_add = db.sum_c("BASE", &[&format!("{res}CostBase")], cfg);
         let flat = db.sum_c("BASE", &n, cfg);
+        // Eficiência (`{res}CostEfficiency` / `CostEfficiency`, calcLib.mod):
+        // divide o custo final, como a eficiência de reserva.
+        let eff_names = [format!("{res}CostEfficiency"), "CostEfficiency".to_string()];
+        let en: Vec<&str> = eff_names.iter().map(String::as_str).collect();
+        let efficiency = ((1. + db.sum_c("INC", &en, cfg) / 100.) * db.more_c(&en, cfg)).max(1e-6);
         let cost = ((amount + base_add) * mult * (1. + db.sum_c("INC", &n, cfg) / 100.) * db.more_c(&n, cfg) + flat)
             .max(0.)
-            .floor();
+            .floor()
+            / efficiency;
         let mut bd = vec![Contribution {
             source: format!("Gem level {}", active.level),
             mod_type: "BASE".into(),
@@ -4647,6 +4653,9 @@ fn skill(
             });
         }
         bd.extend(db.breakdown_c(&n, cfg));
+        if efficiency != 1. {
+            bd.push(Contribution { source: "Cost efficiency (÷)".into(), mod_type: "MORE".into(), value: (efficiency - 1.) * 100. });
+        }
         stats.insert(
             format!("Cost{res}"),
             Stat {
