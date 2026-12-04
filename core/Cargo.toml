@@ -21,8 +21,11 @@ flate2 = "1.1.10"
 roxmltree = "0.20"
 regex = "1"
 pob-engine = { path = "../src-tauri/pob-engine" }
+# Limitador da API de stash: espera assíncrona (sleep) e vez única entre
+# threads/runtimes (Mutex assíncrono). Já vem com o reqwest.
+tokio = { version = "1", features = ["time", "sync"] }
 
 [dev-dependencies]
 # Só para testes: o teste live (#[ignore]) da trade API precisa de um runtime
 # async para o reqwest.
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }

@@ -3346,18 +3346,24 @@ impl ExileApp {
                             eprintln!("[upgrades] scan cancelado (troca de personagem)");
                             return Err("cancelled".to_string());
                         }
-                        if i > 0 {
-                            std::thread::sleep(Duration::from_millis(250));
-                        }
-                        let tab = match core::account::stash::get_tab(
-                            &client, &token, &league, tab_id,
+                        // Ritmo dado pelo limitador partilhado (X-Rate-Limit-*)
+                        // e tabs recentes vêm da cache do Stashes, sem pedido.
+                        let tab = match core::account::stash::get_tab_cached(
+                            &client,
+                            &token,
+                            &game,
+                            &league,
+                            tab_id,
+                            core::account::stash::TAB_CACHE_TTL,
                         )
                         .await
                         {
-                            Ok(tab) => tab,
+                            Ok(fetched) => fetched.tab,
                             Err(e) => {
                                 eprintln!("[upgrades] tab {}/{} err: {e}", i + 1, total);
-                                if e.contains("limite de pedidos") {
+                                // Limite esgotado mesmo depois de esperar: parar,
+                                // não continuar a pedir (só prolonga o castigo).
+                                if core::account::ggg_limit::is_rate_limit_error(&e) {
                                     if let Ok(mut g) = worker_slot.lock() {
                                         if scored_any_tab {
                                             g.items = live.clone();
@@ -3470,11 +3476,20 @@ impl ExileApp {
                     Ok(g) => g.clone(),
                     Err(_) => break,
                 };
-                let progress = if snap.to_score > 0 && snap.done_tabs < snap.total_tabs {
+                let waiting = stash_screen::ggg_wait_hint();
+                let progress = if let Some(w) = &waiting {
+                    format!("{}/{} tabs · {w}", snap.done_tabs, snap.total_tabs)
+                } else if snap.to_score > 0 && snap.done_tabs < snap.total_tabs {
                     ui::tf("{}/{} tabs ({}/{} items)", &[&snap.done_tabs, &snap.total_tabs, &snap.scored, &snap.to_score])
                 } else {
                     format!("{}/{} tabs", snap.done_tabs, snap.total_tabs)
                 };
+                // À espera do limite da GGG não é «parado».
+                if waiting.is_some() {
+                    if let Ok(mut g) = slot.lock() {
+                        g.last_progress = Instant::now();
+                    }
+                }
                 let stalled = snap.finished.is_none() && snap.last_progress.elapsed() > stall;
                 let stop = this.update(cx, |app, cx| {
                     // Scan doutra personagem (trocou entretanto): não escreve nada.

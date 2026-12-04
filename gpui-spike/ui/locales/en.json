@@ -613,5 +613,17 @@
  "Ranking": "Ranking",
  "Max EHP / Max Hit loss": "Max EHP / Max Hit loss",
  "← Suggested upgrades": "← Suggested upgrades",
- "Click the selected item again to deselect it.": "Click the selected item again to deselect it."
+ "Click the selected item again to deselect it.": "Click the selected item again to deselect it.",
+ "waiting for the GGG rate limit ({}s)": "waiting for the GGG rate limit ({}s)",
+ "loading tab {} of {}": "loading tab {} of {}",
+ "tab loaded just now": "tab loaded just now",
+ "tab loaded {} min ago": "tab loaded {} min ago",
+ "Temporary estimate (StashSage)": "Temporary estimate (StashSage)",
+ "ilvl {} · temporary estimate": "ilvl {} · temporary estimate",
+ "Rares: saved price-check > temporary estimate (StashSage) > base floor.": "Rares: saved price-check > temporary estimate (StashSage) > base floor.",
+ "no StashSage key": "no StashSage key",
+ "this league has no StashSage model": "this league has no StashSage model",
+ "pricing rares in the background (StashSage)…": "pricing rares in the background (StashSage)…",
+ "{} temporary prices": "{} temporary prices",
+ "StashSage: {}": "StashSage: {}"
 }

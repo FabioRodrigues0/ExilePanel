@@ -1003,6 +1003,110 @@ pub fn rare_value(conn: &Connection, game: &str, league: &str, base: &str, mod_t
         .map(|tp| RareValue::Temporary { exalted: tp.price_exalted, combo: tp.combo })
 }
 
+// ---- Liga GGG → liga StashSage ----------------------------------------------
+
+/// "Runes of Aldur" → "runes-of-aldur" (forma dos ids do `/leagues`).
+pub fn league_slug(ggg_league: &str) -> String {
+    let mut out = String::new();
+    for c in ggg_league.trim().chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// Liga do StashSage para a liga GGG activa, se o `/leagues` a tiver (por id
+/// ou nome). Sem correspondência (Standard, ligas sem modelo) → None.
+pub fn match_league(ggg_league: &str, known: &Leagues) -> Option<String> {
+    let want = league_slug(ggg_league);
+    if want.is_empty() {
+        return None;
+    }
+    known
+        .leagues
+        .iter()
+        .find(|l| league_slug(&l.id) == want || l.name.as_deref().is_some_and(|n| league_slug(n) == want))
+        .map(|l| l.id.clone())
+}
+
+/// Só PoE2 tem modelos no StashSage; PoE1 nunca vai lá.
+pub fn game_supported(game: &str) -> bool {
+    game == "poe2"
+}
+
+// ---- Planeador em background -------------------------------------------------
+
+/// Limitador do StashSage partilhado no processo (30 / 60 s).
+pub fn shared_limiter() -> &'static tokio::sync::Mutex<RateLimiter> {
+    static L: std::sync::OnceLock<tokio::sync::Mutex<RateLimiter>> = std::sync::OnceLock::new();
+    L.get_or_init(|| tokio::sync::Mutex::new(RateLimiter::default()))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackgroundOutcome {
+    /// PoE1 (ou outro jogo sem modelos): não se foi à rede.
+    Unsupported,
+    /// Sem chave: não se foi à rede.
+    NoApiKey,
+    /// A liga activa não tem modelo no StashSage.
+    NoLeague,
+    /// Terminou: quantas combinações ficaram com preço temporário.
+    Done { priced_combos: usize },
+}
+
+/// Corre janelas do planeador (`run_window`) até não haver mais combinações
+/// por cotar, esperando pelo limitador entre janelas. `on_window` é chamado
+/// depois de cada janela com o nº de combinações cotadas nela (para a UI
+/// voltar a avaliar a tab). Pára num erro que não seja de limite.
+pub async fn price_rares_background(
+    conn: &Connection,
+    client: Option<&StashSageClient>,
+    game: &str,
+    stashsage_league: Option<&str>,
+    items: &[RareInput],
+    mut on_window: impl FnMut(usize),
+) -> Result<BackgroundOutcome, String> {
+    if !game_supported(game) {
+        return Ok(BackgroundOutcome::Unsupported);
+    }
+    let Some(client) = client else {
+        return Ok(BackgroundOutcome::NoApiKey);
+    };
+    let Some(league) = stashsage_league else {
+        return Ok(BackgroundOutcome::NoLeague);
+    };
+    let mut total = 0usize;
+    loop {
+        // Espera até a janela ter lugar.
+        loop {
+            let free = shared_limiter().lock().await.remaining(Instant::now());
+            if free > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let run = {
+            let mut lim = shared_limiter().lock().await;
+            run_window(conn, Some(client), &mut lim, game, league, items).await?
+        };
+        let PlanRun::Done { plan, summary } = run else {
+            return Ok(BackgroundOutcome::NoApiKey);
+        };
+        total += summary.priced_combos;
+        on_window(summary.priced_combos);
+        let rate_limited = summary.errors.iter().any(|e| e.starts_with("rate limited"));
+        if !summary.errors.is_empty() && !rate_limited {
+            return Err(summary.errors.join("; "));
+        }
+        if plan.requests.is_empty() && plan.deferred == 0 {
+            return Ok(BackgroundOutcome::Done { priced_combos: total });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1320,5 +1424,44 @@ mod tests {
             }
             assert!(models.iter().any(|m| m.key.category == "boots" && m.key.segment.is_some()));
         }
+    }
+
+    #[test]
+    fn league_slug_matches_published_ids() {
+        assert_eq!(league_slug("Runes of Aldur"), "runes-of-aldur");
+        assert_eq!(league_slug("  Forbidden  Rites "), "forbidden-rites");
+        let known = Leagues {
+            default: None,
+            leagues: vec![
+                LeagueInfo { id: "forbidden-rites".into(), name: None },
+                LeagueInfo { id: "runes-of-aldur".into(), name: Some("Runes of Aldur".into()) },
+            ],
+        };
+        assert_eq!(match_league("Runes of Aldur", &known).as_deref(), Some("runes-of-aldur"));
+        assert_eq!(match_league("Forbidden Rites", &known).as_deref(), Some("forbidden-rites"));
+        assert_eq!(match_league("Standard", &known), None);
+    }
+
+    #[tokio::test]
+    async fn poe1_never_uses_stashsage() {
+        let conn = mem_db();
+        // Mesmo com cliente (chave falsa) e liga: PoE1 não sai para a rede.
+        let client = StashSageClient::new(reqwest::Client::new(), "fake".into());
+        let items = vec![rare("Gold Ring", &["+50 to maximum Life"])];
+        let out = price_rares_background(&conn, Some(&client), "poe1", Some("runes-of-aldur"), &items, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(out, BackgroundOutcome::Unsupported);
+    }
+
+    #[tokio::test]
+    async fn poe2_without_key_or_league_stays_offline() {
+        let conn = mem_db();
+        let items = vec![rare("Gold Ring", &["+50 to maximum Life"])];
+        let out = price_rares_background(&conn, None, "poe2", Some("runes-of-aldur"), &items, |_| {}).await.unwrap();
+        assert_eq!(out, BackgroundOutcome::NoApiKey);
+        let client = StashSageClient::new(reqwest::Client::new(), "fake".into());
+        let out = price_rares_background(&conn, Some(&client), "poe2", None, &items, |_| {}).await.unwrap();
+        assert_eq!(out, BackgroundOutcome::NoLeague);
     }
 }

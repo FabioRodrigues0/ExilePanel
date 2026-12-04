@@ -4,8 +4,12 @@
 // nota "confirmar formato exato quando client_id sair aprovado") — shape dos
 // campos aqui espelha reference/sidekick-src/.../Sidekick.Apis.Poe.Account/Stash
 // (StashTab/StashTabResult/StashTabListResult), que é a mesma API oficial.
+use super::ggg_limit::{stash_limiter, RawResponse};
 use super::{API_BASE, OAUTH_USER_AGENT};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 // `rename(deserialize = ...)` só troca a chave de ENTRADA (JSON camelCase
 // da GGG) — a SAÍDA pro frontend fica no nome do campo (snake_case), mesma
@@ -23,7 +27,7 @@ pub struct StashSocket {
     pub group: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct StashItem {
     #[serde(default)]
     pub id: Option<String>,
@@ -135,7 +139,7 @@ impl StashItem {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StashTab {
     pub id: String,
     #[serde(default)]
@@ -159,7 +163,7 @@ pub struct StashTab {
     pub metadata: Option<StashTabMetadata>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct StashTabMetadata {
     #[serde(default)]
     pub colour: Option<String>,
@@ -194,6 +198,32 @@ fn auth_headers(req: reqwest::RequestBuilder, access_token: &str) -> reqwest::Re
         .header("Authorization", format!("Bearer {access_token}"))
 }
 
+/// GET autenticado à API de stash pelo limitador partilhado
+/// (`ggg_limit::stash_limiter`): espera o que os cabeçalhos X-Rate-Limit-*
+/// mandam e, num 429, espera o Retry-After e tenta de novo.
+async fn limited_get(
+    client: &reqwest::Client,
+    access_token: &str,
+    url: &str,
+) -> Result<RawResponse, String> {
+    stash_limiter()
+        .run(|| async {
+            let resp = auth_headers(client.get(url), access_token)
+                .send()
+                .await
+                .map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let headers = resp
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+                .collect();
+            let body = resp.text().await.unwrap_or_default();
+            Ok(RawResponse { status, headers, body })
+        })
+        .await
+}
+
 pub async fn list_tabs(
     client: &reqwest::Client,
     access_token: &str,
@@ -208,31 +238,13 @@ pub async fn list_tabs(
     // GGG não reconhece. Ver `access_token`/`league` no chamador
     // (`account/mod.rs::list_stash_tabs`) antes de mexer aqui outra vez.
     let url = format!("{API_BASE}/stash/{}", urlencoding::encode(league));
-    let resp = auth_headers(client.get(&url), access_token)
-        .send()
+    let resp = limited_get(client, access_token, &url)
         .await
         .map_err(|e| format!("stash list failed: {e}"))?;
-
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let wait = resp
-            .headers()
-            .get("Retry-After")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("?")
-            .to_string();
-        return Err(format!(
-            "stash list: GGG rate limit reached, try again in {wait}s"
-        ));
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("stash list failed ({}): {}", resp.status, resp.body));
     }
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("stash list failed ({status}): {body}"));
-    }
-
-    let parsed: StashListResponse = resp
-        .json()
-        .await
+    let parsed: StashListResponse = serde_json::from_str(&resp.body)
         .map_err(|e| format!("invalid stash list response: {e}"))?;
 
     let mut out = Vec::new();
@@ -251,33 +263,98 @@ pub async fn get_tab(
         urlencoding::encode(league),
         urlencoding::encode(id)
     );
-    let resp = auth_headers(client.get(&url), access_token)
-        .send()
+    let resp = limited_get(client, access_token, &url)
         .await
         .map_err(|e| format!("stash detail failed: {e}"))?;
-
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let wait = resp
-            .headers()
-            .get("Retry-After")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("?")
-            .to_string();
-        return Err(format!(
-            "stash detail: GGG rate limit reached, try again in {wait}s"
-        ));
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("stash detail failed ({}): {}", resp.status, resp.body));
     }
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("stash detail failed ({status}): {body}"));
-    }
-
-    let parsed: StashDetailResponse = resp
-        .json()
-        .await
+    let parsed: StashDetailResponse = serde_json::from_str(&resp.body)
         .map_err(|e| format!("invalid stash detail response: {e}"))?;
     Ok(parsed.stash)
+}
+
+// ---- Cache das tabs (partilhada por Stashes, valor da conta e upgrades) ----
+
+/// Idade máxima para reaproveitar uma tab já pedida sem voltar à GGG.
+pub const TAB_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+pub struct TabCache {
+    /// (jogo, liga, id da tab) → (quando chegou, tab).
+    tabs: HashMap<(String, String, String), (SystemTime, StashTab)>,
+}
+
+impl TabCache {
+    fn key(game: &str, league: &str, id: &str) -> (String, String, String) {
+        (game.to_string(), league.to_string(), id.to_string())
+    }
+
+    /// Tab em cache com menos de `max_age`, e a sua idade.
+    pub fn get(&self, game: &str, league: &str, id: &str, max_age: Duration, now: SystemTime) -> Option<(StashTab, Duration)> {
+        let (at, tab) = self.tabs.get(&Self::key(game, league, id))?;
+        let age = now.duration_since(*at).unwrap_or_default();
+        (age < max_age).then(|| (tab.clone(), age))
+    }
+
+    pub fn put(&mut self, game: &str, league: &str, tab: StashTab, now: SystemTime) {
+        self.tabs.insert(Self::key(game, league, &tab.id), (now, tab));
+    }
+}
+
+pub fn tab_cache() -> &'static Mutex<TabCache> {
+    static C: OnceLock<Mutex<TabCache>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Tab vinda da cache ou da GGG, com a idade do conteúdo.
+pub struct FetchedTab {
+    pub tab: StashTab,
+    pub age: Duration,
+    pub from_cache: bool,
+}
+
+/// Cache primeiro (menos de `max_age`), senão pede pelo limitador e guarda.
+/// `fetch` faz o pedido real (injectável nos testes).
+pub async fn cached_tab_with<F, Fut>(
+    cache: &Mutex<TabCache>,
+    game: &str,
+    league: &str,
+    id: &str,
+    max_age: Duration,
+    fetch: F,
+) -> Result<FetchedTab, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<StashTab, String>>,
+{
+    let hit = cache
+        .lock()
+        .ok()
+        .and_then(|c| c.get(game, league, id, max_age, SystemTime::now()));
+    if let Some((tab, age)) = hit {
+        return Ok(FetchedTab { tab, age, from_cache: true });
+    }
+    let tab = fetch().await?;
+    if let Ok(mut c) = cache.lock() {
+        c.put(game, league, tab.clone(), SystemTime::now());
+    }
+    Ok(FetchedTab { tab, age: Duration::ZERO, from_cache: false })
+}
+
+/// `get_tab` com a cache do processo (por jogo + liga + id).
+pub async fn get_tab_cached(
+    client: &reqwest::Client,
+    access_token: &str,
+    game: &str,
+    league: &str,
+    id: &str,
+    max_age: Duration,
+) -> Result<FetchedTab, String> {
+    cached_tab_with(tab_cache(), game, league, id, max_age, || {
+        get_tab(client, access_token, league, id)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -357,5 +434,35 @@ mod tests {
         flatten(tabs, &mut out);
         let ids: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["premium", "nested-a", "nested-b"]);
+    }
+
+    #[tokio::test]
+    async fn cache_avoids_repeated_request() {
+        let cache = Mutex::new(TabCache::default());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(tab("t1", "PremiumStash", None))
+        };
+        let a = cached_tab_with(&cache, "poe1", "Std", "t1", TAB_CACHE_TTL, fetch).await.unwrap();
+        assert!(!a.from_cache);
+        let b = cached_tab_with(&cache, "poe1", "Std", "t1", TAB_CACHE_TTL, fetch).await.unwrap();
+        assert!(b.from_cache);
+        assert_eq!(b.tab.id, "t1");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Outro jogo / outra liga = outra entrada.
+        cached_tab_with(&cache, "poe2", "Std", "t1", TAB_CACHE_TTL, fetch).await.unwrap();
+        cached_tab_with(&cache, "poe1", "Other", "t1", TAB_CACHE_TTL, fetch).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn cache_expires_after_max_age() {
+        let mut c = TabCache::default();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        c.put("poe1", "Std", tab("t1", "PremiumStash", None), t0);
+        let (_, age) = c.get("poe1", "Std", "t1", TAB_CACHE_TTL, t0 + Duration::from_secs(30)).unwrap();
+        assert_eq!(age, Duration::from_secs(30));
+        assert!(c.get("poe1", "Std", "t1", TAB_CACHE_TTL, t0 + TAB_CACHE_TTL).is_none());
     }
 }

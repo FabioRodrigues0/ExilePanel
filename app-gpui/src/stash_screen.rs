@@ -4,16 +4,20 @@
 //! stash da GGG ainda PoE1-only). Cálculo via `core::account::wealth`.
 //! UI composta com componentes `ui` (panel, button, badge, spinner, …).
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use core::account::pricing::{self, CurrencyValueResult, NinjaCache, PricedItem};
-use core::account::stash::{list_tabs, StashTab};
+use core::account::ggg_limit;
+use core::account::stash::{self, list_tabs, StashTab};
+use core::account::stashsage;
 use core::account::wealth::{
     self, AccountValueSnapshot, CachedSnapshot, SellItem, SellTabResult,
 };
 use core::account::upgrades::UpgradeItem;
-use core::build_view::{ItemView, ModLineView};
+use core::build_view::{ItemView, ModLineView, PropView};
 
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, SharedString,
@@ -84,6 +88,26 @@ impl UpgradesLoad {
     }
 }
 
+/// Preço temporário dos rares (StashSage, só PoE2) para a tab escolhida.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TempPriceStatus {
+    Idle,
+    /// Sem chave: nada vai à rede.
+    NoKey,
+    /// A liga activa não tem modelo no StashSage.
+    NoLeague,
+    Running,
+    Done(usize),
+    Err(String),
+}
+
+#[derive(Default)]
+struct TempSnap {
+    status: Option<TempPriceStatus>,
+    /// Janelas terminadas com combinações novas (a UI reavalia a tab).
+    new_prices: usize,
+}
+
 type TabsSlot = Arc<Mutex<Option<Result<Vec<StashTab>, String>>>>;
 type WealthSlot = Arc<Mutex<Option<Result<CurrencyValueResult, String>>>>;
 type SellSlot = Arc<Mutex<Option<Result<SellTabResult, String>>>>;
@@ -103,6 +127,15 @@ pub struct StashScreen {
     entered: bool,
     /// `EXILEPANEL_START_STASH_TAB` já foi aplicado (só uma vez).
     start_stash_tab_applied: bool,
+    /// Progresso do valor da conta: (tab actual, total).
+    wealth_progress: Arc<Mutex<Option<(usize, usize)>>>,
+    /// Preço temporário dos rares (PoE2).
+    pub temp_price: TempPriceStatus,
+    temp_running: Arc<AtomicBool>,
+    /// Tabs já cotadas no StashSage nesta sessão (jogo|liga|tab).
+    temp_done: HashSet<String>,
+    /// Há chave StashSage (lida ao entrar no ecrã; nunca mostrada).
+    stashsage_key: bool,
 }
 
 impl Default for StashScreen {
@@ -125,6 +158,11 @@ impl StashScreen {
             upgrades_tab_id: None,
             entered: false,
             start_stash_tab_applied: false,
+            wealth_progress: Arc::new(Mutex::new(None)),
+            temp_price: TempPriceStatus::Idle,
+            temp_running: Arc::new(AtomicBool::new(false)),
+            temp_done: HashSet::new(),
+            stashsage_key: false,
         }
     }
 
@@ -133,6 +171,7 @@ impl StashScreen {
         if !self.entered {
             self.entered = true;
             self.reload_cached();
+            self.stashsage_key = stashsage::read_api_key().is_some();
         }
         if matches!(self.tabs, TabsLoad::Idle) {
             self.start_tabs_fetch(cx);
@@ -219,6 +258,13 @@ impl StashScreen {
                 .timer(Duration::from_millis(300))
                 .await;
             let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if taken.is_none() {
+                // Repinta para a mensagem «à espera do limite» contar.
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Some(res) = taken {
                 let _ = this.update(cx, |app, cx| {
                     match res {
@@ -249,6 +295,10 @@ impl StashScreen {
             return;
         }
         self.wealth = WealthLoad::Loading;
+        if let Ok(mut p) = self.wealth_progress.lock() {
+            *p = None;
+        }
+        let progress = self.wealth_progress.clone();
         let slot: WealthSlot = Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         std::thread::spawn(move || {
@@ -275,6 +325,11 @@ impl StashScreen {
                     &game,
                     ninja_cache(),
                     &mut conn,
+                    &|i, n| {
+                        if let Ok(mut p) = progress.lock() {
+                            *p = Some((i, n));
+                        }
+                    },
                 )
                 .await
             });
@@ -288,6 +343,12 @@ impl StashScreen {
                 .timer(Duration::from_millis(400))
                 .await;
             let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if taken.is_none() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Some(res) = taken {
                 let _ = this.update(cx, |app, cx| {
                     match res {
@@ -313,9 +374,16 @@ impl StashScreen {
             cx.notify();
             return;
         }
+        let same_tab = self.selected_tab_id.as_deref() == Some(tab_id.as_str());
         self.selected_tab_id = Some(tab_id.clone());
         self.selected_tab_name = Some(tab_name);
-        self.sell = SellLoad::Loading;
+        // Reavaliar a mesma tab (preços temporários novos) não apaga a grelha.
+        if !(same_tab && matches!(self.sell, SellLoad::Done(_))) {
+            self.sell = SellLoad::Loading;
+        }
+        if !same_tab {
+            self.temp_price = TempPriceStatus::Idle;
+        }
         let slot: SellSlot = Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         std::thread::spawn(move || {
@@ -356,6 +424,12 @@ impl StashScreen {
                 .timer(Duration::from_millis(300))
                 .await;
             let taken = slot.lock().ok().and_then(|mut g| g.take());
+            if taken.is_none() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Some(res) = taken {
                 let _ = this.update(cx, |app, cx| {
                     app.stashes.sell = match res {
@@ -365,12 +439,153 @@ impl StashScreen {
                         }
                         Err(e) => SellLoad::Err(e),
                     };
+                    app.stashes.maybe_start_temp_prices(cx);
                     cx.notify();
                 });
                 break;
             }
         })
         .detach();
+    }
+}
+
+impl StashScreen {
+    /// PoE2: depois de avaliar uma tab, cota os rares no StashSage em
+    /// background (30 pedidos / 60 s, sem bloquear a UI) e reavalia a tab
+    /// (da cache, sem voltar à GGG) quando chegam preços novos. PoE1 e sem
+    /// chave: nada vai à rede.
+    fn maybe_start_temp_prices(&mut self, cx: &mut Context<ExileApp>) {
+        let game = auth::game();
+        if !stashsage::game_supported(&game) {
+            return;
+        }
+        if !self.stashsage_key {
+            self.temp_price = TempPriceStatus::NoKey;
+            return;
+        }
+        let Some(tab_id) = self.selected_tab_id.clone() else {
+            return;
+        };
+        let league = auth::league();
+        let done_key = format!("{game}|{league}|{tab_id}");
+        if self.temp_done.contains(&done_key) || self.temp_running.load(Ordering::SeqCst) {
+            return;
+        }
+        let items: Vec<stashsage::RareInput> = match stash::tab_cache().lock().ok().and_then(|c| {
+            c.get(&game, &league, &tab_id, stash::TAB_CACHE_TTL, std::time::SystemTime::now())
+        }) {
+            Some((tab, _)) => tab
+                .items
+                .unwrap_or_default()
+                .iter()
+                .filter_map(stashsage::RareInput::from_stash)
+                .collect(),
+            None => return,
+        };
+        if items.is_empty() {
+            return;
+        }
+        self.temp_done.insert(done_key);
+        self.temp_running.store(true, Ordering::SeqCst);
+        self.temp_price = TempPriceStatus::Running;
+
+        let snap: Arc<Mutex<TempSnap>> = Arc::new(Mutex::new(TempSnap::default()));
+        let worker = snap.clone();
+        let running = self.temp_running.clone();
+        std::thread::spawn(move || {
+            let set = |st: TempPriceStatus| {
+                if let Ok(mut g) = worker.lock() {
+                    g.status = Some(st);
+                }
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    set(TempPriceStatus::Err(format!("runtime: {e}")));
+                    running.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            let res = rt.block_on(async {
+                let http = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let Some(client) = stashsage::StashSageClient::from_env(http) else {
+                    return Ok(stashsage::BackgroundOutcome::NoApiKey);
+                };
+                let known = client.leagues().await.map_err(|e| e.to_string())?;
+                let ss_league = stashsage::match_league(&league, &known);
+                let conn = core::db::open_file(auth::user_db_path())?;
+                stashsage::price_rares_background(
+                    &conn,
+                    Some(&client),
+                    &game,
+                    ss_league.as_deref(),
+                    &items,
+                    |n| {
+                        if n > 0 {
+                            if let Ok(mut g) = worker.lock() {
+                                g.new_prices += 1;
+                            }
+                        }
+                    },
+                )
+                .await
+            });
+            set(match res {
+                Ok(stashsage::BackgroundOutcome::Done { priced_combos }) => TempPriceStatus::Done(priced_combos),
+                Ok(stashsage::BackgroundOutcome::NoApiKey) => TempPriceStatus::NoKey,
+                Ok(stashsage::BackgroundOutcome::NoLeague) => TempPriceStatus::NoLeague,
+                Ok(stashsage::BackgroundOutcome::Unsupported) => TempPriceStatus::Idle,
+                Err(e) => TempPriceStatus::Err(e),
+            });
+            running.store(false, Ordering::SeqCst);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut seen = 0usize;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(1000)).await;
+                let (status, new_prices) = match snap.lock() {
+                    Ok(g) => (g.status.clone(), g.new_prices),
+                    Err(_) => break,
+                };
+                let revalue = new_prices > seen;
+                seen = new_prices;
+                let finished = status.is_some();
+                let alive = this.update(cx, |app, cx| {
+                    if let Some(st) = status {
+                        app.stashes.temp_price = st;
+                    }
+                    if revalue || finished {
+                        if let (Some(id), Some(name)) =
+                            (app.stashes.selected_tab_id.clone(), app.stashes.selected_tab_name.clone())
+                        {
+                            app.stashes.start_sell_eval(id, name, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+                if finished || alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// «à espera do limite da GGG (Ns)» se um pedido à stash está parado no limite.
+pub fn ggg_wait_hint() -> Option<String> {
+    ggg_limit::stash_wait_secs().map(|s| ui::tf("waiting for the GGG rate limit ({}s)", &[&s]))
+}
+
+fn age_label(secs: u64) -> String {
+    if secs < 60 {
+        ui::t("tab loaded just now").to_string()
+    } else {
+        ui::tf("tab loaded {} min ago", &[&(secs / 60)])
     }
 }
 
@@ -477,10 +692,11 @@ fn wealth_section(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) 
 
     match &screen.wealth {
         WealthLoad::Loading => {
-            box_ = box_.child(spinner(
-                th,
-                Some(ui::t("Calculating… (may take minutes — GGG rate limit)")),
-            ));
+            let progress = screen.wealth_progress.lock().ok().and_then(|g| *g);
+            let text = ggg_wait_hint()
+                .or_else(|| progress.map(|(i, n)| ui::tf("loading tab {} of {}", &[&i, &n])))
+                .unwrap_or_else(|| ui::t("Calculating… (may take minutes — GGG rate limit)").to_string());
+            box_ = box_.child(spinner(th, Some(text.as_str())));
         }
         WealthLoad::Err(e) => {
             box_ = box_.child(error_text(th, e.clone()));
@@ -573,7 +789,15 @@ fn sell_item_to_view(it: &SellItem, idx: usize) -> ItemView {
         quality: None,
         corrupted: it.corrupted,
         icon: it.icon.clone(),
-        properties: vec![],
+        properties: it
+            .temp_origin
+            .iter()
+            .map(|o| PropView {
+                name: ui::t("Temporary estimate (StashSage)").to_string(),
+                values: vec![o.clone()],
+                display_mode: 0,
+            })
+            .collect(),
         requirements: vec![],
         mods,
         container: "pool".into(),
@@ -681,7 +905,8 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
 
     match &screen.tabs {
         TabsLoad::Idle | TabsLoad::Loading => {
-            left = left.child(spinner(th, Some(ui::t("Loading…"))));
+            let text = ggg_wait_hint().unwrap_or_else(|| ui::t("Loading…").to_string());
+            left = left.child(spinner(th, Some(text.as_str())));
         }
         TabsLoad::BlockedPoE2 => {
             left = left.child(muted_hint(
@@ -742,17 +967,15 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
         .flex_1()
         .min_w(px(0.0))
         .child(section_label(th, title))
-        .child(muted_hint(
-            th,
-            ui::t("Rares: base floor (ninja) + saved price-check — mod-based estimate paused."),
-        ));
+        .child(muted_hint(th, rares_hint(screen)));
 
     match &screen.sell {
         SellLoad::Idle => {
             right = right.child(muted_hint(th, ui::t("Pick a tab on the left.")));
         }
         SellLoad::Loading => {
-            right = right.child(spinner(th, Some(ui::t("Valuing tab…"))));
+            let text = ggg_wait_hint().unwrap_or_else(|| ui::t("Valuing tab…").to_string());
+            right = right.child(spinner(th, Some(text.as_str())));
         }
         SellLoad::Err(e) => {
             right = right.child(error_text(th, e.clone()));
@@ -778,7 +1001,8 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
                         th,
                         ui::tf("{} without value", &[&r.unpriced]),
                         Some(th.warn),
-                    )),
+                    ))
+                    .child(muted_hint(th, age_label(r.tab_age_secs))),
             );
             let host = cx.entity();
             let currency = r.primary_currency.as_str();
@@ -788,11 +1012,18 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
                 .enumerate()
                 .map(|(idx, it)| {
                     let has_value = it.source != "none" && it.value > 0.0;
+                    let temporary = it.source == "temporary";
                     ValuedItem {
                         name: SharedString::from(it.name.clone()),
-                        subtitle: Some(SharedString::from(format!("ilvl {}", it.ilvl))),
+                        subtitle: Some(SharedString::from(if temporary {
+                            ui::tf("ilvl {} · temporary estimate", &[&it.ilvl])
+                        } else {
+                            format!("ilvl {}", it.ilvl)
+                        })),
                         source: None,
-                        value_label: SharedString::from(if has_value {
+                        value_label: SharedString::from(if has_value && temporary {
+                            format!("~{:.1} {currency}", it.value)
+                        } else if has_value {
                             format!("{:.1} {currency}", it.value)
                         } else {
                             "sem valor".into()
@@ -809,4 +1040,25 @@ fn tabs_and_sell(th: &Theme, screen: &StashScreen, cx: &mut Context<ExileApp>) -
 
     row = row.child(left).child(right);
     row.into_any_element()
+}
+
+/// Texto do sell-finder sobre como os rares são avaliados.
+fn rares_hint(screen: &StashScreen) -> String {
+    if !stashsage::game_supported(&auth::game()) {
+        return ui::t("Rares: base floor (ninja) + saved price-check — mod-based estimate paused.").to_string();
+    }
+    let base = ui::t("Rares: saved price-check > temporary estimate (StashSage) > base floor.");
+    let extra = match &screen.temp_price {
+        _ if !screen.stashsage_key => Some(ui::t("no StashSage key").to_string()),
+        TempPriceStatus::NoKey => Some(ui::t("no StashSage key").to_string()),
+        TempPriceStatus::NoLeague => Some(ui::t("this league has no StashSage model").to_string()),
+        TempPriceStatus::Running => Some(ui::t("pricing rares in the background (StashSage)…").to_string()),
+        TempPriceStatus::Done(n) => Some(ui::tf("{} temporary prices", &[n])),
+        TempPriceStatus::Err(e) => Some(ui::tf("StashSage: {}", &[e])),
+        TempPriceStatus::Idle => None,
+    };
+    match extra {
+        Some(x) => format!("{base} · {x}"),
+        None => base.to_string(),
+    }
 }

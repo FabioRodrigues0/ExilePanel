@@ -10,6 +10,7 @@ use super::pricing::{
     EXCHANGE_STASH_TYPES, ITEM_STASH_TYPES,
 };
 use super::stash;
+use super::stashsage;
 use super::valuation;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -24,8 +25,11 @@ pub struct SellItem {
     pub note: Option<String>,
     pub corrupted: bool,
     pub value: f64,
-    /// `"stored"` (price-check gravado) ou `"ninja"` (poe.ninja / piso da base).
+    /// `"stored"` (price-check gravado), `"temporary"` (preço temporário do
+    /// StashSage, só rares PoE2) ou `"ninja"` (poe.ninja / piso da base).
     pub source: String,
+    /// Com `source == "temporary"`: a base + mod que deram o preço.
+    pub temp_origin: Option<String>,
     /// Mods (texto) p/ tooltip no sell-finder — aditivo, não afecta pricing.
     pub implicit_mods: Vec<String>,
     pub explicit_mods: Vec<String>,
@@ -39,6 +43,9 @@ pub struct SellTabResult {
     pub items: Vec<SellItem>,
     /// Items sem preço nenhum (nem guardado, nem ninja).
     pub unpriced: usize,
+    /// Idade do conteúdo da tab (segundos): 0 = acabou de vir da GGG,
+    /// mais = veio da cache partilhada.
+    pub tab_age_secs: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -73,10 +80,57 @@ pub async fn evaluate_tab_for_sale(
     ninja_cache: &NinjaCache,
     conn: &Connection,
 ) -> Result<SellTabResult, String> {
-    let tab = stash::get_tab(client, access_token, league, tab_id).await?;
+    let fetched =
+        stash::get_tab_cached(client, access_token, game, league, tab_id, stash::TAB_CACHE_TTL)
+            .await?;
     let ninja = cached_ninja_prices(ninja_cache, client, league, game).await?;
-    let stash_items = tab.items.unwrap_or_default();
-    Ok(value_items_for_sale(conn, game, &stash_items, &ninja))
+    let stash_items = fetched.tab.items.unwrap_or_default();
+    let ss_league = stashsage_league_for(game, league);
+    let mut r = value_items_for_sale(conn, game, ss_league.as_deref(), &stash_items, &ninja);
+    r.tab_age_secs = fetched.age.as_secs();
+    Ok(r)
+}
+
+/// Liga do StashSage onde procurar preços temporários: só PoE2 (PoE1 → None).
+/// A correspondência fina com `/leagues` é feita pelo planeador antes de ir à
+/// rede; aqui basta a forma do id para ler o que já está gravado.
+pub fn stashsage_league_for(game: &str, league: &str) -> Option<String> {
+    stashsage::game_supported(game)
+        .then(|| stashsage::league_slug(league))
+        .filter(|s| !s.is_empty())
+}
+
+/// Valor de um item para venda. Rares PoE2 com liga StashSage: price-check
+/// guardado > preço temporário (StashSage) > piso da base. Resto (e todo o
+/// PoE1): `valuation::value_for_sale` como antes. Devolve
+/// (valor, fonte, origem do preço temporário).
+pub fn sale_value(
+    conn: &Connection,
+    game: &str,
+    stashsage_league: Option<&str>,
+    it: &stash::StashItem,
+    ninja: &pricing::NinjaPrices,
+) -> Option<(f64, String, Option<String>)> {
+    let ds = pricing::dataset(game);
+    let floor = || {
+        valuation::value_for_sale(conn, game, it, &ninja.exchange, &ninja.item, &ninja.base_type, ds)
+            .map(|(v, s)| (v, s, None))
+    };
+    let Some(ss_league) = stashsage_league.filter(|_| it.frame_type == 2 && stashsage::game_supported(game)) else {
+        return floor();
+    };
+    let base = it.base_type.as_deref().filter(|s| !s.is_empty()).unwrap_or(&it.type_line);
+    match stashsage::rare_value(conn, game, ss_league, base, &it.mod_texts()) {
+        Some(stashsage::RareValue::Stored { chaos }) => Some((chaos, "stored".into(), None)),
+        Some(stashsage::RareValue::Temporary { exalted, combo }) => {
+            match pricing::chaos_value(&ninja.exchange, ds, exalted, "exalted", &ninja.primary_currency) {
+                Some(v) => Some((v, "temporary".into(), Some(format!("{base} + {}", combo.mod_template)))),
+                // Sem taxa do exalted: não se inventa conversão, fica o piso.
+                None => floor(),
+            }
+        }
+        None => floor(),
+    }
 }
 
 /// Parte síncrona do sell-finder (sem HTTP): avalia items já obtidos com os
@@ -86,28 +140,20 @@ pub async fn evaluate_tab_for_sale(
 pub fn value_items_for_sale(
     conn: &Connection,
     game: &str,
+    stashsage_league: Option<&str>,
     stash_items: &[stash::StashItem],
     ninja: &pricing::NinjaPrices,
 ) -> SellTabResult {
     let primary_currency = ninja.primary_currency.clone();
-    let ds = pricing::dataset(game);
 
     let mut out: Vec<SellItem> = Vec::new();
     let mut unpriced = 0usize;
     for it in stash_items {
-        let (value, source) = match valuation::value_for_sale(
-            conn,
-            game,
-            it,
-            &ninja.exchange,
-            &ninja.item,
-            &ninja.base_type,
-            ds,
-        ) {
-            Some((value, source)) => (value, source),
+        let (value, source, temp_origin) = match sale_value(conn, game, stashsage_league, it, ninja) {
+            Some(v) => v,
             None => {
                 unpriced += 1;
-                (0.0, "none".into())
+                (0.0, "none".into(), None)
             }
         };
         out.push(SellItem {
@@ -126,6 +172,7 @@ pub fn value_items_for_sale(
             corrupted: it.corrupted,
             value,
             source,
+            temp_origin,
             implicit_mods: mod_texts_of(&it.implicit_mods),
             explicit_mods: mod_texts_of(&it.explicit_mods),
             enchant_mods: mod_texts_of(&it.enchant_mods),
@@ -147,6 +194,7 @@ pub fn value_items_for_sale(
         primary_currency,
         items: out,
         unpriced,
+        tab_age_secs: 0,
     }
 }
 
@@ -159,6 +207,7 @@ pub async fn get_currency_value(
     game: &str,
     ninja_cache: &NinjaCache,
     conn: &mut Connection,
+    on_progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<CurrencyValueResult, String> {
     let all_tabs = stash::list_tabs(client, access_token, league).await?;
     let value_tabs: Vec<stash::StashTab> = all_tabs
@@ -171,7 +220,8 @@ pub async fn get_currency_value(
 
     let ninja = cached_ninja_prices(ninja_cache, client, league, game).await?;
     let result =
-        value_exchange_tabs(client, access_token, league, game, &value_tabs, &ninja).await?;
+        value_exchange_tabs(client, access_token, league, game, &value_tabs, &ninja, on_progress)
+            .await?;
 
     // Best-effort: snapshot falhado não derruba um cálculo que já correu.
     if let Err(e) = save_value_snapshot(conn, game, league, &result) {
@@ -347,4 +397,103 @@ fn mod_texts_of(mods: &[serde_json::Value]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::price_check::parser::{ModLine, ParsedItem};
+    use std::collections::HashMap;
+
+    fn mem_db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&c).unwrap();
+        c
+    }
+
+    fn ring(life: &str) -> stash::StashItem {
+        stash::StashItem {
+            frame_type: 2,
+            ilvl: 82,
+            type_line: "Gold Ring".into(),
+            base_type: Some("Gold Ring".into()),
+            explicit_mods: vec![serde_json::json!({ "description": format!("+{life} to maximum Life") })],
+            ..Default::default()
+        }
+    }
+
+    fn ninja() -> pricing::NinjaPrices {
+        let mut exchange = HashMap::new();
+        // 1 exalted = 0.01 divine (moeda primária PoE2).
+        exchange.insert("exalted".to_string(), 0.01);
+        exchange.insert("exalted-orb".to_string(), 0.01);
+        let mut base_type = HashMap::new();
+        base_type.insert(("gold ring".to_string(), 82), 0.5);
+        pricing::NinjaPrices {
+            exchange,
+            primary_currency: "divine".into(),
+            secondary_currency: "chaos".into(),
+            item: HashMap::new(),
+            base_type,
+        }
+    }
+
+    fn save_temp(conn: &Connection, game: &str) {
+        stashsage::save_temp_price(
+            conn,
+            game,
+            "runes-of-aldur",
+            &stashsage::TempPrice {
+                combo: stashsage::Combo { base: "gold ring".into(), mod_template: "+# to maximum life".into() },
+                price_exalted: 200.0,
+                frequency: 3,
+                source_identity: "r|x".into(),
+                priced_at: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn poe2_order_is_stored_then_temporary_then_floor() {
+        let conn = mem_db();
+        let n = ninja();
+        let lg = stashsage_league_for("poe2", "Runes of Aldur");
+        assert_eq!(lg.as_deref(), Some("runes-of-aldur"));
+
+        // Só o piso da base.
+        let (v, src, origin) = sale_value(&conn, "poe2", lg.as_deref(), &ring("50"), &n).unwrap();
+        assert_eq!((v, src.as_str(), origin), (0.5, "ninja", None));
+
+        // Com preço temporário: ganha ao piso, convertido e com a origem.
+        save_temp(&conn, "poe2");
+        let (v, src, origin) = sale_value(&conn, "poe2", lg.as_deref(), &ring("50"), &n).unwrap();
+        assert!((v - 2.0).abs() < 1e-9);
+        assert_eq!(src, "temporary");
+        assert_eq!(origin.as_deref(), Some("Gold Ring + +# to maximum life"));
+
+        // Price-check guardado ganha a tudo.
+        let parsed = ParsedItem {
+            item_class: "Rings".into(),
+            rarity: "Rare".into(),
+            name: "Doom Band".into(),
+            base_type: Some("Gold Ring".into()),
+            mods: vec![ModLine { text: "+70 to maximum Life".into(), stat_id: None, value: None, group: None, is_implicit: false }],
+            ..Default::default()
+        };
+        valuation::save_price_check(&conn, "poe2", &parsed, 7.0, "trade").unwrap();
+        let (v, src, _) = sale_value(&conn, "poe2", lg.as_deref(), &ring("50"), &n).unwrap();
+        assert_eq!((v, src.as_str()), (7.0, "stored"));
+    }
+
+    #[test]
+    fn poe1_ignores_temporary_prices() {
+        let conn = mem_db();
+        let n = ninja();
+        assert_eq!(stashsage_league_for("poe1", "Runes of Aldur"), None);
+        // Mesmo com um preço temporário gravado para poe1 e liga forçada.
+        save_temp(&conn, "poe1");
+        let (v, src, origin) = sale_value(&conn, "poe1", Some("runes-of-aldur"), &ring("50"), &n).unwrap();
+        assert_eq!((v, src.as_str(), origin), (0.5, "ninja", None));
+    }
 }

@@ -613,5 +613,17 @@
  "Ranking": "Ordenação",
  "Max EHP / Max Hit loss": "Perda máx. de EHP / Max Hit",
  "← Suggested upgrades": "← Upgrades sugeridos",
- "Click the selected item again to deselect it.": "Clica outra vez no item seleccionado para o desmarcar."
+ "Click the selected item again to deselect it.": "Clica outra vez no item seleccionado para o desmarcar.",
+ "waiting for the GGG rate limit ({}s)": "à espera do limite da GGG ({}s)",
+ "loading tab {} of {}": "a carregar tab {} de {}",
+ "tab loaded just now": "tab carregada agora mesmo",
+ "tab loaded {} min ago": "tab carregada há {} min",
+ "Temporary estimate (StashSage)": "Estimativa temporária (StashSage)",
+ "ilvl {} · temporary estimate": "ilvl {} · estimativa temporária",
+ "Rares: saved price-check > temporary estimate (StashSage) > base floor.": "Rares: price-check guardado > estimativa temporária (StashSage) > piso da base.",
+ "no StashSage key": "sem chave StashSage",
+ "this league has no StashSage model": "esta liga não tem modelo StashSage",
+ "pricing rares in the background (StashSage)…": "a cotar rares em background (StashSage)…",
+ "{} temporary prices": "{} preços temporários",
+ "StashSage: {}": "StashSage: {}"
 }

@@ -119,11 +119,16 @@ pub async fn evaluate_tab_for_sale(app: AppHandle, id: String) -> Result<SellTab
     let game = state.game.lock().unwrap().clone();
     // HTTP primeiro; a `Connection` (não é `Sync`) só existe na parte
     // síncrona, sem atravessar nenhum `.await` (senão o comando não é `Send`).
-    let tab = stash::get_tab(&client, &access_token, &league, &id).await?;
+    let fetched =
+        stash::get_tab_cached(&client, &access_token, &game, &league, &id, stash::TAB_CACHE_TTL)
+            .await?;
     let ninja = pricing::cached_ninja_prices(&state.ninja_cache, &client, &league, &game).await?;
-    let stash_items = tab.items.unwrap_or_default();
+    let stash_items = fetched.tab.items.unwrap_or_default();
+    let ss_league = wealth::stashsage_league_for(&game, &league);
     crate::db::with_read(&app, |conn| {
-        Ok(wealth::value_items_for_sale(conn, &game, &stash_items, &ninja))
+        let mut r = wealth::value_items_for_sale(conn, &game, ss_league.as_deref(), &stash_items, &ninja);
+        r.tab_age_secs = fetched.age.as_secs();
+        Ok(r)
     })
 }
 
@@ -404,6 +409,7 @@ pub async fn get_currency_value(app: AppHandle) -> Result<pricing::CurrencyValue
         &game,
         &state.ninja_cache,
         &mut conn,
+        &|_, _| {},
     )
     .await
 }

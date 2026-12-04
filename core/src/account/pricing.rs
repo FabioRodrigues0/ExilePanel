@@ -638,6 +638,7 @@ pub async fn value_exchange_tabs(
     game: &str,
     tabs: &[StashTab],
     ninja: &NinjaPrices,
+    on_progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<CurrencyValueResult, String> {
     let prices = &ninja.exchange;
     let primary_currency = ninja.primary_currency.clone();
@@ -655,8 +656,20 @@ pub async fn value_exchange_tabs(
     // (ex.: Chaos Orb na Currency 1 e na Currency 2), uma linha só na UI.
     let mut items_by_name: HashMap<String, PricedItem> = HashMap::new();
 
-    for tab in tabs {
-        let detail = super::stash::get_tab(client, access_token, league, &tab.id).await?;
+    for (i, tab) in tabs.iter().enumerate() {
+        on_progress(i + 1, tabs.len());
+        // Cache partilhada (Stashes/upgrades) + limitador da GGG: tabs pedidas
+        // há pouco não voltam à rede, e o ritmo segue os X-Rate-Limit-*.
+        let detail = super::stash::get_tab_cached(
+            client,
+            access_token,
+            game,
+            league,
+            &tab.id,
+            super::stash::TAB_CACHE_TTL,
+        )
+        .await?
+        .tab;
         let mut tab_value = 0.0;
         let mut unpriced_by_name: HashMap<String, UnpricedItem> = HashMap::new();
 
@@ -698,12 +711,6 @@ pub async fn value_exchange_tabs(
             unpriced_items: unpriced_by_name.into_values().collect(),
         });
 
-        // Pausa curta entre pedidos ao `/stash` (a única parte sujeita ao
-        // rate limit real da GGG, `x-rate-limit-account: 15:10:60,30:300:300`
-        // confirmado via curl 2026-09-10) — poe.ninja não tem esse limite.
-        // `std::thread::sleep` em vez de `tokio::time::sleep` pra não puxar
-        // `tokio` como dependência direta só pra isto.
-        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 
     let total_primary: f64 = tab_values.iter().map(|t| t.value).sum();
