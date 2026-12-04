@@ -486,44 +486,49 @@ pub fn suggested_panel(
     let state = list_state_from_load(game, tabs, upgrades, &host);
     let waiting_tabs = matches!(tabs, TabsLoad::Idle | TabsLoad::Loading) && game == "poe1";
 
-    let mut box_ = panel_container(th)
-        .id("items-upgrades-suggested")
-        .gap_2()
-        .max_h(px(520.0))
-        .overflow_y_scroll()
-        .child(upgrade_list(th, ui::t("Suggested upgrades"), &state));
-
-    if waiting_tabs && matches!(upgrades, UpgradesLoad::Idle) {
-        box_ = box_.child(spinner(
-            th,
-            Some(ui::t("Loading stash tabs — the scan runs on its own…")),
-        ));
-    } else if matches!(tabs, TabsLoad::Loading) {
-        box_ = box_.child(spinner(th, Some(ui::t("Loading stash tabs…"))));
-    }
-
+    // Topo fixo (selector de preset/margem + refresh + estado das tabs); só a
+    // lista por baixo faz scroll, para o selector nunca sair do ecrã.
+    let mut header = div().flex().flex_col().gap_2().flex_none();
     let can_search = game == "poe1" && !matches!(tabs, TabsLoad::BlockedPoE2);
     if can_search {
-        box_ = box_.child(rules_controls(th, rules, cx));
         let btn_label = if upgrades.is_running() {
             ui::t("Searching…")
         } else {
             ui::t("Refresh upgrades")
         };
-        box_ = box_.child(
+        header = header.child(rules_controls(th, rules, cx)).child(
             div()
                 .id("items-find-upgrades")
                 .cursor_pointer()
                 .on_click(cx.listener(|app, _, _, cx| {
                     start_items_upgrade_search(app, cx);
                 }))
-                .child(button(
-                    th,
-                    btn_label,
-                    !upgrades.is_running(),
-                )),
+                .child(button(th, btn_label, !upgrades.is_running())),
         );
     }
+    if waiting_tabs && matches!(upgrades, UpgradesLoad::Idle) {
+        header = header.child(spinner(
+            th,
+            Some(ui::t("Loading stash tabs — the scan runs on its own…")),
+        ));
+    } else if matches!(tabs, TabsLoad::Loading) {
+        header = header.child(spinner(th, Some(ui::t("Loading stash tabs…"))));
+    }
+
+    let list = div()
+        .id("items-upgrades-suggested-list")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(upgrade_list(th, ui::t("Suggested upgrades"), &state));
+
+    let box_ = panel_container(th)
+        .id("items-upgrades-suggested")
+        .gap_2()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(list);
 
     box_.into_any_element()
 }

@@ -1989,9 +1989,10 @@ pub fn render(
             .gap_2()
             .p_2()
             .size_full()
-            .overflow_y_scroll()
+            .min_h_0()
             .child(
                 div()
+                    .flex_none()
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(12.0))
