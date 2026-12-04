@@ -745,6 +745,13 @@ fn doll_item_cell(
         .on_click(cx.listener({
             let key = key.clone();
             move |app, _, _, cx| {
+                // Clicar outra vez no item seleccionado desmarca-o (volta ao
+                // painel de upgrades sugeridos).
+                if app.selected_item.as_deref() == Some(iid.as_str()) {
+                    app.selected_item = None;
+                    cx.notify();
+                    return;
+                }
                 app.selected_item = Some(iid.clone());
                 if is_equip {
                     app.start_contrib(key.clone(), cx);
@@ -1793,6 +1800,11 @@ fn render_disponiveis_tab(
         row = row.on_click(cx.listener({
             let key = contrib_key.clone();
             move |app, _, _, cx| {
+                if app.selected_item.as_deref() == Some(iid.as_str()) {
+                    app.selected_item = None;
+                    cx.notify();
+                    return;
+                }
                 app.selected_item = Some(iid.clone());
                 app.start_contrib(key.clone(), cx);
                 cx.notify();
@@ -1935,7 +1947,41 @@ pub fn render(
         .as_deref()
         .and_then(|id| items.iter().find(|it| it.item_id == id));
     let right_body: AnyElement = match sel_item {
-        Some(it) => item_detail(th, it, sel_contrib, upgrades, cx),
+        Some(it) => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("items-detail-back")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.selected_item = None;
+                                cx.notify();
+                            }))
+                            .child(ui::button(th, ui::t("← Suggested upgrades"), false)),
+                    )
+                    .child(
+                        div()
+                            .text_color(th.ramp_3)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(ui::t("Click the selected item again to deselect it.")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(item_detail(th, it, sel_contrib, upgrades, cx)),
+            )
+            .into_any_element(),
         None => div()
             .id("items-right-upgrades")
             .flex()
