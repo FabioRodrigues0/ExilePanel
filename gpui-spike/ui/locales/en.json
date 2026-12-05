@@ -687,5 +687,7 @@
  "{} overcap": "{} overcap",
  "— choose a corrupted implicit —": "— choose a corrupted implicit —",
  "— keep the current mod —": "— keep the current mod —",
- "Effective HP and Max Hit": "Effective HP and Max Hit"
+ "Effective HP and Max Hit": "Effective HP and Max Hit",
+ "{} level": "{} level",
+ "{} quality": "{} quality"
 }

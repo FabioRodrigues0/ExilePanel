@@ -2023,6 +2023,53 @@ mod contrib_tests {
         // Não deve haver stats de skill pois a skill não existe.
         assert!(!d.iter().any(|x| x.stat == "CombinedDPS"));
     }
+
+    /// Nível de gem: com o item 25 (stat `GemLevel` só existe com bónus),
+    /// sem o item 19 e sem o stat → delta +6 por skill, nunca o nível inteiro.
+    #[test]
+    fn deltas_gem_level_is_difference_per_skill() {
+        let mut base = empty_result();
+        let mut without = empty_result();
+        let mut sb = make_skill_with_dps(1, "Hexblast", 1200.0);
+        sb.level = 25;
+        sb.stats.insert("GemLevel".into(), stat(25.0));
+        let mut sw = make_skill_with_dps(1, "Hexblast", 1000.0);
+        sw.level = 19;
+        let mut ob = make_skill_out(2, "Contagion");
+        ob.level = 21;
+        let mut ow = make_skill_out(2, "Contagion");
+        ow.level = 20;
+        let mut same_b = make_skill_out(3, "Blink");
+        same_b.level = 10;
+        let mut same_w = make_skill_out(3, "Blink");
+        same_w.level = 10;
+        base.skills.extend([sb, ob, same_b]);
+        without.skills.extend([sw, ow, same_w]);
+        let d = crate::calc::contribution_deltas(&base, &without, Some(1), Some("Hexblast"), None);
+        let lvl = |n: &str| d.iter().find(|x| x.stat == format!("GemLevel:{n}")).map(|x| (x.base, x.delta));
+        assert_eq!(lvl("Hexblast"), Some((25.0, 6.0)));
+        assert_eq!(lvl("Contagion"), Some((21.0, 1.0)));
+        assert_eq!(lvl("Blink"), None, "nível igual não aparece");
+        assert!(!d.iter().any(|x| x.stat == "GemLevel"), "o stat cru (valor inteiro) não aparece");
+    }
+
+    /// Stats absolutos que só existem dum lado (a mecânica só existe com a
+    /// fonte) não entram como «valor inteiro»; os aditivos continuam a entrar.
+    #[test]
+    fn deltas_absolute_stats_absent_on_one_side_skipped() {
+        let base = with_stats(
+            empty_result(),
+            &[("IgniteDuration", 4.0), ("FireEffectiveDPSMod", 0.5), ("IgniteDPS", 300.0), ("BleedDuration", 5.0)],
+        );
+        let without = with_stats(empty_result(), &[("BleedDuration", 4.0)]);
+        let d = crate::calc::contribution_deltas(&base, &without, None, None, None);
+        assert!(!d.iter().any(|x| x.stat == "IgniteDuration"));
+        assert!(!d.iter().any(|x| x.stat == "FireEffectiveDPSMod"));
+        // Aditivo: sem a fonte é mesmo 0.
+        assert!(d.iter().any(|x| x.stat == "IgniteDPS" && x.delta == 300.0));
+        // Absoluto presente dos dois lados: a diferença.
+        assert!(d.iter().any(|x| x.stat == "BleedDuration" && x.delta == 1.0));
+    }
 }
 
 #[cfg(test)]

@@ -954,6 +954,19 @@ pub fn top_skill(r: &CalcResult) -> Option<(i64, String, Option<String>)> {
         .map(|s| (s.group, s.name.clone(), s.part.clone()))
 }
 
+/// Sufixos de stats ABSOLUTOS (propriedades: nível, qualidade, duração,
+/// multiplicadores de eficácia) que o calc só emite quando a mecânica existe
+/// (ex. `GemLevel` só com bónus de nível, `IgniteDuration` só com ignite). A
+/// ausência não é 0 — é «não se aplica» —, por isso só entram no diff quando
+/// existem dos dois lados; senão o delta era o valor inteiro.
+pub const ABSOLUTE_SUFFIXES: [&str; 7] =
+    ["Level", "Quality", "Duration", "DurationBase", "EffectiveDPSMod", "DotMulti", "Faster"];
+
+/// `key` é absoluto e falta num dos lados → fica fora do diff.
+pub fn absent_not_zero(key: &str, in_base: bool, in_without: bool) -> bool {
+    (!in_base || !in_without) && ABSOLUTE_SUFFIXES.iter().any(|s| key.ends_with(s))
+}
+
 /// Diff base vs sem-fonte p/ um conjunto de stats (a skill de referência +
 /// globais de defesa/recursos, subconjunto do `displayStats` do PoB). Só devolve
 /// os que mudam. `group`/`sname`/`part` escolhem a skill cujo DPS medimos.
@@ -1006,9 +1019,29 @@ pub fn contribution_deltas(
             let mut skeys: std::collections::HashSet<&str> = sb.stats.keys().map(String::as_str).collect();
             skeys.extend(sw.stats.keys().map(String::as_str));
             for key in skeys {
+                // Nível/qualidade da gem vêm dos campos da skill (abaixo).
+                if matches!(key, "GemLevel" | "GemQuality")
+                    || absent_not_zero(key, sb.stats.contains_key(key), sw.stats.contains_key(key))
+                {
+                    continue;
+                }
                 push(key, sb.stats.get(key).map_or(0., |s| s.value), sw.stats.get(key).map_or(0., |s| s.value));
             }
         }
+    }
+    // Nível/qualidade de gem: absolutos (o stat `GemLevel` só existe quando há
+    // bónus — sem a fonte desaparecia e o diff dava o nível inteiro). Vêm dos
+    // campos da skill, que existem sempre: com − sem, um por skill afectada.
+    for sb in &base.skills {
+        let Some(sw) = without
+            .skills
+            .iter()
+            .find(|s| s.group == sb.group && s.name == sb.name && s.part == sb.part)
+        else {
+            continue;
+        };
+        push(&format!("GemLevel:{}", sb.name), sb.level as f64, sw.level as f64);
+        push(&format!("GemQuality:{}", sb.name), sb.quality as f64, sw.quality as f64);
     }
     // Globais: diferença de TODOS os stats que mudam (união das chaves), não só
     // uma lista fixa — senão nós de atributo/evasion/accuracy/etc não apareciam.
@@ -1017,6 +1050,9 @@ pub fn contribution_deltas(
     let mut keys: std::collections::HashSet<&str> = base.stats.keys().map(String::as_str).collect();
     keys.extend(without.stats.keys().map(String::as_str));
     for key in keys {
+        if absent_not_zero(key, base.stats.contains_key(key), without.stats.contains_key(key)) {
+            continue;
+        }
         push(
             key,
             base.stats.get(key).map_or(0., |s| s.value),

@@ -107,8 +107,21 @@ pub fn split_camel(key: &str) -> String {
     out.trim().to_string()
 }
 
+/// `GemLevel:<skill>` / `GemQuality:<skill>` → (tipo, skill).
+fn gem_stat(stat: &str) -> Option<(&str, &str)> {
+    stat.split_once(':')
+        .filter(|(k, s)| matches!(*k, "GemLevel" | "GemQuality") && !s.is_empty())
+}
+
 /// Nome legível e traduzido duma chave de stat do calc.
 pub fn stat_label(stat: &str) -> String {
+    // Nível/qualidade por skill afectada (`GemLevel:Hexblast`).
+    if let Some((kind, skill)) = gem_stat(stat) {
+        return match kind {
+            "GemLevel" => tf("{} level", &[&skill]),
+            _ => tf("{} quality", &[&skill]),
+        };
+    }
     if let Some(l) = fixed_label(stat) {
         return l.to_string();
     }
@@ -186,6 +199,9 @@ impl DeltaSectionKind {
 pub fn section_of(stat: &str) -> DeltaSectionKind {
     use DeltaSectionKind::*;
     let has = |s: &str| stat.contains(s);
+    if gem_stat(stat).is_some() {
+        return Offence;
+    }
     if has("MaximumHitTaken") {
         return Survival;
     }
@@ -410,6 +426,13 @@ pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
         if e.delta.abs() < 1e-6 {
             continue;
         }
+        // Nível/qualidade de gem: só a diferença («+1»), sem %.
+        if gem_stat(&e.stat).is_some() {
+            let n = e.delta.round() as i64;
+            let value = if n >= 0 { format!("+{n}") } else { format!("−{}", -n) };
+            push(DeltaSectionKind::Offence, DeltaRow { label: stat_label(&e.stat), value, good: e.delta >= 0.0 });
+            continue;
+        }
         push(
             section_of(&e.stat),
             DeltaRow { label: stat_label(&e.stat), value: format_delta(e), good: e.delta >= 0.0 },
@@ -622,6 +645,26 @@ mod tests {
         // Perda: sinais e cor.
         let r = min_max_row("Cold", &e("ColdMin", 100.0, -10.0), &e("ColdMax", 200.0, -20.0));
         assert_eq!((r.label.as_str(), r.value.as_str(), r.good), ("Cold damage", "-10 - -20 (-10%)", false));
+    }
+
+    #[test]
+    fn gem_level_shows_difference() {
+        let _g = lock();
+        crate::i18n::set_language("en");
+        let secs = delta_sections(&[
+            e("CombinedDPS", 1200.0, 200.0),
+            e("GemLevel:Hexblast", 20.0, 1.0),
+            e("GemQuality:Hexblast", 20.0, -3.0),
+        ]);
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].kind, DeltaSectionKind::Offence);
+        assert_eq!(secs[0].rows[1], DeltaRow { label: "Hexblast level".into(), value: "+1".into(), good: true });
+        assert_eq!(secs[0].rows[2], DeltaRow { label: "Hexblast quality".into(), value: "−3".into(), good: false });
+        // Nunca o valor final (20).
+        assert!(secs[0].rows[1..].iter().all(|r| !r.value.contains("20")));
+        crate::i18n::set_language("pt-PT");
+        assert_eq!(stat_label("GemLevel:Hexblast"), "Nível de Hexblast");
+        crate::i18n::set_language("en");
     }
 
     #[test]
