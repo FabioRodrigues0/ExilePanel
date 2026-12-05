@@ -475,25 +475,38 @@ fn defences_section(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     Some(col.into_any_element())
 }
 
+/// Chaves da linha Effective Hit Pool + Max Hit: sempre um Max Hit por tipo
+/// (Fire/Cold/Lightning separados mesmo com valores iguais).
+const HIT_POOL_KEYS: [&str; 6] = [
+    "TotalEHP",
+    "PhysicalMaximumHitTaken",
+    "FireMaximumHitTaken",
+    "ColdMaximumHitTaken",
+    "LightningMaximumHitTaken",
+    "ChaosMaximumHitTaken",
+];
+
+/// As chaves da linha que o cálculo tem, pela ordem de [`HIT_POOL_KEYS`].
+fn hit_pool_keys(stats: &HashMap<String, Stat>) -> Vec<&'static str> {
+    HIT_POOL_KEYS.iter().copied().filter(|k| stats.contains_key(*k)).collect()
+}
+
 /// Effective Hit Pool + Max Hit por tipo (contra o inimigo da Configuração).
-/// Se Fire/Cold/Lightning forem iguais mostra um só "Elemental Max Hit".
 fn hit_pool_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
-    let v = |k: &str| r.stats.get(k).map(|s| s.value);
-    let same_ele = v("FireMaximumHitTaken").is_some()
-        && v("FireMaximumHitTaken") == v("ColdMaximumHitTaken")
-        && v("FireMaximumHitTaken") == v("LightningMaximumHitTaken");
-    let mut specs: Vec<(&str, &str, Hsla, bool)> = vec![
-        ("TotalEHP", ui::t("Effective Hit Pool"), th.fg_0, false),
-        ("PhysicalMaximumHitTaken", ui::t("Phys Max Hit"), th.ramp_1, false),
-    ];
-    if same_ele {
-        specs.push(("LightningMaximumHitTaken", ui::t("Elemental Max Hit"), th.c_lightning, false));
-    } else {
-        specs.push(("FireMaximumHitTaken", ui::t("Fire Max Hit"), th.c_fire, false));
-        specs.push(("ColdMaximumHitTaken", ui::t("Cold Max Hit"), th.c_cold, false));
-        specs.push(("LightningMaximumHitTaken", ui::t("Lightning Max Hit"), th.c_lightning, false));
-    }
-    specs.push(("ChaosMaximumHitTaken", ui::t("Chaos Max Hit"), th.c_chaos, false));
+    let specs: Vec<(&str, &str, Hsla, bool)> = hit_pool_keys(&r.stats)
+        .into_iter()
+        .map(|k| {
+            let (label, color) = match k {
+                "TotalEHP" => (ui::t("Effective Hit Pool"), th.fg_0),
+                "PhysicalMaximumHitTaken" => (ui::t("Phys Max Hit"), th.ramp_1),
+                "FireMaximumHitTaken" => (ui::t("Fire Max Hit"), th.c_fire),
+                "ColdMaximumHitTaken" => (ui::t("Cold Max Hit"), th.c_cold),
+                "LightningMaximumHitTaken" => (ui::t("Lightning Max Hit"), th.c_lightning),
+                _ => (ui::t("Chaos Max Hit"), th.c_chaos),
+            };
+            (k, label, color, false)
+        })
+        .collect();
     tiles_row(th, r, &specs)
 }
 
@@ -792,4 +805,39 @@ fn fmt_commas(n: i64) -> String {
         out.push('-');
     }
     out.chars().rev().collect()
+}
+
+#[cfg(test)]
+mod hit_pool_tests {
+    use super::*;
+
+    fn stats(vals: &[(&str, f64)]) -> HashMap<String, Stat> {
+        vals.iter()
+            .map(|(k, v)| (k.to_string(), Stat { value: *v, breakdown: vec![] }))
+            .collect()
+    }
+
+    #[test]
+    fn elemental_max_hit_always_split() {
+        // Fire/Cold/Lightning iguais (antes viravam «Elemental Max Hit»).
+        let s = stats(&[
+            ("TotalEHP", 20000.0),
+            ("PhysicalMaximumHitTaken", 9000.0),
+            ("FireMaximumHitTaken", 15000.0),
+            ("ColdMaximumHitTaken", 15000.0),
+            ("LightningMaximumHitTaken", 15000.0),
+            ("ChaosMaximumHitTaken", 7000.0),
+        ]);
+        assert_eq!(hit_pool_keys(&s), HIT_POOL_KEYS.to_vec());
+        // Valores diferentes: a mesma linha.
+        let s = stats(&[
+            ("FireMaximumHitTaken", 15000.0),
+            ("ColdMaximumHitTaken", 12000.0),
+            ("LightningMaximumHitTaken", 14000.0),
+        ]);
+        assert_eq!(
+            hit_pool_keys(&s),
+            vec!["FireMaximumHitTaken", "ColdMaximumHitTaken", "LightningMaximumHitTaken"]
+        );
+    }
 }

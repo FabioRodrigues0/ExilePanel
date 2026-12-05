@@ -189,6 +189,13 @@ pub fn section_of(stat: &str) -> DeltaSectionKind {
     if has("MaximumHitTaken") {
         return Survival;
     }
+    // Pares de dano por tipo (PhysicalMin/Max, FireAddedMin/Max…).
+    if DAMAGE_TYPES.iter().any(|t_| {
+        stat.strip_prefix(t_)
+            .is_some_and(|r| matches!(r, "Min" | "Max" | "AddedMin" | "AddedMax"))
+    }) {
+        return Offence;
+    }
     if has("Resist") && !has("Penetration") {
         return Resistances;
     }
@@ -312,6 +319,44 @@ fn folded_resist(stat: &str) -> bool {
     })
 }
 
+/// Número dum extremo do par (sem «+», vírgula decimal como os outros deltas).
+fn range_num(v: f64) -> String {
+    let abs = v.abs();
+    let n = if abs >= 100.0 { abs.round() } else { (abs * 10.0).round() / 10.0 };
+    let s = format!("{n}").replace('.', ",");
+    if v < 0.0 { format!("-{s}") } else { s }
+}
+
+/// Par mínimo/máximo numa linha: «1111 - 2333 (+5%)», com a % da variação
+/// da média (`base` = com a fonte, como nas outras linhas).
+pub fn min_max_row(prefix: &str, min: &ContribEntry, max: &ContribEntry) -> DeltaRow {
+    let label = if DAMAGE_TYPES.contains(&prefix) {
+        tf("{} damage", &[&type_name(prefix)])
+    } else {
+        stat_label(prefix)
+    };
+    let d_avg = (min.delta + max.delta) / 2.0;
+    let b_avg = (min.base + max.base) / 2.0;
+    let mut value = format!("{} - {}", range_num(min.delta), range_num(max.delta));
+    if b_avg.abs() > 1e-9 {
+        let p = d_avg / b_avg * 100.0;
+        value.push_str(&format!(" ({}{}%)", if p >= 0.0 { "+" } else { "-" }, p.abs().round() as i64));
+    }
+    DeltaRow { label, value, good: d_avg >= 0.0 }
+}
+
+/// Prefixo do par `*Min`/`*Max` a que a chave pertence, se o outro extremo
+/// também está nas entradas.
+fn min_max_prefix<'a>(stat: &'a str, entries: &[ContribEntry]) -> Option<&'a str> {
+    let (prefix, other) = match (stat.strip_suffix("Min"), stat.strip_suffix("Max")) {
+        (Some(p), _) => (p, "Max"),
+        (_, Some(p)) => (p, "Min"),
+        _ => return None,
+    };
+    let other = format!("{prefix}{other}");
+    (!prefix.is_empty() && entries.iter().any(|e| e.stat == other)).then_some(prefix)
+}
+
 /// Linhas por secção (só as secções com linhas, pela ordem de
 /// [`DeltaSectionKind::ALL`]; dentro de cada uma, a ordem das entradas).
 pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
@@ -343,8 +388,26 @@ pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
     };
     let mut ordered: Vec<&ContribEntry> = entries.iter().collect();
     ordered.sort_by_key(|e| if section_of(&e.stat) == DeltaSectionKind::Survival { rank(&e.stat) } else { 0 });
+    let mut pairs_done: Vec<String> = vec![];
     for e in ordered {
-        if folded_resist(&e.stat) || e.delta.abs() < 1e-6 {
+        if folded_resist(&e.stat) {
+            continue;
+        }
+        // Par Min/Max: uma só linha, no lugar do primeiro dos dois.
+        if let Some(prefix) = min_max_prefix(&e.stat, entries) {
+            if pairs_done.iter().any(|p| p == prefix) {
+                continue;
+            }
+            pairs_done.push(prefix.to_string());
+            let find = |suffix: &str| entries.iter().find(|x| x.stat == format!("{prefix}{suffix}"));
+            if let (Some(mn), Some(mx)) = (find("Min"), find("Max")) {
+                if mn.delta.abs() >= 1e-6 || mx.delta.abs() >= 1e-6 {
+                    push(section_of(&e.stat), min_max_row(prefix, mn, mx));
+                }
+            }
+            continue;
+        }
+        if e.delta.abs() < 1e-6 {
             continue;
         }
         push(
@@ -523,6 +586,42 @@ mod tests {
         let labels: Vec<&str> = secs[2].rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["EHP", "EHP survival time", "Physical Max Hit", "Cold Max Hit"]);
         assert_eq!(secs[3].rows[0].label, "Movement Speed");
+
+        // Max Hit elementais iguais: sempre uma linha por elemento, nunca
+        // uma «Elemental» combinada.
+        let secs = delta_sections(&[
+            e("FireMaximumHitTaken", 15000.0, 500.0),
+            e("ColdMaximumHitTaken", 15000.0, 500.0),
+            e("LightningMaximumHitTaken", 15000.0, 500.0),
+        ]);
+        let labels: Vec<&str> = secs[0].rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["Fire Max Hit", "Cold Max Hit", "Lightning Max Hit"]);
+    }
+
+    #[test]
+    fn min_max_pairs_in_one_line() {
+        let _g = lock();
+        crate::i18n::set_language("en");
+        let secs = delta_sections(&[
+            e("PhysicalMax", 46660.0, 2333.0),
+            e("CombinedDPS", 100000.0, 5000.0),
+            e("PhysicalMin", 22220.0, 1111.0),
+            e("FireResistMax", 76.0, 1.0),
+            e("ChainMin", 2.0, 1.0),
+            e("ChainMax", 4.0, 1.0),
+        ]);
+        let off = secs.iter().find(|s| s.kind == DeltaSectionKind::Offence).unwrap();
+        // Uma linha no lugar do primeiro do par; % = variação da média.
+        assert_eq!(off.rows[0], DeltaRow { label: "Physical damage".into(), value: "1111 - 2333 (+5%)".into(), good: true });
+        assert_eq!(off.rows.len(), 2);
+        assert!(off.rows.iter().all(|r| !r.label.ends_with("Min") && !r.label.ends_with("Max")));
+        // Qualquer par genérico (sem o outro extremo não junta: ResistMax).
+        let all: Vec<&DeltaRow> = secs.iter().flat_map(|s| &s.rows).collect();
+        assert!(all.iter().any(|r| r.label == "Chain" && r.value == "1 - 1 (+33%)"));
+        assert!(all.iter().any(|r| r.label == "Max Fire Res"));
+        // Perda: sinais e cor.
+        let r = min_max_row("Cold", &e("ColdMin", 100.0, -10.0), &e("ColdMax", 200.0, -20.0));
+        assert_eq!((r.label.as_str(), r.value.as_str(), r.good), ("Cold damage", "-10 - -20 (-10%)", false));
     }
 
     #[test]
