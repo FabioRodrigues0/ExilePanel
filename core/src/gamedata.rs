@@ -1774,6 +1774,7 @@ mod contrib_tests {
             lines_used: 0,
             auto_found: Default::default(),
             buffs: vec![],
+            gem_bonuses: vec![],
         }
     }
 
@@ -2024,33 +2025,55 @@ mod contrib_tests {
         assert!(!d.iter().any(|x| x.stat == "CombinedDPS"));
     }
 
-    /// Nível de gem: com o item 25 (stat `GemLevel` só existe com bónus),
-    /// sem o item 19 e sem o stat → delta +6 por skill, nunca o nível inteiro.
+    /// Nível de gem: uma linha por grupo do mod, com − sem, nunca por gem nem o
+    /// nível inteiro (o stat `GemLevel` da skill só existe com bónus).
     #[test]
-    fn deltas_gem_level_is_difference_per_skill() {
+    fn deltas_gem_level_aggregated_per_group() {
+        use crate::calc::GemBonus;
+        let bonus = |key: &str, kws: &[&str], value: f64| GemBonus {
+            key: key.into(),
+            keywords: kws.iter().map(|k| k.to_string()).collect(),
+            socketed: false,
+            value,
+        };
         let mut base = empty_result();
         let mut without = empty_result();
-        let mut sb = make_skill_with_dps(1, "Hexblast", 1200.0);
-        sb.level = 25;
-        sb.stats.insert("GemLevel".into(), stat(25.0));
-        let mut sw = make_skill_with_dps(1, "Hexblast", 1000.0);
-        sw.level = 19;
-        let mut ob = make_skill_out(2, "Contagion");
-        ob.level = 21;
-        let mut ow = make_skill_out(2, "Contagion");
-        ow.level = 20;
-        let mut same_b = make_skill_out(3, "Blink");
-        same_b.level = 10;
-        let mut same_w = make_skill_out(3, "Blink");
-        same_w.level = 10;
-        base.skills.extend([sb, ob, same_b]);
-        without.skills.extend([sw, ow, same_w]);
+        // 3 gems chaos sobem 1 nível; 1 de suporte sobe 2; 1 não muda.
+        for (i, n) in ["Hexblast", "Contagion", "Essence Drain"].iter().enumerate() {
+            let mut b = make_skill_with_dps(i as i64 + 1, n, 1000.0);
+            b.level = 21;
+            b.stats.insert("GemLevel".into(), stat(21.0));
+            let mut w = make_skill_with_dps(i as i64 + 1, n, 900.0);
+            w.level = 20;
+            base.skills.push(b);
+            without.skills.push(w);
+        }
+        // O item: +1 chaos e +2 suportes; outra fonte (+1 todas) fica dos dois lados.
+        base.gem_bonuses = vec![
+            bonus("level", &["chaos", "skill"], 1.0),
+            bonus("level", &["support"], 2.0),
+            bonus("level", &[], 1.0),
+        ];
+        without.gem_bonuses = vec![bonus("level", &[], 1.0)];
         let d = crate::calc::contribution_deltas(&base, &without, Some(1), Some("Hexblast"), None);
-        let lvl = |n: &str| d.iter().find(|x| x.stat == format!("GemLevel:{n}")).map(|x| (x.base, x.delta));
-        assert_eq!(lvl("Hexblast"), Some((25.0, 6.0)));
-        assert_eq!(lvl("Contagion"), Some((21.0, 1.0)));
-        assert_eq!(lvl("Blink"), None, "nível igual não aparece");
-        assert!(!d.iter().any(|x| x.stat == "GemLevel"), "o stat cru (valor inteiro) não aparece");
+        let gem: Vec<(&str, f64)> = d
+            .iter()
+            .filter(|x| x.stat.starts_with("Gem"))
+            .map(|x| (x.stat.as_str(), x.delta))
+            .collect();
+        assert_eq!(gem.len(), 2, "uma linha por grupo, não por gem: {gem:?}");
+        assert!(gem.contains(&("GemLevel:chaos,skill", 1.0)));
+        assert!(gem.contains(&("GemLevel:support", 2.0)));
+        assert!(!d.iter().any(|x| x.stat == "GemLevel"), "o stat cru (nível inteiro) não aparece");
+
+        // Bónus que não muda nenhuma skill (ex. sem gems desse tipo) não aparece.
+        let mut b2 = empty_result();
+        let mut w2 = empty_result();
+        b2.skills.push(make_skill_out(1, "Blink"));
+        w2.skills.push(make_skill_out(1, "Blink"));
+        b2.gem_bonuses = vec![bonus("level", &["minion"], 1.0)];
+        let d = crate::calc::contribution_deltas(&b2, &w2, None, None, None);
+        assert!(!d.iter().any(|x| x.stat.starts_with("Gem")));
     }
 
     /// Stats absolutos que só existem dum lado (a mecânica só existe com a

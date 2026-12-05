@@ -107,20 +107,58 @@ pub fn split_camel(key: &str) -> String {
     out.trim().to_string()
 }
 
-/// `GemLevel:<skill>` / `GemQuality:<skill>` → (tipo, skill).
+/// `GemLevel:<keywords>` / `GemQuality:<keywords>` → (tipo, keywords).
+/// Keywords vazias = todas as gems.
 fn gem_stat(stat: &str) -> Option<(&str, &str)> {
-    stat.split_once(':')
-        .filter(|(k, s)| matches!(*k, "GemLevel" | "GemQuality") && !s.is_empty())
+    stat.split_once(':').filter(|(k, _)| matches!(*k, "GemLevel" | "GemQuality"))
+}
+
+/// Keywords do PoB que não dizem nada ao jogador (o grupo é «as gems»).
+const GENERIC_GEM_KEYWORDS: [&str; 5] = ["skill", "grants_active_skill", "all", "gem", "active_skill"];
+
+/// Label do grupo dum bónus de gem: «Gem level», «Chaos skill gem level»,
+/// «Support gem level», «Socketed gem level» (traduzidos).
+pub fn gem_group_label(level: bool, keywords: &str) -> String {
+    let mut socketed = false;
+    let mut support = false;
+    let mut words: Vec<String> = vec![];
+    for k in keywords.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        match k {
+            "socketed" => socketed = true,
+            "support" => support = true,
+            k if GENERIC_GEM_KEYWORDS.contains(&k) => {}
+            k => {
+                // "chaos" → "Chaos" (traduzido se houver a chave), "non-vaal" → "Non-vaal".
+                let mut c = k.chars();
+                let cap: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+                words.push(tr(&cap));
+            }
+        }
+    }
+    if socketed && words.is_empty() && !support {
+        return if level { t("Socketed gem level") } else { t("Socketed gem quality") }.to_string();
+    }
+    if socketed {
+        words.insert(0, t("Socketed").to_string());
+    }
+    let group = words.join(" ");
+    match (level, support, group.is_empty()) {
+        (true, true, true) => t("Support gem level").to_string(),
+        (true, true, false) => tf("{} support gem level", &[&group]),
+        (true, false, true) => t("Gem level").to_string(),
+        (true, false, false) => tf("{} skill gem level", &[&group]),
+        (false, true, true) => t("Support gem quality").to_string(),
+        (false, true, false) => tf("{} support gem quality", &[&group]),
+        (false, false, true) => t("Gem quality").to_string(),
+        (false, false, false) => tf("{} skill gem quality", &[&group]),
+    }
 }
 
 /// Nome legível e traduzido duma chave de stat do calc.
 pub fn stat_label(stat: &str) -> String {
-    // Nível/qualidade por skill afectada (`GemLevel:Hexblast`).
-    if let Some((kind, skill)) = gem_stat(stat) {
-        return match kind {
-            "GemLevel" => tf("{} level", &[&skill]),
-            _ => tf("{} quality", &[&skill]),
-        };
+    // Nível/qualidade de gem por grupo do mod (`GemLevel:chaos`).
+    if let Some((kind, kws)) = gem_stat(stat) {
+        return gem_group_label(kind == "GemLevel", kws);
     }
     if let Some(l) = fixed_label(stat) {
         return l.to_string();
@@ -648,22 +686,31 @@ mod tests {
     }
 
     #[test]
-    fn gem_level_shows_difference() {
+    fn gem_level_one_line_per_group() {
         let _g = lock();
         crate::i18n::set_language("en");
+        // Uma linha por grupo do mod (o core agrega), nunca por gem.
         let secs = delta_sections(&[
             e("CombinedDPS", 1200.0, 200.0),
-            e("GemLevel:Hexblast", 20.0, 1.0),
-            e("GemQuality:Hexblast", 20.0, -3.0),
+            e("GemLevel:chaos", 0.0, 1.0),
+            e("GemLevel:", 0.0, 2.0),
+            e("GemQuality:", 0.0, -3.0),
         ]);
         assert_eq!(secs.len(), 1);
         assert_eq!(secs[0].kind, DeltaSectionKind::Offence);
-        assert_eq!(secs[0].rows[1], DeltaRow { label: "Hexblast level".into(), value: "+1".into(), good: true });
-        assert_eq!(secs[0].rows[2], DeltaRow { label: "Hexblast quality".into(), value: "−3".into(), good: false });
-        // Nunca o valor final (20).
-        assert!(secs[0].rows[1..].iter().all(|r| !r.value.contains("20")));
+        assert_eq!(secs[0].rows.len(), 4);
+        assert_eq!(secs[0].rows[1], DeltaRow { label: "Chaos skill gem level".into(), value: "+1".into(), good: true });
+        assert_eq!(secs[0].rows[2], DeltaRow { label: "Gem level".into(), value: "+2".into(), good: true });
+        assert_eq!(secs[0].rows[3], DeltaRow { label: "Gem quality".into(), value: "−3".into(), good: false });
+        // Keywords genéricas do PoB caem; várias juntam-se; suporte e encaixadas.
+        assert_eq!(gem_group_label(true, "chaos,skill,spell"), "Chaos Spell skill gem level");
+        assert_eq!(gem_group_label(true, "grants_active_skill,melee"), "Melee skill gem level");
+        assert_eq!(gem_group_label(true, "skill"), "Gem level");
+        assert_eq!(gem_group_label(true, "elemental,support"), "Elemental support gem level");
+        assert_eq!(gem_group_label(false, "socketed"), "Socketed gem quality");
         crate::i18n::set_language("pt-PT");
-        assert_eq!(stat_label("GemLevel:Hexblast"), "Nível de Hexblast");
+        assert_eq!(stat_label("GemLevel:chaos"), "Nível das gemas de skill Caos");
+        assert_eq!(stat_label("GemLevel:"), "Nível da gem");
         crate::i18n::set_language("en");
     }
 

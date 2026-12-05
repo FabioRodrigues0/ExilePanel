@@ -688,6 +688,13 @@
  "— choose a corrupted implicit —": "— escolher um implicit de corrupção —",
  "— keep the current mod —": "— manter o mod actual —",
  "Effective HP and Max Hit": "Effective HP e Max Hit",
- "{} level": "Nível de {}",
- "{} quality": "Qualidade de {}"
+ "{} skill gem level": "Nível das gemas de skill {}",
+ "{} skill gem quality": "Qualidade das gemas de skill {}",
+ "Support gem level": "Nível das gemas de suporte",
+ "{} support gem level": "Nível das gemas de suporte {}",
+ "Support gem quality": "Qualidade das gemas de suporte",
+ "{} support gem quality": "Qualidade das gemas de suporte {}",
+ "Socketed": "Encaixadas",
+ "Socketed gem level": "Nível das gemas encaixadas",
+ "Socketed gem quality": "Qualidade das gemas encaixadas"
 }

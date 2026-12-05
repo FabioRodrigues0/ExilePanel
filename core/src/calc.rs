@@ -476,6 +476,19 @@ pub struct Ignored {
     pub reason: String,
 }
 
+/// Bónus de nível/qualidade de gem dum mod («+1 to Level of all Chaos
+/// Skills»): o grupo de gems a que se aplica (`keywords` do PoB, ou só as
+/// gems encaixadas no item) e o valor. Usado p/ o delta agregado por fonte.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GemBonus {
+    /// `level` | `quality`.
+    pub key: String,
+    pub keywords: Vec<String>,
+    /// Só gems encaixadas no próprio item (PoE1 «Socketed Gems»).
+    pub socketed: bool,
+    pub value: f64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CalcResult {
     pub game: String,
@@ -505,6 +518,9 @@ pub struct CalcResult {
     // Buffs das skills (pra o cálculo do outro weapon set).
     #[serde(skip)]
     pub buffs: Vec<skills::Buff>,
+    // Bónus de nível/qualidade de gem dos mods (delta agregado por grupo).
+    #[serde(skip)]
+    pub gem_bonuses: Vec<GemBonus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -967,6 +983,50 @@ pub fn absent_not_zero(key: &str, in_base: bool, in_without: bool) -> bool {
     (!in_base || !in_without) && ABSOLUTE_SUFFIXES.iter().any(|s| key.ends_with(s))
 }
 
+/// Chave do grupo dum bónus de gem: `GemLevel:` / `GemQuality:` + as
+/// keywords (ordenadas, `,`), com `socketed` à frente quando só vale para as
+/// gems do item. Sem keywords = todas as gems.
+pub fn gem_bonus_key(b: &GemBonus) -> String {
+    let kind = if b.key == "quality" { "GemQuality" } else { "GemLevel" };
+    let mut kws: Vec<String> = b.keywords.iter().map(|k| k.to_lowercase()).collect();
+    kws.sort();
+    kws.dedup();
+    if b.socketed {
+        kws.insert(0, "socketed".into());
+    }
+    format!("{kind}:{}", kws.join(","))
+}
+
+/// Deltas agregados de nível/qualidade de gem por grupo (com − sem).
+pub fn gem_bonus_deltas(base: &CalcResult, without: &CalcResult) -> Vec<StatDelta> {
+    let mut net: Vec<(String, f64)> = vec![];
+    let mut add = |k: String, v: f64| match net.iter_mut().find(|(n, _)| *n == k) {
+        Some((_, x)) => *x += v,
+        None => net.push((k, v)),
+    };
+    for b in &base.gem_bonuses {
+        add(gem_bonus_key(b), b.value);
+    }
+    for b in &without.gem_bonuses {
+        add(gem_bonus_key(b), -b.value);
+    }
+    let pair = |s: &skills::SkillOut| {
+        without
+            .skills
+            .iter()
+            .find(|w| w.group == s.group && w.name == s.name && w.part == s.part)
+    };
+    let level_changed = base.skills.iter().any(|s| pair(s).is_some_and(|w| w.level != s.level));
+    let quality_changed = base.skills.iter().any(|s| pair(s).is_some_and(|w| w.quality != s.quality));
+    net.into_iter()
+        .filter(|(k, v)| {
+            v.abs() > 1e-6
+                && if k.starts_with("GemQuality:") { quality_changed } else { level_changed }
+        })
+        .map(|(stat, delta)| StatDelta { stat, base: 0., delta: round1(delta), pct: 0. })
+        .collect()
+}
+
 /// Diff base vs sem-fonte p/ um conjunto de stats (a skill de referência +
 /// globais de defesa/recursos, subconjunto do `displayStats` do PoB). Só devolve
 /// os que mudam. `group`/`sname`/`part` escolhem a skill cujo DPS medimos.
@@ -1029,20 +1089,6 @@ pub fn contribution_deltas(
             }
         }
     }
-    // Nível/qualidade de gem: absolutos (o stat `GemLevel` só existe quando há
-    // bónus — sem a fonte desaparecia e o diff dava o nível inteiro). Vêm dos
-    // campos da skill, que existem sempre: com − sem, um por skill afectada.
-    for sb in &base.skills {
-        let Some(sw) = without
-            .skills
-            .iter()
-            .find(|s| s.group == sb.group && s.name == sb.name && s.part == sb.part)
-        else {
-            continue;
-        };
-        push(&format!("GemLevel:{}", sb.name), sb.level as f64, sw.level as f64);
-        push(&format!("GemQuality:{}", sb.name), sb.quality as f64, sw.quality as f64);
-    }
     // Globais: diferença de TODOS os stats que mudam (união das chaves), não só
     // uma lista fixa — senão nós de atributo/evasion/accuracy/etc não apareciam.
     // O frontend ordena por |%| e mostra os maiores.
@@ -1059,6 +1105,11 @@ pub fn contribution_deltas(
             without.stats.get(key).map_or(0., |s| s.value),
         );
     }
+    // Nível/qualidade de gem: uma linha por grupo do mod (`GemLevel:chaos`),
+    // nunca por gem. Valor = soma dos bónus com − sem a fonte; só conta se
+    // alguma skill mudou mesmo de nível/qualidade. (O stat `GemLevel` da skill
+    // só existe com bónus — sem a fonte dava o nível inteiro; fica de fora.)
+    out.extend(gem_bonus_deltas(base, without));
     // Maiores primeiro (o frontend corta); % quando há base, senão por |delta|.
     out.sort_by(|a, b| {
         let ka = if a.base.abs() > 1e-9 { a.pct.abs() } else { a.delta.abs() };
@@ -3531,6 +3582,15 @@ fn calculate_with(
         lines_used,
         auto_found,
         buffs: skill_buffs,
+        gem_bonuses: gem_props
+            .iter()
+            .map(|p| GemBonus {
+                key: p.key.clone(),
+                keywords: p.keywords.clone(),
+                socketed: p.item.is_some(),
+                value: p.value,
+            })
+            .collect(),
     })
 }
 
