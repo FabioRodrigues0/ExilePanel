@@ -445,10 +445,9 @@ fn offensive_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> Option
 /// números). `None` se o cálculo não tiver nenhuma.
 fn defences_section(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
     let groups: Vec<(&str, AnyElement)> = [
-        (ui::t("Effective Hit Pool & Max Hit"), hit_pool_row(th, r)),
         (ui::t("Pools"), pools_row(th, r)),
-        (ui::t("Resistances"), resist_row(th, r)),
-        (ui::t("Mitigation"), mitigation_row(th, r)),
+        (ui::t("Effective Hit Pool & Max Hit"), hit_pool_row(th, r)),
+        (ui::t("Mitigation & Resistances"), mitigation_resist_row(th, r)),
     ]
     .into_iter()
     .filter_map(|(label, row)| Some((label, row?)))
@@ -525,38 +524,62 @@ fn tiles_row(th: &Theme, r: &CalcResult, specs: &[(&str, &str, Hsla, bool)]) -> 
     has.then(|| row.into_any_element())
 }
 
-/// Linha das 4 resistências. `None` se nenhuma existir.
-fn resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
-    let specs: &[(&str, &str, &str, Hsla)] = &[
-        ("Fire", "FireResist", "FireResistMax", th.c_fire),
-        ("Cold", "ColdResist", "ColdResistMax", th.c_cold),
-        ("Lightning", "LightningResist", "LightningResistMax", th.c_lightning),
-        ("Chaos", "ChaosResist", "ChaosResistMax", th.c_chaos),
-    ];
-    let mut row = div().flex().flex_wrap().gap_2();
-    let mut has = false;
-    for (label, key, max_key, color) in specs {
-        if let Some(st) = r.stats.get(*key) {
-            has = true;
-            let max_val = r.stats.get(*max_key).map(|m| m.value);
-            let tile = resist_tile_div(th, label, st.value, max_val, *color);
-            row = row.child(with_breakdown(
-                th,
-                tile,
-                key,
-                label,
-                format!("{:.0}%", st.value),
-                *color,
-                Some(st),
-            ));
-        }
+/// Armour/Evasion (e o resto da mitigação) e as 4 resistências na mesma
+/// linha. `None` se não houver nenhuma.
+fn mitigation_resist_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
+    let mit = mitigation_tiles(th, r);
+    let res = resist_tiles(th, r);
+    if mit.is_empty() && res.is_empty() {
+        return None;
     }
-    has.then(|| row.into_any_element())
+    // Armour e Evasion primeiro, depois as resistências, depois o resto.
+    let (lead, rest): (Vec<_>, Vec<_>) =
+        mit.into_iter().partition(|(k, _)| matches!(*k, "Armour" | "Evasion"));
+    let row = div()
+        .flex()
+        .flex_wrap()
+        .gap_2()
+        .children(lead.into_iter().map(|(_, e)| e))
+        .children(res)
+        .children(rest.into_iter().map(|(_, e)| e));
+    Some(row.into_any_element())
 }
 
-/// Mitigação: armour, evasion, block, suppression, redução física.
-fn mitigation_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
-    let specs: &[(&str, &str, Hsla, bool)] = &[
+/// Tiles das 4 resistências (só as que existem).
+fn resist_tiles(th: &Theme, r: &CalcResult) -> Vec<AnyElement> {
+    let specs: &[(&str, &str, &str, &str, Hsla)] = &[
+        ("Fire", "FireResist", "FireResistTotal", "FireResistMax", th.c_fire),
+        ("Cold", "ColdResist", "ColdResistTotal", "ColdResistMax", th.c_cold),
+        ("Lightning", "LightningResist", "LightningResistTotal", "LightningResistMax", th.c_lightning),
+        ("Chaos", "ChaosResist", "ChaosResistTotal", "ChaosResistMax", th.c_chaos),
+    ];
+    let mut out = Vec::new();
+    for (label, key, total_key, max_key, color) in specs {
+        let Some(st) = r.stats.get(*key) else { continue };
+        let max_val = r.stats.get(*max_key).map(|m| m.value);
+        // Efectiva = já limitada ao máximo (o cálculo dá-a assim; o `min`
+        // só protege de fontes que tragam o valor sem limite).
+        let value = max_val.map_or(st.value, |m| st.value.min(m));
+        let total = r.stats.get(*total_key).map_or(st.value, |t| t.value);
+        let over = max_val.map(|m| total - m).filter(|o| *o >= 0.5);
+        let tile = resist_tile_div(th, label, value, max_val, over, *color);
+        out.push(with_breakdown(
+            th,
+            tile,
+            key,
+            label,
+            format!("{:.0}%", value),
+            *color,
+            Some(st),
+        ));
+    }
+    out
+}
+
+/// Tiles de mitigação: armour, evasion, block, suppression, redução física
+/// (`(chave, tile)`, só as que existem).
+fn mitigation_tiles(th: &Theme, r: &CalcResult) -> Vec<(&'static str, AnyElement)> {
+    let specs: [(&'static str, &str, Hsla, bool); 6] = [
         ("Armour", ui::t("Armour"), th.ramp_1, false),
         ("Evasion", ui::t("Evasion"), th.ok, false),
         ("Block", ui::t("Block"), th.c_rare, true),
@@ -564,7 +587,14 @@ fn mitigation_row(th: &Theme, r: &CalcResult) -> Option<AnyElement> {
         ("SpellSuppressionChance", ui::t("Suppression"), th.c_magic, true),
         ("PhysicalDamageReduction", ui::t("Phys. red."), th.ramp_1, true),
     ];
-    tiles_row(th, r, specs)
+    specs
+        .into_iter()
+        .filter_map(|(key, label, color, pct)| {
+            let st = r.stats.get(key)?;
+            let val = if pct { format!("{}%", fmt_num(st.value)) } else { fmt_num(st.value) };
+            Some((key, stat_tile_bd(th, key, label, val, color, Some(st))))
+        })
+        .collect()
 }
 
 /// Moldura do boneco de equipamento: largura = grelha (`flex_none`, não
@@ -650,10 +680,20 @@ fn stat_tile_div(th: &Theme, label: &str, value: String, color: Hsla) -> gpui::D
         )
 }
 
-fn resist_tile_div(th: &Theme, label: &str, value: f64, max: Option<f64>, base_color: Hsla) -> gpui::Div {
+/// Card de resistência: número grande = resistência efectiva (no máximo,
+/// mostra o máximo); em pequeno, «+X% acima · máx Y%» quando passa do
+/// máximo, ou só «máx Y%» (com o número a vermelho) quando está abaixo.
+fn resist_tile_div(
+    th: &Theme,
+    label: &str,
+    value: f64,
+    max: Option<f64>,
+    over: Option<f64>,
+    base_color: Hsla,
+) -> gpui::Div {
     // Vermelho se abaixo do cap (max), senão cor do elemento.
     let val_color = max.map_or(false, |m| value < m).then_some(th.bad).unwrap_or(base_color);
-    let mut val_row = div().flex().items_baseline().gap_1().child(
+    let mut val_col = div().flex().flex_col().child(
         div()
             .text_color(val_color)
             .font_family(FONT)
@@ -661,12 +701,16 @@ fn resist_tile_div(th: &Theme, label: &str, value: f64, max: Option<f64>, base_c
             .child(format!("{:.0}%", value)),
     );
     if let Some(m) = max {
-        val_row = val_row.child(
+        let note = match over {
+            Some(o) => ui::tf("+{}% above · max {}%", &[&format!("{:.0}", o), &format!("{:.0}", m)]),
+            None => ui::tf("max {}%", &[&format!("{:.0}", m)]),
+        };
+        val_col = val_col.child(
             div()
                 .text_color(th.ramp_3)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child(format!("/ {:.0}%", m)),
+                .child(note),
         );
     }
     div()
@@ -688,7 +732,7 @@ fn resist_tile_div(th: &Theme, label: &str, value: f64, max: Option<f64>, base_c
                 .text_size(px(11.0))
                 .child(label.to_string()),
         )
-        .child(val_row)
+        .child(val_col)
 }
 
 /// Cor para um tipo de dano (Physical/Fire/Cold/Lightning/Chaos).
