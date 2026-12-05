@@ -49,7 +49,7 @@ pub fn source_of(draft: &str) -> Option<&str> {
 
 /// Colunas de uma tabela, pela ordem do schema (robusto a `ALTER TABLE ADD
 /// COLUMN`: lê sempre o schema atual em vez de uma lista fixa).
-fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
+pub(crate) fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
     let mut st = conn
         .prepare(&format!("PRAGMA table_info(\"{table}\")"))
         .map_err(|e| e.to_string())?;

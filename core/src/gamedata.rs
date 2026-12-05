@@ -1171,6 +1171,24 @@ pub fn saved_item(conn: &Connection, game: &str, name: &str, item_id: &str) -> R
 
 pub fn rune_lines_for(game_db: &Connection, game: &str, item: &JsonValue, rune: &str) -> Vec<(String, bool)> {
     let base = item["baseType"].as_str().or(item["typeLine"].as_str()).unwrap_or_default();
+    for slot in rune_slots(game_db, game, base) {
+        let lines: Vec<(String, bool)> = game_db
+            .prepare_cached(
+                "SELECT l.description, l.bonded FROM mod_runes m JOIN mod_rune_stat_lines l ON l.rune_id = m.id
+                 WHERE m.game = ?1 AND m.rune_name = ?2 AND m.slot = ?3 ORDER BY l.line_index",
+            )
+            .and_then(|mut st| st.query_map((game, rune, &slot), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))).map(|r| r.flatten().collect()))
+            .unwrap_or_default();
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+    vec![]
+}
+
+/// Slots de `mod_runes` que se aplicam à base, do mais específico (o tipo do
+/// item) ao genérico (armour / caster / weapon).
+pub fn rune_slots(game_db: &Connection, game: &str, base: &str) -> Vec<String> {
     let item_type: String = game_db
         .query_row("SELECT item_type FROM base_items WHERE game = ?1 AND name = ?2", (game, base), |r| r.get::<_, Option<String>>(0))
         .ok()
@@ -1188,19 +1206,7 @@ pub fn rune_lines_for(game_db: &Connection, game: &str, item: &JsonValue, rune: 
     } else {
         slots.push("weapon".into());
     }
-    for slot in slots {
-        let lines: Vec<(String, bool)> = game_db
-            .prepare_cached(
-                "SELECT l.description, l.bonded FROM mod_runes m JOIN mod_rune_stat_lines l ON l.rune_id = m.id
-                 WHERE m.game = ?1 AND m.rune_name = ?2 AND m.slot = ?3 ORDER BY l.line_index",
-            )
-            .and_then(|mut st| st.query_map((game, rune, &slot), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))).map(|r| r.flatten().collect()))
-            .unwrap_or_default();
-        if !lines.is_empty() {
-            return lines;
-        }
-    }
-    vec![]
+    slots
 }
 
 #[derive(Serialize)]
