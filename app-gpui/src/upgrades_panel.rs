@@ -118,16 +118,15 @@ fn card_data_at(
     idx: usize,
     host: Option<&Entity<ExileApp>>,
 ) -> UpgradeCardData {
-    let deltas: Vec<UpgradeDeltaLine> = u
+    // Mesma formatação dos outros deltas (pares mín./máx. numa linha, …).
+    let entries: Vec<ui::ContribEntry> = u
         .deltas
         .iter()
         .filter(|d| d.delta.abs() > 0.05)
-        .take(8)
-        .map(|d| UpgradeDeltaLine {
-            stat: SharedString::from(ui::stat_label(&d.stat)),
-            delta_i: d.delta.round() as i32,
-        })
+        .map(|d| ui::ContribEntry { stat: d.stat.clone(), base: d.base, delta: d.delta, pct: d.pct })
         .collect();
+    let deltas: Vec<UpgradeDeltaLine> =
+        ui::delta_rows(&entries).into_iter().take(8).map(UpgradeDeltaLine::from).collect();
     UpgradeCardData {
         id: SharedString::from(format!("upg-card-{idx}-{}", u.name)),
         name: SharedString::from(u.name.clone()),

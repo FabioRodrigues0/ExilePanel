@@ -7,19 +7,27 @@ use gpui::{
     div, prelude::*, px, AnyView, App, IntoElement, SharedString, Window,
 };
 
-use crate::components::{badge, delta_chip};
+use crate::components::badge;
 use crate::item_icon::item_icon;
 use crate::theme::{Theme, FONT};
 
 /// Builder de tooltip do cartão (corre fora do render do ecrã).
 pub type UpgradeCardTooltip = Arc<dyn Fn(&mut Window, &mut App) -> AnyView + Send + Sync>;
 
-/// Uma linha de delta a mostrar no cartão (stat + valor).
+/// Uma linha de delta a mostrar no cartão (stat + valor já formatado, com
+/// a mesma formatação dos outros deltas — ver `delta_view::delta_rows`).
 #[derive(Clone, Debug)]
 pub struct UpgradeDeltaLine {
     pub stat: SharedString,
-    /// Delta arredondado (para `delta_chip`); positivo = verde.
-    pub delta_i: i32,
+    pub value: SharedString,
+    /// `true` = ganho (verde).
+    pub good: bool,
+}
+
+impl From<crate::delta_view::DeltaRow> for UpgradeDeltaLine {
+    fn from(r: crate::delta_view::DeltaRow) -> Self {
+        Self { stat: r.label.into(), value: r.value.into(), good: r.good }
+    }
 }
 
 /// Dados de apresentação dum upgrade (sem dependência do core).
@@ -95,7 +103,13 @@ pub fn upgrade_card(theme: &Theme, data: &UpgradeCardData) -> impl IntoElement {
                         .text_size(px(10.0))
                         .child(d.stat.clone()),
                 )
-                .child(delta_chip(theme, d.delta_i, None)),
+                .child(
+                    div()
+                        .text_color(if d.good { theme.ok } else { theme.bad })
+                        .font_family(FONT)
+                        .text_size(px(10.5))
+                        .child(d.value.clone()),
+                ),
         );
     }
 

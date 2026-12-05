@@ -411,6 +411,51 @@ fn min_max_prefix<'a>(stat: &'a str, entries: &[ContribEntry]) -> Option<&'a str
     (!prefix.is_empty() && entries.iter().any(|e| e.stat == other)).then_some(prefix)
 }
 
+/// Linhas prontas a mostrar, pela ordem de `ordered` (a chave é a do stat
+/// que dá a linha, p/ a secção): par `*Min`/`*Max` numa só linha (no lugar
+/// do primeiro), nível/qualidade de gem só com a diferença, o resto com
+/// [`format_delta`]. `all` = todas as entradas (p/ achar o outro do par).
+/// Única formatação dos deltas — painel do item, tooltips, previews, cartões.
+fn rows_for<'a>(ordered: &[&'a ContribEntry], all: &'a [ContribEntry]) -> Vec<(&'a str, DeltaRow)> {
+    let mut out = vec![];
+    let mut pairs_done: Vec<&str> = vec![];
+    for e in ordered {
+        // Par Min/Max: uma só linha, no lugar do primeiro dos dois.
+        if let Some(prefix) = min_max_prefix(&e.stat, all) {
+            if pairs_done.contains(&prefix) {
+                continue;
+            }
+            pairs_done.push(prefix);
+            let find = |suffix: &str| all.iter().find(|x| x.stat == format!("{prefix}{suffix}"));
+            if let (Some(mn), Some(mx)) = (find("Min"), find("Max")) {
+                if mn.delta.abs() >= 1e-6 || mx.delta.abs() >= 1e-6 {
+                    out.push((e.stat.as_str(), min_max_row(prefix, mn, mx)));
+                }
+            }
+            continue;
+        }
+        if e.delta.abs() < 1e-6 {
+            continue;
+        }
+        // Nível/qualidade de gem: só a diferença («+1»), sem %.
+        let value = if gem_stat(&e.stat).is_some() {
+            let n = e.delta.round() as i64;
+            if n >= 0 { format!("+{n}") } else { format!("−{}", -n) }
+        } else {
+            format_delta(e)
+        };
+        out.push((e.stat.as_str(), DeltaRow { label: stat_label(&e.stat), value, good: e.delta >= 0.0 }));
+    }
+    out
+}
+
+/// Linhas dos deltas numa lista simples (tooltips, previews, cartões), com a
+/// mesma formatação do painel do item (pares mín./máx. numa linha, …).
+pub fn delta_rows(entries: &[ContribEntry]) -> Vec<DeltaRow> {
+    let ordered: Vec<&ContribEntry> = entries.iter().collect();
+    rows_for(&ordered, entries).into_iter().map(|(_, r)| r).collect()
+}
+
 /// Linhas por secção (só as secções com linhas, pela ordem de
 /// [`DeltaSectionKind::ALL`]; dentro de cada uma, a ordem das entradas).
 pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
@@ -442,39 +487,9 @@ pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
     };
     let mut ordered: Vec<&ContribEntry> = entries.iter().collect();
     ordered.sort_by_key(|e| if section_of(&e.stat) == DeltaSectionKind::Survival { rank(&e.stat) } else { 0 });
-    let mut pairs_done: Vec<String> = vec![];
-    for e in ordered {
-        if folded_resist(&e.stat) {
-            continue;
-        }
-        // Par Min/Max: uma só linha, no lugar do primeiro dos dois.
-        if let Some(prefix) = min_max_prefix(&e.stat, entries) {
-            if pairs_done.iter().any(|p| p == prefix) {
-                continue;
-            }
-            pairs_done.push(prefix.to_string());
-            let find = |suffix: &str| entries.iter().find(|x| x.stat == format!("{prefix}{suffix}"));
-            if let (Some(mn), Some(mx)) = (find("Min"), find("Max")) {
-                if mn.delta.abs() >= 1e-6 || mx.delta.abs() >= 1e-6 {
-                    push(section_of(&e.stat), min_max_row(prefix, mn, mx));
-                }
-            }
-            continue;
-        }
-        if e.delta.abs() < 1e-6 {
-            continue;
-        }
-        // Nível/qualidade de gem: só a diferença («+1»), sem %.
-        if gem_stat(&e.stat).is_some() {
-            let n = e.delta.round() as i64;
-            let value = if n >= 0 { format!("+{n}") } else { format!("−{}", -n) };
-            push(DeltaSectionKind::Offence, DeltaRow { label: stat_label(&e.stat), value, good: e.delta >= 0.0 });
-            continue;
-        }
-        push(
-            section_of(&e.stat),
-            DeltaRow { label: stat_label(&e.stat), value: format_delta(e), good: e.delta >= 0.0 },
-        );
+    ordered.retain(|e| !folded_resist(&e.stat));
+    for (stat, row) in rows_for(&ordered, entries) {
+        push(section_of(stat), row);
     }
     out.retain(|s| !s.rows.is_empty());
     out
@@ -712,6 +727,29 @@ mod tests {
         assert_eq!(stat_label("GemLevel:chaos"), "Nível das gemas de skill Caos");
         assert_eq!(stat_label("GemLevel:"), "Nível da gem");
         crate::i18n::set_language("en");
+    }
+
+    #[test]
+    fn flat_rows_share_the_panel_format() {
+        let _g = lock();
+        crate::i18n::set_language("en");
+        // Lista simples (tooltips/previews/cartões): mesma linha do painel.
+        let rows = delta_rows(&[
+            e("PhysicalMax", 46660.0, 2333.0),
+            e("Life", 5000.0, 80.0),
+            e("PhysicalMin", 22220.0, 1111.0),
+            e("GemLevel:chaos", 0.0, 1.0),
+            e("Mana", 1000.0, 0.0),
+        ]);
+        let vals: Vec<(&str, &str)> = rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect();
+        assert_eq!(
+            vals,
+            vec![
+                ("Physical damage", "1111 - 2333 (+5%)"),
+                ("Life", "+80 (+2%)"),
+                ("Chaos skill gem level", "+1"),
+            ]
+        );
     }
 
     #[test]

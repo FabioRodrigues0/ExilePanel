@@ -67,8 +67,9 @@ pub fn contrib_block(
                     .text_size(px(10.5))
                     .child(SharedString::from(header)),
             );
-            for e in entries {
-                sec = sec.child(contrib_row(theme, e));
+            // Mesma formatação do painel do item (pares mín./máx. numa linha…).
+            for r in crate::delta_view::delta_rows(entries) {
+                sec = sec.child(contrib_row(theme, &r));
             }
         }
     }
@@ -95,9 +96,8 @@ pub fn format_delta(e: &ContribEntry) -> String {
     val
 }
 
-fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
-    let color = if e.delta >= 0.0 { theme.ok } else { theme.bad };
-    let val = format_delta(e);
+fn contrib_row(theme: &Theme, r: &crate::delta_view::DeltaRow) -> impl IntoElement {
+    let color = if r.good { theme.ok } else { theme.bad };
     div()
         .flex()
         .justify_between()
@@ -109,14 +109,14 @@ fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
                 .text_color(theme.ramp_2)
                 .font_family(FONT)
                 .text_size(px(11.5))
-                .child(SharedString::from(crate::delta_view::stat_label(&e.stat))),
+                .child(SharedString::from(r.label.clone())),
         )
         .child(
             div()
                 .text_color(color)
                 .font_family(FONT)
                 .text_size(px(11.5))
-                .child(SharedString::from(val)),
+                .child(SharedString::from(r.value.clone())),
         )
         .into_any_element()
 }

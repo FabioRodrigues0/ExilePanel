@@ -25,7 +25,7 @@ pub use bar_chart::{bar_chart, BarDatum};
 pub use components::*;
 pub use i18n::{t, tf};
 pub use contrib::{ContribEntry, ContribState, contrib_block, format_delta};
-pub use delta_view::{delta_sections, delta_sections_block, section_of, stat_label, DeltaRow, DeltaSection, DeltaSectionKind, SectionToggle};
+pub use delta_view::{delta_rows, delta_sections, delta_sections_block, section_of, stat_label, DeltaRow, DeltaSection, DeltaSectionKind, SectionToggle};
 pub use item_grid::{valued_item_card, valued_item_grid};
 pub use item_icon::{item_icon, item_icon_url};
 pub use item_editor::{item_editor_modal, EditorAffixView, EditorLineView, ItemEditorActions, ItemEditorView, RollView};
