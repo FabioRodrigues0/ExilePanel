@@ -648,7 +648,6 @@
  "Crit multiplier": "Crit multiplier",
  "Defences": "Defences",
  "Devotion": "Devotion",
- "EHP / Survival": "EHP / Survival",
  "EHP survival time": "EHP survival time",
  "Edit": "Edit",
  "Effective average damage": "Effective average damage",
@@ -665,7 +664,6 @@
  "Life regen": "Life regen",
  "Mana cost": "Mana cost",
  "Mana regen": "Mana regen",
- "Max Hit": "Max Hit",
  "Max {} Res": "Max {} Res",
  "Movement Speed": "Movement Speed",
  "No corrupted implicit for this base.": "No corrupted implicit for this base.",
@@ -689,5 +687,6 @@
  "{} damage taken": "{} damage taken",
  "{} overcap": "{} overcap",
  "— choose a corrupted implicit —": "— choose a corrupted implicit —",
- "— keep the current mod —": "— keep the current mod —"
+ "— keep the current mod —": "— keep the current mod —",
+ "Effective HP and Max Hit": "Effective HP and Max Hit"
 }

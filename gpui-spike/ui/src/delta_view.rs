@@ -140,19 +140,18 @@ pub enum DeltaSectionKind {
     EnergyShield,
     Defences,
     Resistances,
-    MaxHit,
+    /// Effective HP, tempo de sobrevivência e Max Hit por tipo.
     Survival,
     Utility,
 }
 
 impl DeltaSectionKind {
-    pub const ALL: [DeltaSectionKind; 8] = [
+    pub const ALL: [DeltaSectionKind; 7] = [
         Self::Offence,
         Self::LifeMana,
         Self::EnergyShield,
         Self::Defences,
         Self::Resistances,
-        Self::MaxHit,
         Self::Survival,
         Self::Utility,
     ];
@@ -165,7 +164,6 @@ impl DeltaSectionKind {
             Self::EnergyShield => "energy_shield",
             Self::Defences => "defences",
             Self::Resistances => "resistances",
-            Self::MaxHit => "max_hit",
             Self::Survival => "survival",
             Self::Utility => "utility",
         }
@@ -178,8 +176,7 @@ impl DeltaSectionKind {
             Self::EnergyShield => t("Energy shield"),
             Self::Defences => t("Defences"),
             Self::Resistances => t("Resistances"),
-            Self::MaxHit => t("Max Hit"),
-            Self::Survival => t("EHP / Survival"),
+            Self::Survival => t("Effective HP and Max Hit"),
             Self::Utility => t("Utility"),
         }
     }
@@ -190,7 +187,7 @@ pub fn section_of(stat: &str) -> DeltaSectionKind {
     use DeltaSectionKind::*;
     let has = |s: &str| stat.contains(s);
     if has("MaximumHitTaken") {
-        return MaxHit;
+        return Survival;
     }
     if has("Resist") && !has("Penetration") {
         return Resistances;
@@ -275,7 +272,7 @@ fn signed_pct(v: f64) -> String {
 /// (`base` = com a fonte, `delta` = com − sem). `None` se nada mudou.
 ///
 /// - Continua no máximo sem a fonte → só a perda de overcap.
-/// - Fica abaixo do máximo → a efectiva (antes→depois) e a perda de overcap.
+/// - Fica abaixo do máximo → a diferença da efectiva e a perda de overcap.
 pub fn resist_row(el: &str, entries: &[ContribEntry]) -> Option<DeltaRow> {
     let get = |suffix: &str| {
         let key = format!("{el}{suffix}");
@@ -292,7 +289,8 @@ pub fn resist_row(el: &str, entries: &[ContribEntry]) -> Option<DeltaRow> {
     let name = type_name(el);
     match eff {
         Some(e) => {
-            let mut value = format!("{}→{}", pct(e.base), pct(e.base - e.delta));
+            // Só a diferença da efectiva (a perda abaixo do máximo).
+            let mut value = signed_pct(-e.delta);
             if let Some(o) = over_loss {
                 value.push_str(&format!(" · {}", tf("overcap {}", &[&signed_pct(-o)])));
             }
@@ -331,7 +329,21 @@ pub fn delta_sections(entries: &[ContribEntry]) -> Vec<DeltaSection> {
             push(DeltaSectionKind::Resistances, r);
         }
     }
-    for e in entries {
+    // Na secção Effective HP e Max Hit: EHP e tempo de sobrevivência
+    // primeiro, depois os Max Hit por tipo, depois o resto (ordem estável).
+    let rank = |stat: &str| -> usize {
+        match stat {
+            "TotalEHP" => 0,
+            "EHPSurvivalTime" => 1,
+            _ => match DAMAGE_TYPES.iter().position(|t_| stat == format!("{t_}MaximumHitTaken")) {
+                Some(i) => 2 + i,
+                None => 2 + DAMAGE_TYPES.len(),
+            },
+        }
+    };
+    let mut ordered: Vec<&ContribEntry> = entries.iter().collect();
+    ordered.sort_by_key(|e| if section_of(&e.stat) == DeltaSectionKind::Survival { rank(&e.stat) } else { 0 });
+    for e in ordered {
         if folded_resist(&e.stat) || e.delta.abs() < 1e-6 {
             continue;
         }
@@ -488,19 +500,28 @@ mod tests {
         assert_eq!(section_of("Armour"), Defences);
         assert_eq!(section_of("BlockChance"), Defences);
         assert_eq!(section_of("ColdResistMax"), Resistances);
-        assert_eq!(section_of("FireMaximumHitTaken"), MaxHit);
+        assert_eq!(section_of("FireMaximumHitTaken"), Survival);
+        assert_eq!(section_of("PhysicalMaximumHitTaken"), Survival);
         assert_eq!(section_of("TotalEHP"), Survival);
         assert_eq!(section_of("EHPSurvivalTime"), Survival);
         assert_eq!(section_of("MovementSpeedInc"), Utility);
         assert_eq!(section_of("Str"), Utility);
+        // Max Hit antes do EHP nas entradas: na secção, EHP e survival
+        // time vêm primeiro e os Max Hit por tipo a seguir.
         let secs = delta_sections(&[
             e("CombinedDPS", 1000.0, 100.0),
+            e("ColdMaximumHitTaken", 8000.0, 200.0),
             e("Life", 5000.0, 80.0),
-            e("FireMaximumHitTaken", 9000.0, 300.0),
+            e("PhysicalMaximumHitTaken", 9000.0, 300.0),
+            e("EHPSurvivalTime", 12.0, 1.0),
+            e("TotalEHP", 20000.0, 900.0),
             e("MovementSpeedInc", 30.0, 10.0),
         ]);
         let kinds: Vec<_> = secs.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, vec![Offence, LifeMana, MaxHit, Utility]);
+        assert_eq!(kinds, vec![Offence, LifeMana, Survival, Utility]);
+        assert_eq!(Survival.title(), "Effective HP and Max Hit");
+        let labels: Vec<&str> = secs[2].rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["EHP", "EHP survival time", "Physical Max Hit", "Cold Max Hit"]);
         assert_eq!(secs[3].rows[0].label, "Movement Speed");
     }
 
@@ -534,6 +555,15 @@ mod tests {
         assert_eq!(secs.len(), 1, "uma só linha por elemento, sem *ResistTotal");
         assert_eq!(secs[0].rows.len(), 1);
         assert_eq!(secs[0].rows[0].label, "Cold Res");
-        assert_eq!(secs[0].rows[0].value, "75%→68% · overcap −12%");
+        assert_eq!(secs[0].rows[0].value, "−7% · overcap −12%");
+        // Genérico: o mesmo para os outros elementos.
+        for el in ["Fire", "Lightning", "Chaos"] {
+            let r = resist_row(el, &[e(&format!("{el}Resist"), 75.0, 8.0), e(&format!("{el}ResistOverCap"), 5.0, 5.0)]).unwrap();
+            assert_eq!(r.value, "−8% · overcap −5%");
+            assert!(r.label.ends_with(" Res"));
+        }
+        // Sem overcap antes: só a diferença.
+        let r = resist_row("Fire", &[e("FireResist", 75.0, 8.0), e("FireResistTotal", 75.0, 8.0)]).unwrap();
+        assert_eq!(r.value, "−8%");
     }
 }

@@ -648,7 +648,6 @@
  "Crit multiplier": "Multiplicador de crítico",
  "Defences": "Defesas",
  "Devotion": "Devotion",
- "EHP / Survival": "EHP / Sobrevivência",
  "EHP survival time": "Tempo de sobrevivência (EHP)",
  "Edit": "Editar",
  "Effective average damage": "Dano médio efectivo",
@@ -665,7 +664,6 @@
  "Life regen": "Regen de vida",
  "Mana cost": "Custo de mana",
  "Mana regen": "Regen de mana",
- "Max Hit": "Max Hit",
  "Max {} Res": "Res máx. {}",
  "Movement Speed": "Velocidade de movimento",
  "No corrupted implicit for this base.": "Sem implicit de corrupção para esta base.",
@@ -689,5 +687,6 @@
  "{} damage taken": "Dano {} recebido",
  "{} overcap": "Overcap {}",
  "— choose a corrupted implicit —": "— escolher um implicit de corrupção —",
- "— keep the current mod —": "— manter o mod actual —"
+ "— keep the current mod —": "— manter o mod actual —",
+ "Effective HP and Max Hit": "Effective HP e Max Hit"
 }
