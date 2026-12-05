@@ -78,9 +78,9 @@ pub fn contrib_block(
 
 /// Uma linha: estatística à esquerda, delta (valor + %) à direita, cor por
 /// sinal do delta.
-fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
-    let color = if e.delta >= 0.0 { theme.ok } else { theme.bad };
-    let sign = if e.delta >= 0.0 { "+" } else { "" };
+/// Valor da linha: `+12,3 (+4%)` (delta com sinal e, havendo base, a %).
+pub fn format_delta(e: &ContribEntry) -> String {
+    let sign = if e.delta >= 0.0 { "+" } else { "-" };
     let abs = e.delta.abs();
     let num = if abs >= 100.0 {
         abs.round()
@@ -89,9 +89,15 @@ fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
     };
     let mut val = format!("{sign}{num}").replace('.', ",");
     if e.base.abs() > 1e-9 {
-        let pct = if e.pct >= 0.0 { "+" } else { "" };
+        let pct = if e.pct >= 0.0 { "+" } else { "-" };
         val.push_str(&format!(" ({pct}{}%)", e.pct.abs().round() as i64));
     }
+    val
+}
+
+fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
+    let color = if e.delta >= 0.0 { theme.ok } else { theme.bad };
+    let val = format_delta(e);
     div()
         .flex()
         .justify_between()
@@ -103,7 +109,7 @@ fn contrib_row(theme: &Theme, e: &ContribEntry) -> impl IntoElement {
                 .text_color(theme.ramp_2)
                 .font_family(FONT)
                 .text_size(px(11.5))
-                .child(SharedString::from(e.stat.clone())),
+                .child(SharedString::from(crate::delta_view::stat_label(&e.stat))),
         )
         .child(
             div()

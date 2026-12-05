@@ -195,12 +195,15 @@ pub fn tf(key: &'static str, args: &[&dyn Display]) -> String {
     out
 }
 
+/// A língua é global: os testes que a mudam não podem correr em paralelo.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // A língua é global: os testes que a mudam não podem correr em paralelo.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::TEST_LOCK as LOCK;
 
     #[test]
     fn fallback_and_format() {

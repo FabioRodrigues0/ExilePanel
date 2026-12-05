@@ -9,6 +9,7 @@ mod brand_icon;
 mod config_screen;
 mod gems_screen;
 mod icons;
+mod item_editor;
 mod items_screen;
 mod overview_screen;
 mod alt_tree;
@@ -136,6 +137,8 @@ struct ExileApp {
     selected_item: Option<String>,
     /// Ecrã Items: sub-tab ativa (0 = Equipar, 1 = Disponíveis).
     items_subtab: u8,
+    /// Ecrã Items: modal de edição e sockets do item seleccionado.
+    pub(crate) item_editing: item_editor::ItemEditing,
     passive_tree: passive_tree::PassiveTree,
     /// Personagem cuja árvore real está carregada (p/ recarregar só quando muda).
     /// Sentinela inicial garante que o 1º abrir do separador Árvore carrega a real.
@@ -1254,6 +1257,7 @@ impl ExileApp {
             support_swap_selects_fp: String::new(),
             selected_item: None,
             items_subtab: 0,
+            item_editing: Default::default(),
             passive_tree: passive_tree::PassiveTree::new(),
             tree_for_char: Some("\0__unloaded__".to_string()),
             tree_pan_last: None,
@@ -6082,6 +6086,7 @@ impl Render for ExileApp {
                         .as_deref()
                         .map(|n| self.settings.upgrade_rules_for(&self.settings.game, n))
                         .unwrap_or_default();
+                    let extras = self.items_extras(selected.as_deref(), cx);
                     items_screen::render(
                         &self.theme,
                         &self.settings.game,
@@ -6096,6 +6101,7 @@ impl Render for ExileApp {
                         &self.stashes.tabs,
                         &upgrade_rules,
                         &items_for_sync,
+                        &extras,
                         cx,
                     )
                     .into_any_element()

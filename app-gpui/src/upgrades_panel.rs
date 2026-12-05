@@ -124,7 +124,7 @@ fn card_data_at(
         .filter(|d| d.delta.abs() > 0.05)
         .take(8)
         .map(|d| UpgradeDeltaLine {
-            stat: SharedString::from(d.stat.clone()),
+            stat: SharedString::from(ui::stat_label(&d.stat)),
             delta_i: d.delta.round() as i32,
         })
         .collect();

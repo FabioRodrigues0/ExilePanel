@@ -976,6 +976,7 @@ fn item_detail(
     it: &ItemView,
     sel_contrib: Option<ContribState>,
     upgrades: &crate::stash_screen::UpgradesLoad,
+    extras: &crate::item_editor::ItemsExtras,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let mut card = div()
@@ -1008,6 +1009,7 @@ fn item_detail(
             );
         }
     }
+    let edit_id = it.item_id.clone();
     card = card.child(
         div()
             .flex()
@@ -1015,7 +1017,15 @@ fn item_detail(
             .gap_2()
             .pb_1()
             .child(item_ico(th, it.icon.as_deref(), 44.0, 44.0))
-            .child(head),
+            .child(head.flex_1())
+            .child(
+                div()
+                    .id("d-item-edit")
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_item_editor(edit_id.clone(), cx);
+                    }))
+                    .child(ui::button(th, ui::t("Edit"), false)),
+            ),
     );
 
     // Qualidade (editável) + ilvl + corrupted.
@@ -1077,9 +1087,9 @@ fn item_detail(
     }
     card = card.child(meta);
 
-    // Mods — clicar liga/desliga (line-through quando off).
+    // Mods (só leitura — editar abre o modal e grava uma cópia).
     card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
-    for (mi, m) in it.mods.iter().enumerate() {
+    for m in &it.mods {
         let color = if !m.active {
             th.ramp_3
         } else if m.kind.eq_ignore_ascii_case("implicit") {
@@ -1087,34 +1097,49 @@ fn item_detail(
         } else {
             th.c_magic
         };
-        let iid = it.item_id.clone();
-        let (line_index, active_now) = (m.line_index, m.active);
         card = card.child(
             div()
-                .id(SharedString::from(format!("d-mod-{mi}")))
                 .py_0p5()
                 .text_color(color)
                 .font_family(FONT)
                 .text_size(px(13.0))
-                .cursor_pointer()
-                .hover(|s| s.text_color(th.fg_0))
-                .when(!active_now, |d| d.line_through())
-                .child(SharedString::from(m.text.clone()))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    let (game, iid) = (crate::auth::game(), iid.clone());
-                    app.apply_edit(cx, move |c, ch| {
-                        core::build_edit::set_mod_active(
-                            c,
-                            &game,
-                            ch,
-                            "item",
-                            &iid,
-                            line_index,
-                            !active_now,
-                        )
-                    });
-                })),
+                .when(!m.active, |d| d.line_through())
+                .child(SharedString::from(m.text.clone())),
         );
+    }
+
+    // Sockets de runas (só PoE2): o que está em cada um + número de sockets.
+    if let Some(sk) = &extras.sockets {
+        card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
+        let mut head = div().flex().items_center().gap_2().child(
+            div()
+                .text_color(th.ramp_3)
+                .font_family(FONT)
+                .text_size(px(11.0))
+                .child(SharedString::from(ui::tf("Sockets {}/{}", &[&sk.count, &sk.max]))),
+        );
+        if sk.count > 0 {
+            let (iid, n) = (it.item_id.clone(), sk.count - 1);
+            head = head.child(
+                div()
+                    .id("d-sock-dec")
+                    .on_click(cx.listener(move |app, _, _, cx| app.set_item_sockets(iid.clone(), n, cx)))
+                    .child(ui::button(th, ui::t("− Socket"), false)),
+            );
+        }
+        if sk.count < sk.max {
+            let (iid, n) = (it.item_id.clone(), sk.count + 1);
+            head = head.child(
+                div()
+                    .id("d-sock-inc")
+                    .on_click(cx.listener(move |app, _, _, cx| app.set_item_sockets(iid.clone(), n, cx)))
+                    .child(ui::button(th, ui::t("+ Socket"), false)),
+            );
+        }
+        card = card.child(head);
+        for sel in &sk.selects {
+            card = card.child(div().py_0p5().child(sel.clone()));
+        }
     }
 
     // Contribuição do item seleccionado (equipado). O start_contrib é disparado
@@ -1125,8 +1150,18 @@ fn item_detail(
         // panic: o ExileApp está em update durante o render).
         let _ = &key;
         let state = sel_contrib.unwrap_or(ContribState::Pending);
+        let host = cx.entity().downgrade();
+        let toggle: ui::SectionToggle = std::rc::Rc::new(move |id, _w, app| {
+            let _ = host.update(app, |exile, cx| exile.toggle_delta_section(id, cx));
+        });
         card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
-        card = card.child(contrib_block(th, ui::t("If you remove this you lose:"), &state));
+        card = card.child(ui::delta_sections_block(
+            th,
+            ui::t("If you remove this you lose:"),
+            &state,
+            &extras.collapsed,
+            toggle,
+        ));
     }
 
     // Zona de upgrades do stash (dono: t86) — filtra a última pesquisa por slot.
@@ -1831,6 +1866,7 @@ pub fn render(
     stash_tabs: &crate::stash_screen::TabsLoad,
     upgrade_rules: &core::account::upgrades::UpgradeRules,
     items: &[ItemView],
+    extras: &crate::item_editor::ItemsExtras,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
 
@@ -1979,7 +2015,7 @@ pub fn render(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(item_detail(th, it, sel_contrib, upgrades, cx)),
+                    .child(item_detail(th, it, sel_contrib, upgrades, extras, cx)),
             )
             .into_any_element(),
         None => div()
@@ -2005,12 +2041,16 @@ pub fn render(
     };
     let right = div().flex_1().h_full().p_1().child(right_body);
 
-    div()
+    let mut root = div()
         .id("items-screen")
+        .relative()
         .flex()
         .size_full()
         .child(dollcol)
         .child(listcol)
-        .child(right)
-        .into_any_element()
+        .child(right);
+    if let Some((view, actions)) = &extras.editor {
+        root = root.child(ui::item_editor_modal(th, view, actions));
+    }
+    root.into_any_element()
 }

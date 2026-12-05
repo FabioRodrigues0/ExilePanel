@@ -31,6 +31,10 @@ pub struct AppSettings {
     /// Regras de pontuação dos upgrades, por personagem (mesma chave).
     #[serde(default)]
     pub upgrade_rules: HashMap<String, UpgradeRules>,
+    /// Secções de deltas fechadas no painel do item (ids de
+    /// `ui::DeltaSectionKind::id`).
+    #[serde(default)]
+    pub collapsed_delta_sections: Vec<String>,
 }
 
 /// Skill principal gravada: o grupo de socket + o nome (o grupo pode mudar
@@ -132,6 +136,7 @@ impl Default for AppSettings {
             league_poe2: String::new(),
             main_skills: HashMap::new(),
             upgrade_rules: HashMap::new(),
+            collapsed_delta_sections: Vec::new(),
         }
     }
 }
