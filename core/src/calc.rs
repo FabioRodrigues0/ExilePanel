@@ -2643,6 +2643,15 @@ fn calculate_with(
                 breakdown: db.breakdown(&mn),
             },
         );
+        // Resistência acima do máximo (PoB `ResistOverCap`): o que se pode
+        // perder sem a efectiva descer.
+        stats.insert(
+            format!("{res}ResistOverCap"),
+            Stat {
+                value: (total - max).max(0.),
+                breakdown: vec![],
+            },
+        );
     }
 
     // ---- Recuperação (CalcDefence.lua "Regeneration" / "Energy Shield Recharge") ----
