@@ -35,6 +35,10 @@ pub struct AppSettings {
     /// `ui::DeltaSectionKind::id`).
     #[serde(default)]
     pub collapsed_delta_sections: Vec<String>,
+    /// Versão da passive tree escolhida por jogo (`tree_version` da game DB;
+    /// sem entrada = a por omissão da game DB).
+    #[serde(default)]
+    pub tree_versions: HashMap<String, String>,
 }
 
 /// Skill principal gravada: o grupo de socket + o nome (o grupo pode mudar
@@ -137,6 +141,7 @@ impl Default for AppSettings {
             main_skills: HashMap::new(),
             upgrade_rules: HashMap::new(),
             collapsed_delta_sections: Vec::new(),
+            tree_versions: HashMap::new(),
         }
     }
 }

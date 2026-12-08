@@ -190,6 +190,8 @@ pub struct PassiveTree {
     pub unmapped: Vec<core::tree_id_map::UnmappedNode>,
     /// Nós conhecidos desta versão sem posição (só árvores feitas à mão).
     pub known_unplaced: Vec<core::tree_id_map::UnplacedNode>,
+    /// Versões da árvore na game DB (seletor do ecrã).
+    pub versions: Vec<core::gamedata::TreeVersionInfo>,
 }
 
 /// Anel leap p/ o canvas (From Nothing no keystone, CM no socket).
@@ -496,6 +498,7 @@ impl PassiveTree {
             version_display: None,
             unmapped: Vec::new(),
             known_unplaced: Vec::new(),
+            versions: Vec::new(),
         }
     }
 
@@ -868,6 +871,7 @@ impl PassiveTree {
             version: tree_version.clone(),
             version_display,
             unmapped,
+            versions: core::gamedata::tree_versions(&gconn, game),
         };
         tree.remember_imported();
         // --- jewels --- sockets / timeless / raio / resumo

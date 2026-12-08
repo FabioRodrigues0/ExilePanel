@@ -174,6 +174,8 @@ struct ExileApp {
     tree_char_level: Option<u64>,
     /// Painel «Resumo de stats da árvore» expandido?
     tree_stats_open: bool,
+    /// Painel «não mapeados / conhecidos sem posição» (árvore feita à mão).
+    tree_data_open: bool,
     /// Ecrã Árvore (PoE2): a mostrar a pré-visualização 1.0 em vez da atual.
     tree_alt_on: bool,
     /// Pré-visualização 1.0 carregada (só em memória; nunca gravada).
@@ -1277,6 +1279,7 @@ impl ExileApp {
             tree_show_power: false,
             tree_char_level: None,
             tree_stats_open: false,
+            tree_data_open: true,
             // Dev (capturas): `EXILEPANEL_TREE_PREVIEW_VIEW` abre já na pré-visualização 1.0.
             tree_alt_on: std::env::var_os("EXILEPANEL_TREE_PREVIEW_VIEW").is_some(),
             alt_tree: None,
@@ -2323,8 +2326,19 @@ impl ExileApp {
         let calc_name = name.clone();
         std::thread::spawn(move || {
             let res = (|| {
-                let conn = core::db::open_file(auth::user_db_path())?;
+                let mut conn = core::db::open_file(auth::user_db_path())?;
                 let game_db = core::db::open_file(auth::game_db_path())?;
+                // Ligada a outra versão da árvore (ex. 0.5 quando a app usa a
+                // 1.0): volta a ligar a partir do snapshot guardado, pra o
+                // cálculo usar os nós da árvore em uso. Rascunhos não (perdiam
+                // as edições).
+                if !core::build_edit::is_draft(&name)
+                    && core::tree_id_map::link_is_stale(&conn, &game_db, &game, &name)
+                {
+                    if let Err(e) = core::gamedata::link_saved_character(&mut conn, &game_db, &game, &name, "tree-version") {
+                        eprintln!("[calc] relink p/ a versão da árvore em uso falhou: {e}");
+                    }
+                }
                 calculate(&conn, &game_db, &game, &name, 0)
             })();
             crate::perf::log_event(
@@ -5007,27 +5021,34 @@ impl ExileApp {
             )
     }
 
-    /// Painel junto ao rato: nome/stats + ganho/perda (Tauri).
-    /// Seletor «Atual | 1.0 (pré-visualização)» do ecrã Árvore (só PoE2).
+    /// Seletor de versões da árvore (as da game DB, ex. «1.0 (pre-release)» /
+    /// «0_5») + a pré-visualização do planner (rodas das ascendências 1.0).
     fn tree_version_selector(&self, cx: &mut Context<Self>) -> AnyElement {
         let th = &self.theme;
-        let on = self.tree_alt_on;
-        ui::preview_tree::segment_group(th)
-            .child(
-                ui::preview_tree::segment_pill(th, "tree-ver-current", ui::t("Current"), !on)
+        let alt = self.tree_alt_on;
+        let current = self.passive_tree.version.clone();
+        let mut group = ui::preview_tree::segment_group(th);
+        for v in &self.passive_tree.versions {
+            let label: SharedString = v.display.clone().unwrap_or_else(|| v.version.clone()).into();
+            let version = v.version.clone();
+            let on = !alt && v.version == current;
+            group = group.child(
+                ui::preview_tree::segment_pill(th, SharedString::from(format!("tree-ver-{}", v.version)), label, on)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                        cx.listener(move |this, _ev: &gpui::MouseDownEvent, _w, cx| {
                             cx.stop_propagation();
                             this.tree_press_origin = None;
                             this.tree_pan_last = None;
                             this.tree_alt_on = false;
-                            cx.notify();
+                            this.select_tree_version(version.clone(), cx);
                         }),
                     ),
-            )
+            );
+        }
+        group
             .child(
-                ui::preview_tree::segment_pill(th, "tree-ver-1-0", ui::t("1.0 (preview)"), on)
+                ui::preview_tree::segment_pill(th, "tree-ver-planner", ui::t("1.0 planner preview"), alt)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
@@ -5043,6 +5064,24 @@ impl ExileApp {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Troca a versão da árvore usada (ecrã, ligação e cálculo). Fica nas
+    /// settings; a personagem ativa volta a ligar-se no cálculo seguinte.
+    fn select_tree_version(&mut self, version: String, cx: &mut Context<Self>) {
+        let game = auth::game();
+        if self.passive_tree.version == version && !self.tree_loading {
+            cx.notify();
+            return;
+        }
+        self.settings.tree_versions.insert(game.clone(), version.clone());
+        let _ = core::settings::save_to_path(auth::settings_path(), &self.settings);
+        core::gamedata::set_tree_version_choice(&game, Some(&version));
+        self.invalidate_tree_all();
+        if let Some(ch) = self.active_char_name(cx) {
+            self.start_calc(ch, cx);
+        }
+        cx.notify();
     }
 
     /// Carrega a pré-visualização 1.0 numa thread (descodifica as imagens).
@@ -5632,10 +5671,14 @@ impl ExileApp {
         }
 
         let allocated = n.allocated;
+        let shown_name = match &n.data {
+            Some(d) if n.name.is_empty() => ui::tf("Placeholder {}", &[&d.temp_key]),
+            _ => n.name.clone(),
+        };
         let title = if allocated {
-            ui::tf("{}  ·  allocated", &[&n.name])
+            ui::tf("{}  ·  allocated", &[&shown_name])
         } else {
-            n.name.clone()
+            shown_name
         };
         let (pob_ids, _, is_add) = self.passive_tree.hover_path(idx)?;
         let count = pob_ids.len();
@@ -5705,8 +5748,23 @@ impl ExileApp {
                     .text_color(th.ramp_3)
                     .font_family(FONT)
                     .text_size(px(10.0))
-                    .child(format!("{} · id {}", n.raw_type, n.pob_id)),
+                    .child(match &n.data {
+                        // Id temporário: mostra a chave, nunca o número (não é um id do jogo).
+                        Some(d) => format!("{} · {}", n.raw_type, d.temp_key),
+                        None => format!("{} · id {}", n.raw_type, n.pob_id),
+                    }),
             );
+        if let Some(d) = &n.data {
+            let label = tree_data_label(d);
+            panel = panel.child(
+                div()
+                    .mt_1()
+                    .text_color(if d.is_placeholder() { th.warn } else { th.c_magic })
+                    .font_family(FONT)
+                    .text_size(px(11.0))
+                    .child(label),
+            );
+        }
         if self.passive_tree.leap_nodes.contains(&n.pob_id) {
             let leap_lbl = self
                 .passive_tree
@@ -5777,6 +5835,99 @@ impl ExileApp {
             );
         }
         Some(panel)
+    }
+
+    /// Painel da árvore feita à mão (PoE2 1.0 antes dos dados oficiais): nós
+    /// alocados da personagem que esta versão não tem (não contam no cálculo)
+    /// e nós conhecidos sem posição. `None` se não houver nenhum.
+    fn render_tree_data_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = &self.passive_tree;
+        if t.unmapped.is_empty() && t.known_unplaced.is_empty() {
+            return None;
+        }
+        let th = &self.theme;
+        let open = self.tree_data_open;
+        let version = t.version_display.clone().unwrap_or_else(|| t.version.clone());
+        let summary = ui::tf(
+            "{}: {} allocated not on this tree · {} known without position",
+            &[&version, &t.unmapped.len(), &t.known_unplaced.len()],
+        );
+        let header = format!("{} {summary}", if open { "▾" } else { "▸" });
+        let mut panel = div()
+            .absolute()
+            .top(px(48.0))
+            .right(px(8.0))
+            .w(px(310.0))
+            .bg(th.bg_1)
+            .border_1()
+            .border_color(th.line_1)
+            .rounded_md()
+            .font_family(FONT)
+            .on_scroll_wheel(|_ev, _w, cx| cx.stop_propagation())
+            .on_mouse_up(gpui::MouseButton::Left, |_ev, _w, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("tree-data-toggle")
+                    .px_2()
+                    .py_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(th.bg_hover))
+                    .text_color(if t.unmapped.is_empty() { th.c_rare } else { th.warn })
+                    .text_size(px(12.0))
+                    .child(header)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            cx.stop_propagation();
+                            this.tree_press_origin = None;
+                            this.tree_pan_last = None;
+                            this.tree_data_open = !this.tree_data_open;
+                            cx.notify();
+                        }),
+                    ),
+            );
+        if !open {
+            return Some(panel.into_any_element());
+        }
+        let mut body = div().flex().flex_col().px_2().pb_2();
+        if !t.unmapped.is_empty() {
+            body = body
+                .child(
+                    div()
+                        .text_color(th.warn)
+                        .text_size(px(11.0))
+                        .child(ui::tf("Allocated passives not on this tree ({})", &[&t.unmapped.len()])),
+                )
+                .child(
+                    div()
+                        .mt_0p5()
+                        .text_color(th.ramp_3)
+                        .text_size(px(10.0))
+                        .child(ui::t("Their node has no match on this tree yet: not shown and not counted in the calculation.")),
+                );
+            for u in &t.unmapped {
+                let name = if u.name.is_empty() { ui::tf("Node {}", &[&u.id]) } else { u.name.clone() };
+                body = body.child(div().mt_0p5().pl_2().text_color(th.fg_0).text_size(px(11.0)).child(name));
+            }
+        }
+        if !t.known_unplaced.is_empty() {
+            let mut groups: Vec<(&str, Vec<ui::preview_tree::UnplacedEntry>)> = Vec::new();
+            for u in &t.known_unplaced {
+                let title = match u.source.as_str() {
+                    "official_keystone" => "Keystones with official 1.0 text",
+                    "preview_marker" => "Revealed, not a node of the planner graph",
+                    _ => "Revealed before release",
+                };
+                let entry = ui::preview_tree::UnplacedEntry { name: &u.name, stats: &u.stats };
+                match groups.iter_mut().find(|(g, _)| *g == title) {
+                    Some((_, v)) => v.push(entry),
+                    None => groups.push((title, vec![entry])),
+                }
+            }
+            body = body.child(div().mt_2().child(ui::preview_tree::unplaced_list(th, &groups)));
+        }
+        panel = panel.child(div().id("tree-data-body").max_h(px(420.0)).overflow_y_scroll().child(body));
+        Some(panel.into_any_element())
     }
 
     /// Painel colapsável: soma das stats dos nós alocados + mods das jewels.
@@ -6231,6 +6382,7 @@ impl Render for ExileApp {
                 };
                 let hover_panel = self.render_tree_hover();
                 let stats_panel = self.render_tree_stats_panel(cx);
+                let data_panel = self.render_tree_data_panel(cx);
                 let (used, asc_used) = self.passive_tree.point_counts();
                 let pts_label = match core::passive_path::available_main_points(self.tree_char_level)
                 {
@@ -6372,6 +6524,7 @@ impl Render for ExileApp {
                         }
                     }))
                     .child(tree)
+                    .children(data_panel)
                     .children(hover_panel)
                     .child(stats_panel)
                     // Overlay: pontos + Asc + Repor + Mostrar power
@@ -8650,6 +8803,9 @@ fn game_window_center() -> Option<(f32, f32)> {
 fn main() {
     crate::perf::init();
     ui::i18n::set_language(&auth::settings().language);
+    for (game, version) in &auth::settings().tree_versions {
+        core::gamedata::set_tree_version_choice(game, Some(version));
+    }
     application().run(|cx: &mut App| {
         let _startup = crate::perf::span("app.init");
         if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(FONTIN)]) {
@@ -8735,4 +8891,21 @@ fn main() {
 /// Dono dum scan de upgrades: jogo + personagem.
 fn upgrades_owner_key(game: &str, name: &str) -> String {
     format!("{game}:{name}")
+}
+
+/// Origem dos dados de um nó numa árvore feita à mão (tooltip / listas).
+fn tree_data_label(d: &core::tree_id_map::NodeInfo) -> String {
+    if d.manually_edited {
+        return ui::t("Filled in by hand (Admin)").to_string();
+    }
+    match d.source.as_str() {
+        "placeholder" => ui::t("Placeholder: no official data yet (position from the 1.0 planner)").to_string(),
+        "same_cluster_prev" => ui::t("Copied from an identical cluster of the previous tree — to confirm").to_string(),
+        "same_jewel_socket_prev" => ui::t("Jewel socket in the same place as in the previous tree — to confirm").to_string(),
+        "class_start_prev_position" => ui::t("Class start matched by position — to confirm").to_string(),
+        "ascendancy_prev" => ui::t("Ascendancy copied from the previous tree — to confirm").to_string(),
+        "official_keystone" => ui::t("Official 1.0 text (patch notes)").to_string(),
+        "preview_placed" | "preview_marker" | "preview_known_unplaced" => ui::t("Revealed before release").to_string(),
+        other => other.to_string(),
+    }
 }

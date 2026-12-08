@@ -698,5 +698,20 @@
  "{} support gem quality": "{} support gem quality",
  "Socketed": "Socketed",
  "Socketed gem level": "Socketed gem level",
- "Socketed gem quality": "Socketed gem quality"
+ "Socketed gem quality": "Socketed gem quality",
+ "1.0 planner preview": "1.0 planner preview",
+ "Placeholder {}": "Placeholder {}",
+ "Filled in by hand (Admin)": "Filled in by hand (Admin)",
+ "Placeholder: no official data yet (position from the 1.0 planner)": "Placeholder: no official data yet (position from the 1.0 planner)",
+ "Copied from an identical cluster of the previous tree — to confirm": "Copied from an identical cluster of the previous tree — to confirm",
+ "Jewel socket in the same place as in the previous tree — to confirm": "Jewel socket in the same place as in the previous tree — to confirm",
+ "Class start matched by position — to confirm": "Class start matched by position — to confirm",
+ "Ascendancy copied from the previous tree — to confirm": "Ascendancy copied from the previous tree — to confirm",
+ "Official 1.0 text (patch notes)": "Official 1.0 text (patch notes)",
+ "Revealed before release": "Revealed before release",
+ "{}: {} allocated not on this tree · {} known without position": "{}: {} allocated not on this tree · {} known without position",
+ "Allocated passives not on this tree ({})": "Allocated passives not on this tree ({})",
+ "Their node has no match on this tree yet: not shown and not counted in the calculation.": "Their node has no match on this tree yet: not shown and not counted in the calculation.",
+ "Keystones with official 1.0 text": "Keystones with official 1.0 text",
+ "Revealed, not a node of the planner graph": "Revealed, not a node of the planner graph"
 }

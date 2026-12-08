@@ -698,5 +698,20 @@
  "{} support gem quality": "Qualidade das gemas de suporte {}",
  "Socketed": "Encaixadas",
  "Socketed gem level": "Nível das gemas encaixadas",
- "Socketed gem quality": "Qualidade das gemas encaixadas"
+ "Socketed gem quality": "Qualidade das gemas encaixadas",
+ "1.0 planner preview": "Pré-visualização do planner 1.0",
+ "Placeholder {}": "Sem dados {}",
+ "Filled in by hand (Admin)": "Preenchido à mão (Admin)",
+ "Placeholder: no official data yet (position from the 1.0 planner)": "Sem dados oficiais ainda (posição do planner 1.0)",
+ "Copied from an identical cluster of the previous tree — to confirm": "Copiado de um cluster igual da árvore anterior — a confirmar",
+ "Jewel socket in the same place as in the previous tree — to confirm": "Jewel socket no mesmo sítio que na árvore anterior — a confirmar",
+ "Class start matched by position — to confirm": "Início de classe identificado pela posição — a confirmar",
+ "Ascendancy copied from the previous tree — to confirm": "Ascendência copiada da árvore anterior — a confirmar",
+ "Official 1.0 text (patch notes)": "Texto oficial 1.0 (patch notes)",
+ "Revealed before release": "Revelado antes do lançamento",
+ "{}: {} allocated not on this tree · {} known without position": "{}: {} alocados fora desta árvore · {} conhecidos sem posição",
+ "Allocated passives not on this tree ({})": "Passivas alocadas que não estão nesta árvore ({})",
+ "Their node has no match on this tree yet: not shown and not counted in the calculation.": "O nó ainda não tem par nesta árvore: não aparece e não conta no cálculo.",
+ "Keystones with official 1.0 text": "Keystones com texto oficial 1.0",
+ "Revealed, not a node of the planner graph": "Revelado, não é um nó do grafo do planner"
 }
