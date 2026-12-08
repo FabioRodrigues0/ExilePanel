@@ -725,5 +725,7 @@
  "With dependents ({} nodes)": "Com os dependentes ({} nós)",
  "With the path ({} points)": "Com o caminho ({} pontos)",
  "No changes": "Sem alterações",
- "+{} more": "+{} mais"
+ "+{} more": "+{} mais",
+ "Bonded: {}": "Bonded: {}",
+ "Desecrated": "Profanado"
 }

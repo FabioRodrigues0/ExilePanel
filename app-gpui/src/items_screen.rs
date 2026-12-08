@@ -4,7 +4,7 @@
 //! mods). Lê do read-model normalizado (`core::build_view::items`), a mesma
 //! fonte do cálculo; editar muta o rascunho e recalcula.
 use crate::ExileApp;
-use core::build_view::{ItemView, ModLineView, PropView};
+use core::build_view::{ItemView, ModKind, ModLineView, PropView, SocketView};
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, Context, Entity, Hsla,
     SharedString,
@@ -202,9 +202,9 @@ fn jewel_label_mods_by_id(app: &ExileApp, id: &str) -> (String, Vec<String>) {
     (id.to_string(), Vec::new())
 }
 
-/// Cores FIXAS do jogo p/ o tooltip de item (NÃO vêm do theme — o tooltip
-/// replica a caixa de item do PoE, como o price-check; não devem mudar com o
-/// tema, nota do user).
+/// Cores FIXAS da caixa do tooltip de item (fundo/raridade — replica a caixa
+/// de item do PoE, como o price-check; não mudam com o tema, nota do user).
+/// As cores por tipo de mod e dos sockets vêm de `th.items`.
 mod game {
     pub const BG: u32 = 0x0a0a0a;
     pub const NORMAL: u32 = 0xc8c8c8;
@@ -212,11 +212,94 @@ mod game {
     pub const RARE: u32 = 0xffff77;
     pub const UNIQUE: u32 = 0xaf6025;
     pub const BASE: u32 = 0x7f7f7f;
-    pub const MOD: u32 = 0x8888ff; // azul dos mods (augmented)
-    pub const IMPLICIT: u32 = 0x8888ff;
-    pub const CORRUPT: u32 = 0xd20000;
-    pub const CRAFTED: u32 = 0xb4c9ff; // mods craftados (bancada) — azul claro, como no PoB/jogo
-    pub const FRACTURED: u32 = 0xa29162; // mods fraturados — tom tan
+}
+
+/// Cor do texto de um tipo de mod (tokens `th.items`).
+fn mod_kind_color(th: &Theme, k: ModKind) -> Hsla {
+    let ic = &th.items;
+    match k {
+        ModKind::Enchant => ic.mod_enchant,
+        ModKind::Rune => ic.mod_rune,
+        ModKind::Bonded => ic.mod_bonded,
+        ModKind::Implicit => ic.mod_implicit,
+        ModKind::Fractured => ic.mod_fractured,
+        ModKind::Explicit => ic.mod_explicit,
+        ModKind::Crafted => ic.mod_crafted,
+        ModKind::Desecrated => ic.mod_desecrated,
+    }
+}
+
+/// Etiqueta pequena do tipo de mod (implicit/explicit não levam: a secção
+/// já diz o que são).
+fn mod_kind_tag(k: ModKind) -> Option<&'static str> {
+    match k {
+        ModKind::Enchant => Some(ui::t("Enchant")),
+        ModKind::Rune => Some(ui::t("Rune")),
+        ModKind::Bonded => Some(ui::t("Bonded")),
+        ModKind::Fractured => Some(ui::t("Fractured")),
+        ModKind::Crafted => Some(ui::t("Crafted")),
+        ModKind::Desecrated => Some(ui::t("Desecrated")),
+        ModKind::Implicit | ModKind::Explicit => None,
+    }
+}
+
+/// Etiqueta pequena com contorno na cor do tipo de mod.
+fn mod_tag_chip(c: Hsla, tag: &'static str, size: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .px_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(c.opacity(0.55))
+        .text_color(c.opacity(0.9))
+        .text_size(px(size))
+        .child(tag)
+}
+
+/// Mods do item agrupados nas secções do jogo: [enchant + socketed,
+/// implicit, explicit]. Dentro da 1.ª secção: enchant → rune → bonded; nas
+/// outras fica a ordem do item. `with_inactive` inclui as linhas desligadas.
+pub(crate) fn mod_sections(it: &ItemView, with_inactive: bool) -> [Vec<(&ModLineView, ModKind)>; 3] {
+    let mut out: [Vec<(&ModLineView, ModKind)>; 3] = Default::default();
+    for m in it.mods.iter().filter(|m| (with_inactive || m.active) && !m.text.is_empty()) {
+        let k = m.display_kind();
+        out[k.section() as usize].push((m, k));
+    }
+    out[0].sort_by_key(|(_, k)| *k);
+    out
+}
+
+/// `SocketView` (core) → `ui::SocketSpec`, com a arte do item encaixado se
+/// já estiver em cache.
+pub(crate) fn socket_specs(sockets: &[SocketView]) -> Vec<ui::SocketSpec> {
+    sockets
+        .iter()
+        .enumerate()
+        .map(|(i, s)| ui::SocketSpec {
+            colour: s.colour.clone(),
+            linked_next: sockets.get(i + 1).is_some_and(|n| s.linked_to(n)),
+            item: s.item.as_ref().map(|it| ui::SocketedSpec {
+                name: it.name.clone(),
+                kind: it.kind.clone(),
+                icon: it
+                    .icon
+                    .as_deref()
+                    .and_then(crate::icons::resolve)
+                    .and_then(|r| crate::icons::cached(&r)),
+                mods: it
+                    .mods
+                    .iter()
+                    .map(|m| ui::SocketedLine { text: m.text.clone(), bonded: m.kind == ModKind::Bonded })
+                    .collect(),
+            }),
+        })
+        .collect()
+}
+
+/// Sockets do item (vazio se não tem). `interactive` = hover por socket.
+pub(crate) fn item_sockets_el(th: &Theme, it: &ItemView, id: &str, size: f32, interactive: bool) -> Option<AnyElement> {
+    (!it.sockets.is_empty())
+        .then(|| ui::item_sockets(th, id, &socket_specs(&it.sockets), size, interactive))
 }
 
 fn rarity_fixed(rarity: Option<&str>) -> u32 {
@@ -330,20 +413,26 @@ impl gpui::Render for ItemTip {
             .gap_0p5()
             .text_center();
 
+        // Sockets (o hover por socket não existe dentro de um tooltip; os mods
+        // das runas estão na secção própria, logo abaixo).
+        if let Some(s) = item_sockets_el(&self.th, it, "tip-sockets", 13.0, false) {
+            body = body.child(div().pb_1().child(s));
+        }
+
         // Propriedades (Armadura / Escudo de Energia / Qualidade / …) do JSON.
         let props: Vec<&PropView> =
             it.properties.iter().filter(|p| !p.name.is_empty()).collect();
         let mut has_meta = false;
         for p in &props {
             has_meta = true;
-            let vcolor = if p.name.eq_ignore_ascii_case("Quality") { game::MOD } else { white };
+            let vcolor = if p.name.eq_ignore_ascii_case("Quality") { self.th.items.mod_explicit.into() } else { gpui::Rgba::from(rgb(white)) };
             let mut row = div().flex().gap_1().items_baseline().text_size(px(12.0));
             if p.values.is_empty() {
                 row = row.child(div().text_color(rgb(game::BASE)).child(SharedString::from(p.name.clone())));
             } else {
                 row = row
                     .child(div().text_color(rgb(game::BASE)).child(SharedString::from(format!("{}:", p.name))))
-                    .child(div().text_color(rgb(vcolor)).child(SharedString::from(p.values.join(", "))));
+                    .child(div().text_color(vcolor).child(SharedString::from(p.values.join(", "))));
             }
             body = body.child(row);
         }
@@ -403,53 +492,41 @@ impl gpui::Render for ItemTip {
             );
         }
 
-        let impls: Vec<&ModLineView> =
-            it.mods.iter().filter(|m| m.active && m.kind.eq_ignore_ascii_case("implicit")).collect();
-        let expls: Vec<&ModLineView> =
-            it.mods.iter().filter(|m| m.active && !m.kind.eq_ignore_ascii_case("implicit")).collect();
-
-        if !impls.is_empty() {
-            if has_meta {
+        // Mods em secções separadas, pela ordem do jogo: enchant/socketed →
+        // implicit → explicit (fractured/crafted/desecrated marcados) →
+        // corrupted.
+        let th = &self.th;
+        let mut need_sep = has_meta;
+        for sec in mod_sections(it, false) {
+            if sec.is_empty() {
+                continue;
+            }
+            if need_sep {
                 body = body.child(sep());
             }
-            for m in &impls {
-                body = body.child(
-                    div()
-                        .w_full()
-                        .text_color(rgb(game::IMPLICIT))
-                        .text_size(px(12.5))
-                        .child(SharedString::from(m.text.clone())),
+            need_sep = true;
+            for (m, k) in sec {
+                let c = mod_kind_color(th, k);
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.5));
+                if let Some(tag) = mod_kind_tag(k) {
+                    row = row.child(mod_tag_chip(c, tag, 9.5));
+                }
+                row = row.child(
+                    div().min_w_0().text_color(c).child(SharedString::from(m.text.clone())),
                 );
-            }
-        }
-        if !expls.is_empty() {
-            if has_meta || !impls.is_empty() {
-                body = body.child(sep());
-            }
-            for m in &expls {
-                // Cor por tipo de mod: craftado (bancada) azul-claro, fraturado
-                // tan, resto azul normal. (Os dados só trazem kind='crafted'
-                // depois de re-importar — ver importer; o tooltip já está pronto.)
-                let mc = if m.kind.eq_ignore_ascii_case("crafted") {
-                    game::CRAFTED
-                } else if m.kind.eq_ignore_ascii_case("fractured") {
-                    game::FRACTURED
-                } else {
-                    game::MOD
-                };
-                body = body.child(
-                    div()
-                        .w_full()
-                        .text_color(rgb(mc))
-                        .text_size(px(12.5))
-                        .child(SharedString::from(m.text.clone())),
-                );
+                body = body.child(row);
             }
         }
         if it.corrupted {
             body = body.child(sep());
             body = body.child(
-                div().text_color(rgb(game::CORRUPT)).text_size(px(12.0)).child(ui::t("Corrupted")),
+                div().text_color(th.items.mod_corrupted).text_size(px(12.0)).child(ui::t("Corrupted")),
             );
         }
 
@@ -703,8 +780,22 @@ fn doll_item_cell(
     // O callback do `.tooltip()` recebe `&mut gpui::App`, não o ExileApp —
     // lê-se o estado via Entity.
     let host = cx.entity();
+    // Sockets em cima da arte, junto à base (como no jogo); pequenos nas
+    // células pequenas (anéis/amuleto/charms).
+    let sock = if w.min(h) < 60.0 { 7.0 } else { 10.0 };
+    let sockets = item_sockets_el(th, it, &format!("doll-sk-{}", it.item_id), sock, true).map(|s| {
+        div()
+            .absolute()
+            .bottom(px(3.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(s)
+    });
     let cell = div()
         .id(SharedString::from(format!("doll-{}", it.item_id)))
+        .relative()
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
@@ -728,6 +819,7 @@ fn doll_item_cell(
             }
         }))
         .child(item_ico(th, it.icon.as_deref(), w - 4.0, h - 4.0))
+        .children(sockets)
         .tooltip({
             let key = key.clone();
             let host = host.clone();
@@ -1024,6 +1116,7 @@ fn item_detail(
             .pb_1()
             .child(item_ico(th, it.icon.as_deref(), 44.0, 44.0))
             .child(head.flex_1())
+            .children(item_sockets_el(th, it, "detail-sk", 14.0, true))
             .child(
                 div()
                     .id("d-item-edit")
@@ -1085,33 +1178,37 @@ fn item_detail(
     if it.corrupted {
         meta = meta.child(
             div()
-                .text_color(th.bad)
+                .text_color(th.items.mod_corrupted)
                 .font_family(FONT)
                 .text_size(px(11.0))
-                .child("Corrupted"),
+                .child(ui::t("Corrupted")),
         );
     }
     card = card.child(meta);
 
-    // Mods (só leitura — editar abre o modal e grava uma cópia).
-    card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
-    for m in &it.mods {
-        let color = if !m.active {
-            th.ramp_3
-        } else if m.kind.eq_ignore_ascii_case("implicit") {
-            th.ramp_2
-        } else {
-            th.c_magic
-        };
-        card = card.child(
-            div()
-                .py_0p5()
-                .text_color(color)
-                .font_family(FONT)
-                .text_size(px(13.0))
-                .when(!m.active, |d| d.line_through())
-                .child(SharedString::from(m.text.clone())),
-        );
+    // Mods (só leitura — editar abre o modal e grava uma cópia), nas secções
+    // do jogo com a cor/etiqueta de cada tipo, como no tooltip.
+    for sec in mod_sections(it, true) {
+        if sec.is_empty() {
+            continue;
+        }
+        card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
+        for (m, k) in sec {
+            let c = if m.active { mod_kind_color(th, k) } else { th.ramp_3 };
+            let mut row = div().flex().items_center().gap_1p5().py_0p5().font_family(FONT);
+            if let Some(tag) = mod_kind_tag(k) {
+                row = row.child(mod_tag_chip(c, tag, 10.0));
+            }
+            row = row.child(
+                div()
+                    .min_w_0()
+                    .text_color(c)
+                    .text_size(px(13.0))
+                    .when(!m.active, |d| d.line_through())
+                    .child(SharedString::from(m.text.clone())),
+            );
+            card = card.child(row);
+        }
     }
 
     // Sockets de runas (só PoE2): o que está em cada um + número de sockets.
@@ -1430,8 +1527,10 @@ fn item_view_from_cand(c: &core::account::jewel_edit::JewelCand) -> ItemView {
                 template: t.clone(),
                 values: "[]".into(),
                 active: true,
+                ..Default::default()
             })
             .collect(),
+        sockets: Vec::new(),
         container: "jewels".into(),
         x: c.raw.get("x").and_then(|v| v.as_i64()),
     }
@@ -1794,6 +1893,9 @@ fn render_disponiveis_tab(
                 .text_size(px(13.0))
                 .child(SharedString::from(it.label())),
         );
+        if let Some(s) = item_sockets_el(th, it, &format!("row-sk-{i}"), 9.0, true) {
+            row = row.child(div().flex_none().child(s));
+        }
         row = row.child(
             div()
                 .text_color(th.ramp_3)
@@ -2064,4 +2166,109 @@ pub fn render(
         root = root.child(ui::item_editor_modal(th, view, actions));
     }
     root.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::build_view::{SocketedMod, SocketedView};
+
+    fn line(i: i64, kind: &str, text: &str, flags: &[&str]) -> ModLineView {
+        ModLineView {
+            line_index: i,
+            kind: kind.into(),
+            text: text.into(),
+            template: text.into(),
+            values: "[]".into(),
+            active: true,
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            link_ref: None,
+        }
+    }
+
+    fn item(mods: Vec<ModLineView>, sockets: Vec<SocketView>) -> ItemView {
+        ItemView {
+            item_id: "i".into(),
+            slot: Some("Helm".into()),
+            rarity: Some("rare".into()),
+            name: None,
+            base_type: Some("Helm".into()),
+            ilvl: None,
+            quality: None,
+            corrupted: false,
+            icon: None,
+            properties: vec![],
+            requirements: vec![],
+            mods,
+            sockets,
+            container: "equipment".into(),
+            x: None,
+        }
+    }
+
+    /// Secções pela ordem do jogo; runas nunca se misturam com os explicit.
+    #[test]
+    fn mod_sections_follow_game_order() {
+        let mut off = line(9, "explicit", "Off", &[]);
+        off.active = false;
+        let it = item(
+            vec![
+                line(0, "explicit", "X", &[]),
+                line(1, "rune", "R", &[]),
+                line(2, "implicit", "I", &[]),
+                line(3, "explicit", "C", &["crafted"]),
+                line(4, "bonded", "B", &[]),
+                line(5, "enchant", "E", &[]),
+                line(6, "fractured", "F", &[]),
+                line(7, "explicit", "D", &["desecrated"]),
+                off,
+            ],
+            vec![],
+        );
+        let secs = mod_sections(&it, false);
+        let texts = |i: usize| secs[i].iter().map(|(m, _)| m.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(texts(0), ["E", "R", "B"]);
+        assert_eq!(texts(1), ["I"]);
+        assert_eq!(texts(2), ["X", "C", "F", "D"]);
+        let kinds: Vec<_> = secs[2].iter().map(|(_, k)| *k).collect();
+        assert_eq!(kinds, [ModKind::Explicit, ModKind::Crafted, ModKind::Fractured, ModKind::Desecrated]);
+        assert!(mod_kind_tag(ModKind::Fractured).is_some());
+        assert!(mod_kind_tag(ModKind::Explicit).is_none());
+    }
+
+    #[test]
+    fn socket_specs_links_and_socketed() {
+        let poe1 = vec![
+            SocketView { group: 0, colour: Some("R".into()), kind: None, item: None },
+            SocketView { group: 0, colour: Some("G".into()), kind: None, item: None },
+            SocketView { group: 1, colour: Some("B".into()), kind: None, item: None },
+        ];
+        let s = socket_specs(&poe1);
+        assert_eq!(s.iter().map(|x| x.linked_next).collect::<Vec<_>>(), [true, false, false]);
+
+        let poe2 = vec![
+            SocketView {
+                group: 0,
+                colour: None,
+                kind: Some("rune".into()),
+                item: Some(SocketedView {
+                    name: "Iron Rune".into(),
+                    kind: "rune".into(),
+                    icon: None,
+                    mods: vec![
+                        SocketedMod { kind: ModKind::Rune, text: "+10% Armour".into() },
+                        SocketedMod { kind: ModKind::Bonded, text: "+5 Life".into() },
+                    ],
+                }),
+            },
+            SocketView { group: 1, colour: None, kind: Some("rune".into()), item: None },
+        ];
+        let s = socket_specs(&poe2);
+        assert!(!s[0].linked_next);
+        let it = s[0].item.as_ref().unwrap();
+        assert_eq!(it.name, "Iron Rune");
+        assert_eq!(it.mods.iter().map(|m| m.bonded).collect::<Vec<_>>(), [false, true]);
+        assert!(s[1].item.is_none());
+        assert!(item_sockets_el(&Theme::dark(), &item(vec![], vec![]), "x", 10.0, false).is_none());
+    }
 }

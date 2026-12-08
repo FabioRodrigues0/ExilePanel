@@ -762,6 +762,7 @@ fn push_mods(out: &mut Vec<ModLineView>, kind: &str, texts: &[String], start: &m
             template: text.clone(),
             values: "[]".into(),
             active: true,
+            ..Default::default()
         });
         *start += 1;
     }
@@ -800,6 +801,7 @@ fn sell_item_to_view(it: &SellItem, idx: usize) -> ItemView {
             .collect(),
         requirements: vec![],
         mods,
+        sockets: vec![],
         container: "pool".into(),
         x: None,
     }

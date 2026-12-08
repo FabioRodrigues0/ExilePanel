@@ -65,6 +65,7 @@ fn push_mod_texts(out: &mut Vec<ModLineView>, kind: &str, texts: &[String], star
             template: text.clone(),
             values: "[]".into(),
             active: true,
+            ..Default::default()
         });
         *start += 1;
     }
@@ -93,6 +94,17 @@ fn upgrade_to_item_view(u: &UpgradeItem, idx: usize) -> ItemView {
         properties: vec![],
         requirements: vec![],
         mods,
+        // Stash PoE1: cor + grupo de links (sem o que está encaixado).
+        sockets: u
+            .sockets
+            .iter()
+            .map(|s| core::build_view::SocketView {
+                group: s.group as i64,
+                colour: (!s.s_colour.is_empty()).then(|| s.s_colour.clone()),
+                kind: None,
+                item: None,
+            })
+            .collect(),
         container: "pool".into(),
         x: None,
     }

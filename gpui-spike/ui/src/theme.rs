@@ -79,6 +79,10 @@ pub struct Theme {
     /// Perda (valor) e a sua %.
     pub delta_neg: Hsla,
     pub delta_neg_dim: Hsla,
+
+    /// Cores de item estilo jogo (tipos de mod, sockets) — iguais em todos
+    /// os presets.
+    pub items: crate::item_colors::ItemColors,
 }
 
 /// Muda a luminosidade de uma cor (`dl` em 0..1, positivo = mais clara).
@@ -150,6 +154,7 @@ impl Theme {
             delta_pos_dim: z,
             delta_neg: z,
             delta_neg_dim: z,
+            items: crate::item_colors::ItemColors::game(),
         }
     }
 
