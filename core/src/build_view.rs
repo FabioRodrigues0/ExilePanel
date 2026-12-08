@@ -137,15 +137,178 @@ pub fn gems(conn: &Connection, game: &str, character: &str) -> Result<Vec<GemGro
 }
 
 /// Uma linha de mod de um item (explicit/implicit/…), com o texto já resolvido.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct ModLineView {
     pub line_index: i64,
+    /// Bucket de origem na API (`implicitMods` → "implicit", `runeMods` →
+    /// "rune", …). Para mostrar, usar [`ModLineView::display_kind`].
     pub kind: String,
     pub text: String,
     pub template: String,
     /// Valores (JSON de números) — p/ editar o roll sem mudar o template.
     pub values: String,
     pub active: bool,
+    /// Flags verdadeiras da linha na API (`{"crafted": true}` → "crafted").
+    /// O PoE1 marca craftados e o PoE2 desecrated assim, dentro dos explicit.
+    pub flags: Vec<String>,
+    /// Referência da ligação ao mod (runas: "<runa>/<slot>").
+    pub link_ref: Option<String>,
+}
+
+/// Tipo de mod para apresentação, pela ordem em que o jogo os mostra.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModKind {
+    Enchant,
+    /// Vem de runa / soul core / idol encaixado num socket.
+    Rune,
+    /// Parte «Bonded» de uma runa (PoE2).
+    Bonded,
+    Implicit,
+    Fractured,
+    Explicit,
+    Crafted,
+    Desecrated,
+}
+
+impl ModKind {
+    /// Secção do tooltip: enchant+socketed → implicit → explicit.
+    pub fn section(self) -> u8 {
+        match self {
+            ModKind::Enchant | ModKind::Rune | ModKind::Bonded => 0,
+            ModKind::Implicit => 1,
+            _ => 2,
+        }
+    }
+}
+
+impl ModLineView {
+    pub fn has_flag(&self, f: &str) -> bool {
+        self.flags.iter().any(|x| x.eq_ignore_ascii_case(f))
+    }
+
+    /// Tipo de apresentação: bucket da API + flags (genérico PoE1/PoE2).
+    pub fn display_kind(&self) -> ModKind {
+        let k = self.kind.to_ascii_lowercase();
+        match k.as_str() {
+            "enchant" => return ModKind::Enchant,
+            "rune" => return ModKind::Rune,
+            "bonded" => return ModKind::Bonded,
+            "implicit" => return ModKind::Implicit,
+            _ => {}
+        }
+        if k == "fractured" || self.has_flag("fractured") {
+            ModKind::Fractured
+        } else if k == "crafted" || self.has_flag("crafted") {
+            ModKind::Crafted
+        } else if k == "desecrated" || self.has_flag("desecrated") {
+            ModKind::Desecrated
+        } else {
+            ModKind::Explicit
+        }
+    }
+
+    /// Esta linha vem do item encaixado chamado `name`? (ligação "<nome>/…").
+    pub fn from_socketed(&self, name: &str) -> bool {
+        self.link_ref
+            .as_deref()
+            .and_then(|r| r.split('/').next())
+            .is_some_and(|r| r == name)
+    }
+}
+
+/// Flags verdadeiras do JSON `{"crafted": true, …}` da coluna `flags`.
+fn parse_flags(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw else { return Vec::new() };
+    let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, b)| b.as_bool().unwrap_or(false))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// Item encaixado num socket (runa, soul core, gem, jewel…).
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct SocketedView {
+    pub name: String,
+    /// "rune" | "soul_core" | "gem" | "support" | "jewel" | "other".
+    pub kind: String,
+    pub icon: Option<String>,
+    /// Mods que este item dá ao item onde está (linhas do anfitrião ligadas
+    /// a ele; se não houver, os mods do próprio item encaixado).
+    pub mods: Vec<SocketedMod>,
+}
+
+/// Uma linha de mod de um item encaixado (Rune ou Bonded).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SocketedMod {
+    pub kind: ModKind,
+    pub text: String,
+}
+
+/// Um socket do item.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct SocketView {
+    /// Grupo de links (PoE1: sockets seguidos com o mesmo grupo estão ligados).
+    pub group: i64,
+    /// Cor do socket no PoE1 (`sColour`: R/G/B/W/A/DV); `None` no PoE2.
+    pub colour: Option<String>,
+    /// Tipo do socket no PoE2 (`type`: "rune", …); `None` no PoE1.
+    pub kind: Option<String>,
+    pub item: Option<SocketedView>,
+}
+
+impl SocketView {
+    /// Está ligado ao socket seguinte (mesmo grupo, só PoE1)?
+    pub fn linked_to(&self, next: &SocketView) -> bool {
+        self.colour.is_some() && next.colour.is_some() && self.group == next.group
+    }
+}
+
+/// Sockets do JSON cru do item (`sockets` + `socketedItems[].socket`).
+pub fn parse_sockets(data: &serde_json::Value) -> Vec<SocketView> {
+    let mut out: Vec<SocketView> = data["sockets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, s)| SocketView {
+            group: s["group"].as_i64().unwrap_or(i as i64),
+            colour: s["sColour"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+            kind: s["type"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+            item: None,
+        })
+        .collect();
+    for it in data["socketedItems"].as_array().into_iter().flatten() {
+        // Sem `socket` não está num socket (ex.: skill concedida pela base).
+        let Some(idx) = it["socket"].as_u64().map(|x| x as usize) else { continue };
+        let Some(slot) = out.get_mut(idx) else { continue };
+        let name = it["typeLine"]
+            .as_str()
+            .or_else(|| it["baseType"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let mut mods = Vec::new();
+        for key in ["implicitMods", "explicitMods"] {
+            for m in it[key].as_array().into_iter().flatten() {
+                let t = m.as_str().or_else(|| m["description"].as_str()).unwrap_or_default();
+                for l in t.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
+                    mods.push(SocketedMod {
+                        kind: ModKind::Rune,
+                        text: crate::tree_jewels::strip_poe_markup(l),
+                    });
+                }
+            }
+        }
+        slot.item = Some(SocketedView {
+            name,
+            kind: crate::account::character_link::socket_kind(it).to_string(),
+            icon: it["icon"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+            mods,
+        });
+    }
+    out
 }
 
 /// Propriedade de item (Armadura/Escudo de Energia/Qualidade…) tal como vem do
@@ -185,6 +348,8 @@ pub struct ItemView {
     /// Requisitos do JSON cru (nível/atributos).
     pub requirements: Vec<ReqView>,
     pub mods: Vec<ModLineView>,
+    /// Sockets do item, pela ordem do jogo (vazio se não tem).
+    pub sockets: Vec<SocketView>,
     /// Container do item: 'equipment' (equipado, entra no calc) ou 'pool'
     /// (disponível/reserva, NÃO entra no calc). Usado pelas sub-tabs dos Items.
     pub container: String,
@@ -268,6 +433,11 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
             let data: Option<String> = r.get::<_, Option<String>>(9)?;
             let (properties, requirements) =
                 data.as_deref().map(parse_props_reqs).unwrap_or_default();
+            let sockets = data
+                .as_deref()
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                .map(|v| parse_sockets(&v))
+                .unwrap_or_default();
             Ok(ItemView {
                 item_id: r.get(0)?,
                 slot: r.get(1)?,
@@ -281,6 +451,7 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
                 properties,
                 requirements,
                 mods: Vec::new(),
+                sockets,
                 container: r.get::<_, Option<String>>(10)?.unwrap_or_else(|| "equipment".to_string()),
                 x: r.get(11)?,
             })
@@ -292,7 +463,7 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
     // Linhas de mod por item (owner_type='item', owner_id=item_id).
     let mut ms = conn
         .prepare(
-            "SELECT owner_id, line_index, kind, text, template, \"values\", active \
+            "SELECT owner_id, line_index, kind, text, template, \"values\", active, flags, link_ref \
              FROM character_mod_lines \
              WHERE game = ?1 AND character = ?2 AND owner_type = 'item' \
              ORDER BY owner_id, line_index",
@@ -309,6 +480,8 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
                     template: r.get(4)?,
                     values: r.get(5)?,
                     active: r.get::<_, i64>(6)? != 0,
+                    flags: parse_flags(r.get::<_, Option<String>>(7)?.as_deref()),
+                    link_ref: r.get(8)?,
                 },
             ))
         })
@@ -318,6 +491,22 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
     for (owner, line) in lines {
         if let Some(it) = out.iter_mut().find(|i| i.item_id == owner) {
             it.mods.push(line);
+        }
+    }
+    // Mods de cada runa/soul core = as linhas do anfitrião ligadas a ela
+    // (o que de facto se aplica a ESTE item); sem ligação, ficam os do JSON.
+    for it in &mut out {
+        let ItemView { sockets, mods, .. } = it;
+        for s in sockets.iter_mut() {
+            let Some(si) = s.item.as_mut() else { continue };
+            let linked: Vec<SocketedMod> = mods
+                .iter()
+                .filter(|m| m.active && m.from_socketed(&si.name))
+                .map(|m| SocketedMod { kind: m.display_kind(), text: m.text.clone() })
+                .collect();
+            if !linked.is_empty() {
+                si.mods = linked;
+            }
         }
     }
     Ok(out)
@@ -376,6 +565,148 @@ mod tests {
         )
         .unwrap();
         c
+    }
+
+    fn insert_item(c: &Connection, game: &str, id: &str, data: &str) {
+        c.execute(
+            "INSERT INTO character_items (game,character,item_id,container,slot,rarity,name,base_type,ilvl,quality,data) \
+             VALUES (?1,'Hero',?2,'equipment','Helm','Rare','X','Y',80,0,?3)",
+            params![game, id, data],
+        )
+        .unwrap();
+    }
+
+    fn insert_line(c: &Connection, game: &str, id: &str, i: i64, kind: &str, text: &str, flags: Option<&str>, link: Option<&str>) {
+        c.execute(
+            "INSERT INTO character_mod_lines (game,character,owner_type,owner_id,line_index,kind,text,template,\"values\",flags,link_ref) \
+             VALUES (?1,'Hero','item',?2,?3,?4,?5,?5,'[]',?6,?7)",
+            params![game, id, i, kind, text, flags, link],
+        )
+        .unwrap();
+    }
+
+    /// Cada tipo de mod chega ao read-model distinguível: bucket da API e
+    /// flags (crafted no PoE1, desecrated no PoE2).
+    #[test]
+    fn items_mod_kinds_from_bucket_and_flags() {
+        let c = conn();
+        insert_item(&c, "poe1", "h1", "{}");
+        let lines: &[(&str, &str, Option<&str>, ModKind)] = &[
+            ("enchant", "E", None, ModKind::Enchant),
+            ("rune", "R", Some("Iron Rune/armour"), ModKind::Rune),
+            ("bonded", "B", Some("Iron Rune/armour"), ModKind::Bonded),
+            ("implicit", "I", None, ModKind::Implicit),
+            ("fractured", "F", None, ModKind::Fractured),
+            ("explicit", "F2", Some(r#"{"fractured":true}"#), ModKind::Fractured),
+            ("explicit", "X", None, ModKind::Explicit),
+            ("crafted", "C", None, ModKind::Crafted),
+            ("explicit", "C2", Some(r#"{"crafted":true}"#), ModKind::Crafted),
+            ("desecrated", "D", None, ModKind::Desecrated),
+            ("explicit", "D2", Some(r#"{"desecrated":true}"#), ModKind::Desecrated),
+            ("explicit", "N", Some(r#"{"crafted":false}"#), ModKind::Explicit),
+            ("utility", "U", None, ModKind::Explicit),
+        ];
+        for (i, (kind, text, extra, _)) in lines.iter().enumerate() {
+            let (flags, link) = match extra {
+                Some(e) if e.starts_with('{') => (Some(*e), None),
+                Some(e) => (None, Some(*e)),
+                None => (None, None),
+            };
+            insert_line(&c, "poe1", "h1", i as i64, kind, text, flags, link);
+        }
+        let items = items(&c, "poe1", "Hero").unwrap();
+        let it = items.iter().find(|i| i.item_id == "h1").unwrap();
+        assert_eq!(it.mods.len(), lines.len());
+        for (m, (_, text, _, want)) in it.mods.iter().zip(lines) {
+            assert_eq!(&m.text, text);
+            assert_eq!(m.display_kind(), *want, "{text}");
+        }
+        assert_eq!(ModKind::Rune.section(), 0);
+        assert_eq!(ModKind::Implicit.section(), 1);
+        assert_eq!(ModKind::Desecrated.section(), 2);
+    }
+
+    /// PoE2: sockets de runa, vazio vs ocupado; os mods da runa são as linhas
+    /// do anfitrião ligadas a ela; um socketedItem sem `socket` é ignorado.
+    #[test]
+    fn items_poe2_rune_sockets() {
+        let c = conn();
+        let data = serde_json::json!({
+            "sockets": [{"group": 0, "type": "rune"}, {"group": 1, "type": "rune"}, {"group": 2, "type": "rune"}],
+            "socketedItems": [
+                {"typeLine": "Granted Skill", "frameTypeId": "Gem"},
+                {"typeLine": "Greater Glacial Rune", "frameType": 5, "socket": 0, "icon": "https://x/rune.png",
+                 "explicitMods": [{"description": "Armour: +18% to [Resistances|Cold Resistance]"}]},
+                {"typeLine": "Soul Core of Tacati", "frameType": 5, "socket": 2,
+                 "explicitMods": ["Armour: +11% to [Chaos|Chaos] Resistance"]}
+            ]
+        });
+        c.execute(
+            "INSERT INTO character_items (game,character,item_id,container,slot,rarity,name,base_type,ilvl,quality,data) \
+             VALUES ('poe2','Hero','h2','equipment','Helm','Rare','X','Y',80,0,?1)",
+            params![data.to_string()],
+        )
+        .unwrap();
+        insert_line(&c, "poe2", "h2", 0, "rune", "+18% to Cold Resistance", None, Some("Greater Glacial Rune/armour"));
+        insert_line(&c, "poe2", "h2", 1, "bonded", "+20 to maximum Life", None, Some("Greater Glacial Rune/armour"));
+        insert_line(&c, "poe2", "h2", 2, "explicit", "+50 to maximum Life", None, None);
+        let items = items(&c, "poe2", "Hero").unwrap();
+        let it = items.iter().find(|i| i.item_id == "h2").unwrap();
+        assert_eq!(it.sockets.len(), 3);
+        assert!(it.sockets.iter().all(|s| s.kind.as_deref() == Some("rune") && s.colour.is_none()));
+        let s0 = it.sockets[0].item.as_ref().unwrap();
+        assert_eq!(s0.name, "Greater Glacial Rune");
+        assert_eq!(s0.kind, "rune");
+        assert_eq!(s0.icon.as_deref(), Some("https://x/rune.png"));
+        assert_eq!(
+            s0.mods,
+            vec![
+                SocketedMod { kind: ModKind::Rune, text: "+18% to Cold Resistance".into() },
+                SocketedMod { kind: ModKind::Bonded, text: "+20 to maximum Life".into() },
+            ]
+        );
+        assert!(it.sockets[1].item.is_none(), "socket vazio");
+        let s2 = it.sockets[2].item.as_ref().unwrap();
+        assert_eq!(s2.kind, "soul_core");
+        // Sem linhas ligadas no anfitrião → mods do próprio item, sem markup.
+        assert_eq!(s2.mods[0].text, "Armour: +11% to Chaos Resistance");
+        assert!(!it.sockets[0].linked_to(&it.sockets[1]), "PoE2 não tem links");
+    }
+
+    /// PoE1: cores e links (grupos) e as gems encaixadas.
+    #[test]
+    fn items_poe1_socket_colours_and_links() {
+        let c = conn();
+        let data = serde_json::json!({
+            "sockets": [
+                {"group": 0, "sColour": "R"}, {"group": 0, "sColour": "G"},
+                {"group": 1, "sColour": "B"}, {"group": 2, "sColour": "A"}
+            ],
+            "socketedItems": [
+                {"typeLine": "Cleave", "frameType": 4, "socket": 0},
+                {"typeLine": "Melee Physical Damage Support", "frameType": 4, "support": true, "socket": 1},
+                {"typeLine": "Hypnotic Eye Jewel", "abyssJewel": true, "frameType": 2, "socket": 3}
+            ]
+        });
+        insert_item(&c, "poe1", "h3", &data.to_string());
+        let items = items(&c, "poe1", "Hero").unwrap();
+        let s = &items.iter().find(|i| i.item_id == "h3").unwrap().sockets;
+        let colours: Vec<_> = s.iter().map(|x| x.colour.clone().unwrap()).collect();
+        assert_eq!(colours, ["R", "G", "B", "A"]);
+        assert!(s[0].linked_to(&s[1]));
+        assert!(!s[1].linked_to(&s[2]));
+        assert_eq!(s[0].item.as_ref().unwrap().kind, "gem");
+        assert_eq!(s[1].item.as_ref().unwrap().kind, "support");
+        assert!(s[2].item.is_none());
+        assert_eq!(s[3].item.as_ref().unwrap().kind, "jewel");
+    }
+
+    /// Item sem sockets (ou sem JSON) → lista vazia, sem rebentar.
+    #[test]
+    fn items_without_sockets() {
+        let c = conn();
+        let it = items(&c, "poe1", "Hero").unwrap();
+        assert!(it.iter().find(|i| i.item_id == "ring1").unwrap().sockets.is_empty());
     }
 
     #[test]

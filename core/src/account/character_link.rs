@@ -1324,7 +1324,7 @@ fn weapon_props(item: &JsonValue) -> Option<JsonValue> {
     (!out.is_empty()).then(|| JsonValue::Object(out))
 }
 
-fn socket_kind(s: &JsonValue) -> &'static str {
+pub(crate) fn socket_kind(s: &JsonValue) -> &'static str {
     if s["frameTypeId"]
         .as_str()
         .map(|f| f.eq_ignore_ascii_case("gem"))
@@ -2540,6 +2540,40 @@ mod tests {
         let l = link_item(&ix, &runed);
         assert_eq!(l[0].link_kind.as_deref(), Some("rune"));
         assert!(l[0].link_detail.as_deref().unwrap().contains("stacked"));
+    }
+
+    // Cada bucket de mods da API dá o seu `kind`; crafted/desecrated em
+    // `explicitMods` chegam como flags (PoE1/PoE2) e não se perdem.
+    #[test]
+    fn link_item_keeps_mod_kinds_and_flags() {
+        let ix = GameIndex::default();
+        let item = json!({
+            "rarity": "Rare", "name": "Z", "baseType": "Iron Gloves",
+            "enchantMods": ["+1 to Level of Socketed Gems"],
+            "implicitMods": ["+10 to Strength"],
+            "fracturedMods": ["+30 to maximum Life"],
+            "craftedMods": ["+15% to Fire Resistance"],
+            "desecratedMods": ["+12 to Dexterity"],
+            "explicitMods": [
+                {"description": "+20 to Intelligence"},
+                {"description": "+9% to Cold Resistance", "flags": {"crafted": true}},
+                {"description": "+11% to Chaos Resistance", "flags": {"desecrated": true}}
+            ],
+            "runeMods": ["+12% to Lightning Resistance", "[ShamanOnlyMods|Bonded]: +20 to maximum Mana"]
+        });
+        let l = link_item(&ix, &item);
+        let kind = |t: &str| l.iter().find(|x| x.text.contains(t)).map(|x| x.kind.clone()).unwrap();
+        assert_eq!(kind("Level of Socketed"), "enchant");
+        assert_eq!(kind("Strength"), "implicit");
+        assert_eq!(kind("maximum Life"), "fractured");
+        assert_eq!(kind("Fire Resistance"), "crafted");
+        assert_eq!(kind("Dexterity"), "desecrated");
+        assert_eq!(kind("Intelligence"), "explicit");
+        assert_eq!(kind("Lightning Resistance"), "rune");
+        assert_eq!(kind("maximum Mana"), "bonded");
+        let flag = |t: &str, f: &str| l.iter().find(|x| x.text.contains(t)).unwrap().flags[f] == json!(true);
+        assert!(flag("Cold Resistance", "crafted"));
+        assert!(flag("Chaos Resistance", "desecrated"));
     }
 
     // Liga as personagens reais do user contra uma BD tipo Admin com stat
