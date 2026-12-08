@@ -64,7 +64,7 @@ pub fn valued_item_card(
         .rounded_xs()
         .border_1()
         .border_color(theme.line_0)
-        .bg(theme.bg_1)
+        .bg(theme.surface_card)
         .w(px(200.0))
         .child(item_icon(
             theme,
@@ -75,7 +75,7 @@ pub fn valued_item_card(
         .child(body);
 
     if item.tooltip.is_some() {
-        card = card.cursor_pointer().hover(|s| s.bg(theme.bg_hover));
+        card = card.cursor_pointer().hover(|s| s.bg(theme.surface_hover));
     }
     if let Some(tip) = item.tooltip.clone() {
         card = card.tooltip(move |window, app| (tip)(window, app));

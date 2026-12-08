@@ -275,7 +275,7 @@ impl Render for Select {
             .rounded_xs()
             .border_1()
             .border_color(if open { th.focus } else { th.line_1 })
-            .bg(th.bg_1)
+            .bg(th.surface_input)
             .font_family(FONT)
             .text_size(px(12.0))
             .cursor_pointer()
@@ -321,8 +321,8 @@ impl Render for Select {
                 .overflow_y_scroll()
                 .rounded_xs()
                 .border_1()
-                .border_color(th.line_1)
-                .bg(th.bg_0)
+                .border_color(th.border_strong)
+                .bg(th.surface_elevated)
                 .occlude()
                 .shadow_md()
                 .flex()
@@ -353,13 +353,13 @@ impl Render for Select {
                             .py_1()
                             .cursor_pointer()
                             .bg(if is_hov {
-                                row_th.bg_hover
+                                row_th.surface_hover
                             } else if is_sel {
                                 row_th.bg_2
                             } else {
                                 row_th.bg_0
                             })
-                            .hover(|s| s.bg(row_th.bg_hover))
+                            .hover(|s| s.bg(row_th.surface_hover))
                             .on_hover(cx.listener(move |this, hovered, _window, cx| {
                                 if this.debug_force_hover {
                                     return;

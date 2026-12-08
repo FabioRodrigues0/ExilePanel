@@ -157,7 +157,7 @@ impl Render for TextEdit {
             .rounded_xs()
             .border_1()
             .border_color(border_color)
-            .bg(th.bg_0)
+            .bg(th.surface_input)
             .font_family(FONT)
             .text_size(px(13.0))
             .cursor_text()

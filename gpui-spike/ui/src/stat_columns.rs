@@ -104,7 +104,7 @@ fn line_el(th: &Theme, id: String, l: &StatLine) -> AnyElement {
     let title = l.title.clone().unwrap_or_else(|| l.label.clone()).to_string();
     el.id(SharedString::from(id))
         .cursor_default()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .tooltip(stat_breakdown_tooltip(th.clone(), title, l.value.to_string(), l.color, l.rows.clone()))
         .into_any_element()
 }
@@ -180,7 +180,7 @@ pub fn stat_headline(th: &Theme, id_prefix: &str, lines: &[StatLine]) -> AnyElem
         row = row.child(
             cell.id(SharedString::from(format!("{id_prefix}-h{i}")))
                 .cursor_default()
-                .hover(|s| s.bg(th.bg_hover))
+                .hover(|s| s.bg(th.surface_hover))
                 .tooltip(stat_breakdown_tooltip(th.clone(), title, l.value.to_string(), l.color, l.rows.clone())),
         );
     }
@@ -274,7 +274,7 @@ pub fn stat_table(th: &Theme, id_prefix: &str, headers: &[(SharedString, Hsla)],
                             .border_color(th.line_1)
                             .id(SharedString::from(format!("{id_prefix}-{i}-{ci}")))
                             .cursor_default()
-                            .hover(|s| s.bg(th.bg_hover))
+                            .hover(|s| s.bg(th.surface_hover))
                             .tooltip(stat_breakdown_tooltip(th.clone(), title, c.to_string(), color, tip.clone())),
                     );
                 }

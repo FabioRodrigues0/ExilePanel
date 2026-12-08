@@ -108,7 +108,7 @@ pub fn valued_item_row(
         );
 
     if item.tooltip.is_some() {
-        row = row.cursor_pointer().hover(|s| s.bg(theme.bg_hover));
+        row = row.cursor_pointer().hover(|s| s.bg(theme.surface_hover));
     }
     if let Some(tip) = item.tooltip.clone() {
         row = row.tooltip(move |window, app| (tip)(window, app));

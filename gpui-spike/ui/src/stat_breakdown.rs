@@ -251,7 +251,7 @@ pub fn stat_breakdown(
         .flex_col()
         .min_w(px(260.0))
         .max_w(px(420.0))
-        .bg(th.bg_2)
+        .bg(th.surface_elevated)
         .border_1()
         .border_color(th.line_2)
         .rounded_sm()

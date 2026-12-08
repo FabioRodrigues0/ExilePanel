@@ -139,7 +139,7 @@ pub fn upgrade_card(theme: &Theme, data: &UpgradeCardData) -> impl IntoElement {
     // Tooltip exige id no InteractiveElement.
     let mut wrap = div().id(data.id.clone());
     if data.tooltip.is_some() {
-        wrap = wrap.cursor_pointer().hover(|s| s.bg(theme.bg_hover));
+        wrap = wrap.cursor_pointer().hover(|s| s.bg(theme.surface_hover));
     }
     if let Some(tip) = data.tooltip.clone() {
         wrap = wrap.tooltip(move |window, app| (tip)(window, app));

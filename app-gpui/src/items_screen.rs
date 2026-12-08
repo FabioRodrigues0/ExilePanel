@@ -582,12 +582,12 @@ pub(crate) fn set_bar(th: &Theme, sets: &[(String, bool)], cx: &mut Context<Exil
                 .id(SharedString::from(format!("set-{name}")))
                 .px_2()
                 .py_0p5()
-                .bg(if is_active { th.bg_2 } else { th.bg_1 })
+                .bg(if is_active { th.surface_card_header } else { th.surface_card })
                 .border_1()
                 .border_color(if is_active { th.focus } else { th.line_1 })
                 .rounded_sm()
                 .cursor_pointer()
-                .hover(|s| s.bg(th.bg_hover))
+                .hover(|s| s.bg(th.surface_hover))
                 .text_color(if is_active { th.c_rare } else { th.ramp_2 })
                 .font_family(FONT)
                 .text_size(px(11.0))
@@ -600,12 +600,12 @@ pub(crate) fn set_bar(th: &Theme, sets: &[(String, bool)], cx: &mut Context<Exil
             .id("set-dup")
             .px_2()
             .py_0p5()
-            .bg(th.bg_2)
+            .bg(th.surface_card_header)
             .border_1()
-            .border_color(th.line_1)
+            .border_color(th.border_subtle)
             .rounded_sm()
             .cursor_pointer()
-            .hover(|s| s.bg(th.bg_hover))
+            .hover(|s| s.bg(th.surface_hover))
             .text_color(th.fg_0)
             .font_family(FONT)
             .text_size(px(11.0))
@@ -628,12 +628,12 @@ fn qstepper(
     div()
         .id(SharedString::from(id))
         .px_1p5()
-        .bg(th.bg_2)
+        .bg(th.surface_card_header)
         .border_1()
-        .border_color(th.line_1)
+        .border_color(th.border_subtle)
         .rounded_xs()
         .cursor_pointer()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .text_color(th.fg_0)
         .font_family(FONT)
         .text_size(px(13.0))
@@ -786,7 +786,7 @@ fn doll_empty(
         .rounded_sm()
         .border_1()
         .border_color(th.line_0)
-        .bg(th.bg_1)
+        .bg(th.surface_card)
         .flex()
         .items_center()
         .justify_center()
@@ -990,9 +990,9 @@ fn item_detail(
         .flex_col()
         .gap_1()
         .p_3()
-        .bg(th.bg_1)
+        .bg(th.surface_card)
         .border_1()
-        .border_color(th.line_1)
+        .border_color(th.border_subtle)
         .rounded_sm();
 
     // Cabeçalho: nome (raridade) + base.
@@ -1370,7 +1370,7 @@ fn render_equipar_tab(
             .px_2()
             .py_1()
             .rounded_xs()
-            .bg(th.bg_1)
+            .bg(th.surface_card)
             .border_1()
             .border_color(th.line_0);
 
@@ -1613,7 +1613,7 @@ fn render_tree_jewels_section(
             .px_2()
             .py_1()
             .rounded_xs()
-            .bg(th.bg_1)
+            .bg(th.surface_card)
             .border_1()
             .border_color(th.line_0);
 
@@ -1704,14 +1704,14 @@ fn render_disponiveis_tab(
                     .cursor_pointer()
                     .px_2()
                     .py_1()
-                    .bg(th.bg_2)
+                    .bg(th.surface_card_header)
                     .border_1()
-                    .border_color(th.line_1)
+                    .border_color(th.border_subtle)
                     .rounded_sm()
                     .text_color(th.fg_0)
                     .font_family(FONT)
                     .text_size(px(11.0))
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .child(ui::t("+ Add item"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.add_item_from_clipboard(cx);
@@ -1748,10 +1748,10 @@ fn render_disponiveis_tab(
             .py_1()
             .rounded_xs()
             .cursor_pointer()
-            .bg(if is_sel { th.bg_2 } else { th.bg_1 })
+            .bg(if is_sel { th.surface_card_header } else { th.surface_card })
             .border_1()
             .border_color(if is_sel { th.focus } else { th.line_0 })
-            .hover(|s| s.bg(th.bg_hover))
+            .hover(|s| s.bg(th.surface_hover))
             .on_mouse_move(cx.listener({
                 let key = contrib_key.clone();
                 move |app, _, _, cx| {
@@ -1886,7 +1886,7 @@ pub fn render(
         .h_full()
         .overflow_y_scroll()
         .border_r_1()
-        .border_color(th.line_1)
+        .border_color(th.border_subtle)
         .font_family(FONT)
         .text_color(th.fg_0)
         .child(
@@ -1932,7 +1932,7 @@ pub fn render(
         .h_full()
         .overflow_y_scroll()
         .border_r_1()
-        .border_color(th.line_1)
+        .border_color(th.border_subtle)
         .font_family(FONT);
 
     // Abas no topo da coluna do meio
@@ -1949,12 +1949,12 @@ pub fn render(
                 .rounded_sm()
                 .border_1()
                 .border_color(if is_active { th.focus } else { th.line_1 })
-                .bg(if is_active { th.bg_2 } else { th.bg_1 })
+                .bg(if is_active { th.surface_card_header } else { th.surface_card })
                 .text_color(if is_active { th.fg_0 } else { th.ramp_2 })
                 .font_family(FONT)
                 .text_size(px(11.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(th.bg_hover))
+                .hover(|s| s.bg(th.surface_hover))
                 .child(SharedString::from(label.to_string()))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.items_subtab = idx_u8;

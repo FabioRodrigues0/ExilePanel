@@ -544,7 +544,7 @@ pub fn delta_sections_block(
             .border_color(theme.line_1)
             .rounded_xs()
             .cursor_pointer()
-            .hover(|st| st.bg(theme.bg_hover))
+            .hover(|st| st.bg(theme.surface_hover))
             .on_click(move |_, w, cx| toggle(id, w, cx))
             .child(
                 div()

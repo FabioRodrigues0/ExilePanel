@@ -164,7 +164,7 @@ impl Theme {
         self.surface_card_header = shade(self.bg_2, 0.03);
         self.surface_hover = shade(self.bg_hover, 0.015);
         self.surface_elevated = shade(self.bg_3, 0.035);
-        self.border_subtle = shade(self.line_0, 0.015);
+        self.border_subtle = self.line_1;
         self.border_strong = self.line_2;
         self.delta_bg = shade(self.bg_0, -0.045);
         self.delta_stripe = alpha(self.fg_0, 0.035);

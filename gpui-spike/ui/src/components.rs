@@ -76,7 +76,7 @@ pub fn button(
         .font_family(FONT)
         .text_size(px(13.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.bg_hover).border_color(theme.line_2))
+        .hover(|s| s.bg(theme.surface_hover).border_color(theme.line_2))
         .child(label.into())
 }
 
@@ -99,7 +99,7 @@ pub fn icon_button(
         .font_family(FONT)
         .text_size(px(13.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.bg_hover).border_color(theme.line_2).text_color(theme.fg_0))
+        .hover(|s| s.bg(theme.surface_hover).border_color(theme.line_2).text_color(theme.fg_0))
         .child(icon.into())
 }
 
@@ -261,7 +261,7 @@ pub fn collapsible(
         .border_color(theme.line_1)
         .rounded_xs()
         .cursor_pointer()
-        .hover(|s| s.bg(theme.bg_hover))
+        .hover(|s| s.bg(theme.surface_hover))
         .child(
             div()
                 .flex()
@@ -338,7 +338,7 @@ pub fn table(
             .border_color(theme.line_0)
             .py_1()
             .px_2()
-            .hover(|s| s.bg(theme.bg_hover));
+            .hover(|s| s.bg(theme.surface_hover));
 
         for cell in row_cells {
             r = r.child(div().flex_1().child(cell));
@@ -353,7 +353,7 @@ pub fn table(
 /// Tooltip visual estilo PoE com moldura de jogo.
 pub fn tooltip(theme: &Theme, text: impl Into<SharedString>) -> impl IntoElement {
     div()
-        .bg(theme.bg_0)
+        .bg(theme.surface_elevated)
         .border_1()
         .border_color(theme.line_2)
         .rounded_xs()
@@ -387,7 +387,7 @@ pub fn text_input(
         .rounded_xs()
         .border_1()
         .border_color(theme.line_1)
-        .bg(theme.bg_0)
+        .bg(theme.surface_input)
         .font_family(FONT)
         .text_size(px(13.0))
         .child(if is_empty {
@@ -413,7 +413,7 @@ pub fn dropdown(
         .rounded_xs()
         .border_1()
         .border_color(theme.line_1)
-        .bg(theme.bg_1)
+        .bg(theme.surface_input)
         .font_family(FONT)
         .text_size(px(12.0))
         .cursor_pointer()
@@ -700,7 +700,7 @@ pub fn stat_row(
         .px_2()
         .py_1()
         .rounded_xs()
-        .hover(|s| s.bg(theme.bg_hover))
+        .hover(|s| s.bg(theme.surface_hover))
         .child(left)
         .child(right)
 }
@@ -788,7 +788,7 @@ pub fn price_row(
         .border_b_1()
         .border_color(theme.line_0)
         .bg(theme.bg_1)
-        .hover(|s| s.bg(theme.bg_hover))
+        .hover(|s| s.bg(theme.surface_hover))
         .child(currency_elem)
         .child(details)
 }
@@ -980,7 +980,7 @@ pub fn sidebar_nav(
                 .font_family(FONT)
                 .text_size(px(13.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.bg_hover).text_color(theme.fg_0))
+                .hover(|s| s.bg(theme.surface_hover).text_color(theme.fg_0))
                 .child(div().w(px(16.0)).child(icon.to_string()))
                 .child(div().child(label.to_string())),
         );

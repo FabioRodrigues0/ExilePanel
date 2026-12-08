@@ -2084,7 +2084,7 @@ impl ExileApp {
                             .text_size(px(11.0))
                             .text_color(th.bad)
                             .cursor_pointer()
-                            .hover(|s| s.bg(th.bg_hover))
+                            .hover(|s| s.bg(th.surface_hover))
                             .on_click(
                                 cx.listener(move |app, _, _, cx| app.delete_build(yes.clone(), cx)),
                             )
@@ -2099,7 +2099,7 @@ impl ExileApp {
                             .text_size(px(11.0))
                             .text_color(th.ramp_2)
                             .cursor_pointer()
-                            .hover(|s| s.bg(th.bg_hover))
+                            .hover(|s| s.bg(th.surface_hover))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.pending_delete = None;
                                 cx.notify();
@@ -2146,7 +2146,7 @@ impl ExileApp {
                     .rounded_sm()
                     .border_b_1()
                     .border_color(th.line_0)
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .child(left)
                     .child(right),
             );
@@ -4306,7 +4306,7 @@ impl ExileApp {
                             .border_b_1()
                             .border_color(th.line_0)
                             .cursor_pointer()
-                            .hover(|s| s.bg(th.bg_hover))
+                            .hover(|s| s.bg(th.surface_hover))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.start_calc(name.clone(), cx);
                                 cx.notify();
@@ -4799,7 +4799,7 @@ impl ExileApp {
                     .border_b_1()
                     .border_color(th.line_0)
                     .cursor_pointer()
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         f(app);
                         app.save_settings();
@@ -4858,7 +4858,7 @@ impl ExileApp {
                             .font_family(FONT)
                             .text_size(px(12.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(th.bg_hover).text_color(th.fg_0))
+                            .hover(|s| s.bg(th.surface_hover).text_color(th.fg_0))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.theme_name = nm.clone();
                                 app.theme = Theme::by_name(&nm);
@@ -4891,7 +4891,7 @@ impl ExileApp {
                     .border_b_1()
                     .border_color(th.line_0)
                     .cursor_pointer()
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         let next = if app.settings.game == "poe1" {
                             "poe2"
@@ -5483,9 +5483,9 @@ impl ExileApp {
                         .max_h(px(420.0))
                         .overflow_hidden()
                         .p_3()
-                        .bg(th.bg_1)
+                        .bg(th.surface_elevated)
                         .border_1()
-                        .border_color(th.line_1)
+                        .border_color(th.border_strong)
                         .rounded_md()
                         .child(
                             div()
@@ -5532,9 +5532,9 @@ impl ExileApp {
                         .top(px(ly))
                         .w(px(220.0))
                         .p_3()
-                        .bg(th.bg_1)
+                        .bg(th.surface_elevated)
                         .border_1()
-                        .border_color(th.line_1)
+                        .border_color(th.border_strong)
                         .rounded_md()
                         .child(
                             div()
@@ -5566,9 +5566,9 @@ impl ExileApp {
                 .max_h(px(460.0))
                 .overflow_hidden()
                 .p_3()
-                .bg(th.bg_1)
+                .bg(th.surface_elevated)
                 .border_1()
-                .border_color(th.line_1)
+                .border_color(th.border_strong)
                 .rounded_md()
                 .child(
                     div()
@@ -5710,9 +5710,9 @@ impl ExileApp {
             .max_h(px(560.0))
             .overflow_hidden()
             .p_3()
-            .bg(th.bg_1)
+            .bg(th.surface_elevated)
             .border_1()
-            .border_color(th.line_1)
+            .border_color(th.border_strong)
             .rounded_md()
             .child(
                 div()
@@ -5834,9 +5834,9 @@ impl ExileApp {
             .top(px(48.0))
             .right(px(8.0))
             .w(px(310.0))
-            .bg(th.bg_1)
+            .bg(th.surface_card)
             .border_1()
-            .border_color(th.line_1)
+            .border_color(th.border_subtle)
             .rounded_md()
             .font_family(FONT)
             .on_scroll_wheel(|_ev, _w, cx| cx.stop_propagation())
@@ -5847,7 +5847,7 @@ impl ExileApp {
                     .px_2()
                     .py_1p5()
                     .cursor_pointer()
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .text_color(if t.unmapped.is_empty() { th.c_rare } else { th.warn })
                     .text_size(px(12.0))
                     .child(header)
@@ -5923,9 +5923,9 @@ impl ExileApp {
             .right(px(8.0))
             .w(px(300.0))
             .max_h(px(360.0))
-            .bg(th.bg_1)
+            .bg(th.surface_card)
             .border_1()
-            .border_color(th.line_1)
+            .border_color(th.border_subtle)
             .rounded_md()
             .child(
                 div()
@@ -5933,7 +5933,7 @@ impl ExileApp {
                     .px_2()
                     .py_1p5()
                     .cursor_pointer()
-                    .hover(|s| s.bg(th.bg_hover))
+                    .hover(|s| s.bg(th.surface_hover))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _ev: &gpui::MouseDownEvent, _w, cx| {
@@ -6024,7 +6024,7 @@ impl ExileApp {
             .flex_col()
             .gap_1()
             .w(px(180.0))
-            .bg(th.bg_0)
+            .bg(th.surface_panel)
             .border_r_1()
             .border_color(th.line_1)
             .p_2()
@@ -6045,7 +6045,7 @@ impl ExileApp {
         let nav_item = |icon: &str, label: &'static str, cx: &mut Context<Self>| {
             let idx = nav_index(label);
             let is_active = idx == active;
-            let bg_color = if is_active { th.bg_2 } else { th.bg_0 };
+            let bg_color = if is_active { th.surface_card_header } else { th.surface_panel };
             let border_color = if is_active { th.focus } else { th.line_0 };
             let text_color = if is_active { th.fg_0 } else { th.ramp_2 };
             div()
@@ -6063,7 +6063,7 @@ impl ExileApp {
                 .font_family(FONT)
                 .text_size(px(13.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(th.bg_hover).text_color(th.fg_0))
+                .hover(|s| s.bg(th.surface_hover).text_color(th.fg_0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_tab = idx;
                     cx.notify();
@@ -6626,8 +6626,8 @@ impl Render for ExileApp {
         div()
             .flex()
             .size_full()
-            // Janela principal opaca (o panel_bg translúcido fica só p/ o overlay).
-            .bg(gpui::Hsla { a: 1.0, ..th.panel_bg })
+            // Janela principal: a camada mais funda (o panel_bg translúcido fica só p/ o overlay).
+            .bg(th.surface_page)
             .font_family(FONT)
             .child(sidebar)
             .child(div().flex_1().overflow_hidden().child(content))
@@ -6656,9 +6656,9 @@ fn overview_skills_card(
         return div()
             .px_3()
             .py_2()
-            .bg(th.bg_1)
+            .bg(th.surface_card)
             .border_1()
-            .border_color(th.line_1)
+            .border_color(th.border_subtle)
             .rounded_sm()
             .text_color(th.ramp_3)
             .font_family(FONT)
@@ -6670,17 +6670,17 @@ fn overview_skills_card(
     let mut list = div()
         .flex()
         .flex_col()
-        .bg(th.bg_1)
+        .bg(th.surface_card)
         .border_1()
-        .border_color(th.line_1)
+        .border_color(th.border_subtle)
         .rounded_sm();
     for (i, s) in skills.into_iter().enumerate() {
         let is_main = Some(s.group) == main_group;
         let group = s.group;
         let (bg, name_color) = if is_main {
-            (th.bg_2, th.c_rare)
+            (th.surface_card_header, th.c_rare)
         } else {
-            (th.bg_1, th.fg_0)
+            (th.surface_card, th.fg_0)
         };
         let mut row = div()
             .id(SharedString::from(format!("ov-skill-{group}")))
@@ -6691,7 +6691,7 @@ fn overview_skills_card(
             .py_1p5()
             .bg(bg)
             .cursor_pointer()
-            .hover(|st| st.bg(th.bg_2))
+            .hover(|st| st.bg(th.surface_hover))
             .on_click({
                 let name = s.name.clone();
                 cx.listener(move |this, _, _, cx| {
@@ -6848,7 +6848,7 @@ fn builds_btn(
         base.text_color(th.fg_0)
             .bg(th.bg_0)
             .cursor_pointer()
-            .hover(|s| s.bg(th.bg_hover))
+            .hover(|s| s.bg(th.surface_hover))
             .on_click(on_click)
             .into_any_element()
     } else {
@@ -6937,7 +6937,7 @@ fn value_box(th: &Theme, value: f64) -> AnyElement {
         .rounded_xs()
         .border_1()
         .border_color(th.line_1)
-        .bg(th.bg_0)
+        .bg(th.surface_input)
         .font_family(FONT)
         .text_size(px(11.0))
         .text_color(th.fg_0)
@@ -6973,7 +6973,7 @@ fn minmax_control(
             .rounded_xs()
             .border_1()
             .border_color(th.line_0)
-            .bg(th.bg_0)
+            .bg(th.surface_input)
             .font_family(FONT)
             .text_size(px(11.0))
             .text_color(th.ramp_3)
@@ -7088,7 +7088,7 @@ fn mod_row(
         .px_2()
         .py_0p5()
         .rounded_xs()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .child(left)
         .child(right)
         .into_any_element()
@@ -7139,7 +7139,7 @@ fn trade_search_button(
         .text_color(th.fg_0)
         .font_family(FONT)
         .cursor_pointer()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .on_click(move |_ev, _window, app| {
             let item = item.clone();
             price.update(app, |pc, cx| pc.start_trade_search(item, cx));
@@ -7466,7 +7466,7 @@ fn toggle_row(
         .py_0p5()
         .rounded_xs()
         .cursor_pointer()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .on_click(move |_ev, _window, app| {
             price.update(app, |pc, cx| f(pc, cx));
         })
@@ -7504,7 +7504,7 @@ fn top_chip(
         .border_color(if on { th.focus } else { th.line_0 })
         .bg(if on { th.bg_2 } else { th.bg_0 })
         .text_color(if on { th.fg_0 } else { th.ramp_3 })
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .on_click(move |_ev, _window, app| {
             price.update(app, |pc, cx| f(pc, cx));
         })
@@ -7721,7 +7721,7 @@ fn mod_group_block(
         .px_2()
         .py_0p5()
         .rounded_xs()
-        .hover(|s| s.bg(th.bg_hover))
+        .hover(|s| s.bg(th.surface_hover))
         .child(cb)
         .child(lines)
         .into_any_element()
@@ -8249,7 +8249,7 @@ fn trade_results(th: &Theme, trade_load: &TradeLoad, gem: bool) -> AnyElement {
                         .font_family(FONT)
                         .text_size(px(11.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(th.bg_hover))
+                        .hover(|s| s.bg(th.surface_hover))
                         .on_click(move |_ev, _window, _app| {
                             let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
                         })

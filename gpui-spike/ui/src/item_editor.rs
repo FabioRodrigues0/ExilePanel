@@ -79,7 +79,7 @@ fn small_btn(theme: &Theme, id: String, label: &'static str, on: impl Fn(&mut Wi
         .border_color(theme.line_1)
         .rounded_xs()
         .cursor_pointer()
-        .hover(|s| s.bg(theme.bg_hover))
+        .hover(|s| s.bg(theme.surface_hover))
         .text_color(theme.fg_0)
         .text_size(px(12.0))
         .child(label)
