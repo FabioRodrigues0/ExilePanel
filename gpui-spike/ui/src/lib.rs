@@ -40,7 +40,7 @@ pub use delta_view::{delta_rows, delta_sections, delta_sections_block, section_o
 pub use item_grid::{valued_item_card, valued_item_grid};
 pub use item_icon::{item_icon, item_icon_url};
 pub use item_colors::ItemColors;
-pub use item_sockets::{item_sockets, SocketSpec, SocketTip, SocketedLine, SocketedSpec};
+pub use item_sockets::{item_sockets, item_sockets_overlay, socket_layout, SocketLayout, SocketSpec, SocketTip, SocketedLine, SocketedSpec};
 pub use item_editor::{item_editor_modal, EditorAffixView, EditorLineView, ItemEditorActions, ItemEditorView, RollView};
 pub use node_power::path_summary_line;
 pub use number_input::{NumberInput, NumberInputEvent};

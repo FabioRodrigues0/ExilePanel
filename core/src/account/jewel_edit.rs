@@ -97,7 +97,8 @@ pub fn list_jewel_sockets(
                     base_type: it.base_type,
                     rarity: it.rarity,
                     icon: it.icon,
-                    mods: it.mods,
+                    // Só para mostrar: sem markup do jogo.
+                    mods: it.mods.iter().map(|m| crate::game_text::plain(m)).collect(),
                     raw,
                 }
             });
@@ -403,7 +404,7 @@ fn mod_texts_from_raw(item: &JsonValue) -> Vec<String> {
                     .map(str::to_string)
             })
         })
-        .flat_map(|m| m.split('\n').map(str::to_string).collect::<Vec<_>>())
+        .flat_map(|m| m.split('\n').map(crate::game_text::plain).collect::<Vec<_>>())
         .filter(|s| !s.is_empty())
         .collect()
 }

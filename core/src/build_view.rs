@@ -284,11 +284,9 @@ pub fn parse_sockets(data: &serde_json::Value) -> Vec<SocketView> {
         // Sem `socket` não está num socket (ex.: skill concedida pela base).
         let Some(idx) = it["socket"].as_u64().map(|x| x as usize) else { continue };
         let Some(slot) = out.get_mut(idx) else { continue };
-        let name = it["typeLine"]
-            .as_str()
-            .or_else(|| it["baseType"].as_str())
-            .unwrap_or_default()
-            .to_string();
+        let name = crate::game_text::plain(
+            it["typeLine"].as_str().or_else(|| it["baseType"].as_str()).unwrap_or_default(),
+        );
         let mut mods = Vec::new();
         for key in ["implicitMods", "explicitMods"] {
             for m in it[key].as_array().into_iter().flatten() {
@@ -296,7 +294,7 @@ pub fn parse_sockets(data: &serde_json::Value) -> Vec<SocketView> {
                 for l in t.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
                     mods.push(SocketedMod {
                         kind: ModKind::Rune,
-                        text: crate::tree_jewels::strip_poe_markup(l),
+                        text: crate::game_text::plain(l),
                     });
                 }
             }
@@ -304,7 +302,11 @@ pub fn parse_sockets(data: &serde_json::Value) -> Vec<SocketView> {
         slot.item = Some(SocketedView {
             name,
             kind: crate::account::character_link::socket_kind(it).to_string(),
-            icon: it["icon"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+            // A arte que o jogo desenha dentro do socket; senão o ícone do item.
+            icon: [&it["socketedIcon"], &it["icon"]]
+                .into_iter()
+                .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
+                .map(str::to_string),
             mods,
         });
     }
@@ -366,7 +368,7 @@ fn parse_props_reqs(data: &str) -> (Vec<PropView>, Vec<ReqView>) {
             .and_then(|x| x.as_array())
             .map(|vs| {
                 vs.iter()
-                    .filter_map(|pair| pair.as_array()?.first()?.as_str().map(String::from))
+                    .filter_map(|pair| pair.as_array()?.first()?.as_str().map(crate::game_text::plain))
                     .collect()
             })
             .unwrap_or_default()
@@ -377,10 +379,17 @@ fn parse_props_reqs(data: &str) -> (Vec<PropView>, Vec<ReqView>) {
         .map(|arr| {
             arr.iter()
                 .filter_map(|p| {
+                    let name = crate::game_text::plain(p.get("name")?.as_str()?);
+                    let values = first_val(p);
+                    // «Recovers {0} Life over {1} Seconds» → frase já com os valores.
+                    let (name, values) = match crate::game_text::fill_placeholders(&name, &values) {
+                        Some(full) => (full, Vec::new()),
+                        None => (name, values),
+                    };
                     Some(PropView {
-                        name: p.get("name")?.as_str()?.to_string(),
+                        name,
                         display_mode: p.get("displayMode").and_then(|x| x.as_i64()).unwrap_or(0),
-                        values: first_val(p),
+                        values,
                     })
                 })
                 .collect()
@@ -393,9 +402,9 @@ fn parse_props_reqs(data: &str) -> (Vec<PropView>, Vec<ReqView>) {
             arr.iter()
                 .filter_map(|p| {
                     Some(ReqView {
-                        name: p.get("name")?.as_str()?.to_string(),
+                        name: crate::game_text::plain(p.get("name")?.as_str()?),
                         value: first_val(p).into_iter().next().unwrap_or_default(),
-                        suffix: p.get("suffix").and_then(|x| x.as_str()).map(String::from),
+                        suffix: p.get("suffix").and_then(|x| x.as_str()).map(crate::game_text::plain),
                     })
                 })
                 .collect()
@@ -699,6 +708,45 @@ mod tests {
         assert_eq!(s[1].item.as_ref().unwrap().kind, "support");
         assert!(s[2].item.is_none());
         assert_eq!(s[3].item.as_ref().unwrap().kind, "jewel");
+    }
+
+    /// Propriedades, requisitos e itens encaixados chegam sem o markup do
+    /// jogo; nomes com `{0}` ficam com os valores lá dentro.
+    #[test]
+    fn items_props_reqs_without_game_markup() {
+        let c = conn();
+        let data = serde_json::json!({
+            "properties": [
+                {"name": "[Talisman]", "values": [], "displayMode": 0},
+                {"name": "[Physical] Damage", "values": [["28-156", 1]], "displayMode": 0},
+                {"name": "[ElementalDamage|Elemental] Damage", "values": [["147-234", 4], ["120-172", 5]], "displayMode": 0},
+                {"name": "[Critical|Critical Hit] Chance", "values": [["8.00%", 0]], "displayMode": 0},
+                {"name": "Recovers {0} Life over {1} Seconds", "values": [["120", 0], ["3", 0]], "displayMode": 3}
+            ],
+            "requirements": [
+                {"name": "Level", "values": [["77", 0]]},
+                {"name": "[Strength|Str]", "values": [["102", 0]]},
+                {"name": "[Intelligence|Int]", "values": [["72", 0]], "suffix": "[Gem|(gem)]"}
+            ],
+            "sockets": [{"group": 0, "type": "rune"}],
+            "socketedItems": [{"typeLine": "[Rune|Iron Rune]", "frameType": 5, "socket": 0}]
+        });
+        insert_item(&c, "poe2", "w1", &data.to_string());
+        let items = items(&c, "poe2", "Hero").unwrap();
+        let it = items.iter().find(|i| i.item_id == "w1").unwrap();
+        let names: Vec<_> = it.properties.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Talisman", "Physical Damage", "Elemental Damage", "Critical Hit Chance", "Recovers 120 Life over 3 Seconds"]
+        );
+        assert_eq!(it.properties[2].values, ["147-234", "120-172"]);
+        assert!(it.properties[4].values.is_empty());
+        let reqs: Vec<_> = it.requirements.iter().map(|r| (r.name.as_str(), r.value.as_str())).collect();
+        assert_eq!(reqs, [("Level", "77"), ("Str", "102"), ("Int", "72")]);
+        assert_eq!(it.requirements[2].suffix.as_deref(), Some("(gem)"));
+        assert_eq!(it.sockets[0].item.as_ref().unwrap().name, "Iron Rune");
+        let no_markup = |t: &str| !t.contains('[') && !t.contains(']');
+        assert!(it.properties.iter().all(|p| no_markup(&p.name) && p.values.iter().all(|v| no_markup(v))));
     }
 
     /// Item sem sockets (ou sem JSON) → lista vazia, sem rebentar.

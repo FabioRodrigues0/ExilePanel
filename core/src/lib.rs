@@ -16,6 +16,7 @@ pub mod cluster_jewels;
 pub mod db;
 pub mod gem_edit;
 pub mod gamedata;
+pub mod game_text;
 pub mod item_edit;
 pub mod logs;
 pub mod passive_path;

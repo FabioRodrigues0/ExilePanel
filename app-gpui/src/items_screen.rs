@@ -426,7 +426,15 @@ impl gpui::Render for ItemTip {
         for p in &props {
             has_meta = true;
             let vcolor = if p.name.eq_ignore_ascii_case("Quality") { self.th.items.mod_explicit.into() } else { gpui::Rgba::from(rgb(white)) };
-            let mut row = div().flex().gap_1().items_baseline().text_size(px(12.0));
+            // Quebra em vez de sair da caixa (valores longos de armas).
+            let mut row = div()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_x_1()
+                .items_baseline()
+                .text_size(px(12.0));
             if p.values.is_empty() {
                 row = row.child(div().text_color(rgb(game::BASE)).child(SharedString::from(p.name.clone())));
             } else {
@@ -534,6 +542,8 @@ impl gpui::Render for ItemTip {
             .flex()
             .flex_col()
             .w(px(ITEM_TIP_W))
+            .flex_none()
+            .overflow_hidden()
             .bg(rgb(game::BG))
             .border_1()
             .border_color(rgb(mix(rc, 0.6)))
@@ -780,18 +790,17 @@ fn doll_item_cell(
     // O callback do `.tooltip()` recebe `&mut gpui::App`, não o ExileApp —
     // lê-se o estado via Entity.
     let host = cx.entity();
-    // Sockets em cima da arte, junto à base (como no jogo); pequenos nas
-    // células pequenas (anéis/amuleto/charms).
-    let sock = if w.min(h) < 60.0 { 7.0 } else { 10.0 };
-    let sockets = item_sockets_el(th, it, &format!("doll-sk-{}", it.item_id), sock, true).map(|s| {
-        div()
-            .absolute()
-            .bottom(px(3.0))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(s)
+    // Sockets grandes por cima da arte, centrados, como no inventário do jogo
+    // (1 centrado, 2 lado a lado, 2×2…), com a arte da runa encaixada.
+    let sockets = (!it.sockets.is_empty()).then(|| {
+        div().absolute().top_0().left_0().child(ui::item_sockets_overlay(
+            th,
+            &format!("doll-sk-{}", it.item_id),
+            &socket_specs(&it.sockets),
+            w,
+            h,
+            true,
+        ))
     });
     let cell = div()
         .id(SharedString::from(format!("doll-{}", it.item_id)))

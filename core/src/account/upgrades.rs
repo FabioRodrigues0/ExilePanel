@@ -363,11 +363,11 @@ pub fn is_upgrade(deltas: &[StatDelta]) -> bool {
 fn json_mod_texts(mods: &[serde_json::Value]) -> Vec<String> {
     mods.iter()
         .filter_map(|v| match v {
-            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::String(s) => Some(crate::game_text::plain(s)),
             serde_json::Value::Object(o) => o
                 .get("description")
                 .and_then(|d| d.as_str())
-                .map(|s| s.to_string()),
+                .map(crate::game_text::plain),
             _ => None,
         })
         .collect()
@@ -680,6 +680,16 @@ pub fn stash_upgrades(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn upgrade_mod_texts_without_game_markup() {
+        let mods = vec![
+            serde_json::json!({"description": "+20% to [Resistances|Cold Resistance]"}),
+            serde_json::json!("Adds 3 to 5 [Physical] Damage"),
+        ];
+        assert_eq!(json_mod_texts(&mods), ["+20% to Cold Resistance", "Adds 3 to 5 Physical Damage"]);
+    }
+
     use super::*;
 
     fn delta(stat: &str, d: f64) -> StatDelta {

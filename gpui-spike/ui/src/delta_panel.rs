@@ -232,8 +232,11 @@ pub fn with_delta_panel(
     let mouse_x = f32::from(window.mouse_position().x);
     let vw = f32::from(window.viewport_size().width);
     let side = delta_side(mouse_x, vw, tip_w, DELTA_PANEL_W);
-    let panel_el = delta_panel(theme, panel);
-    let row = div().flex().items_start().gap(px(DELTA_PANEL_GAP));
+    // Nenhum dos dois encolhe: o tooltip mantém a sua largura e o painel
+    // fica encostado à borda dele, nunca por cima.
+    let panel_el = div().flex_none().child(delta_panel(theme, panel));
+    let tip = div().flex_none().w(px(tip_w)).child(tip);
+    let row = div().flex().flex_none().items_start().gap(px(DELTA_PANEL_GAP));
     match side {
         DeltaSide::Right => row.child(tip).child(panel_el),
         DeltaSide::Left => row.child(panel_el).child(tip),

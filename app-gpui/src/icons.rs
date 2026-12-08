@@ -51,9 +51,12 @@ pub fn resolve(raw: &str) -> Option<String> {
 fn walk_icons(v: &serde_json::Value, out: &mut Vec<String>) {
     match v {
         serde_json::Value::Object(m) => {
-            if let Some(serde_json::Value::String(s)) = m.get("icon") {
-                if let Some(u) = resolve(s) {
-                    out.push(u);
+            // `socketedIcon` = arte da runa/soul core dentro do socket.
+            for key in ["icon", "socketedIcon"] {
+                if let Some(serde_json::Value::String(s)) = m.get(key) {
+                    if let Some(u) = resolve(s) {
+                        out.push(u);
+                    }
                 }
             }
             for (_, x) in m {

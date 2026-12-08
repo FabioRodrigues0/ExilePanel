@@ -5527,7 +5527,7 @@ impl ExileApp {
                                 .text_color(th.fg_0)
                                 .font_family(FONT)
                                 .text_size(px(11.0))
-                                .child(m.clone()),
+                                .child(core::game_text::plain(m)),
                         );
                     }
                     return Some(panel);

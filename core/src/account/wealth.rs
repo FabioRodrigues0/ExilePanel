@@ -393,7 +393,7 @@ fn mod_texts_of(mods: &[serde_json::Value]) -> Vec<String> {
             _ => String::new(),
         };
         for line in text.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
-            out.push(line.to_string());
+            out.push(crate::game_text::plain(line));
         }
     }
     out
