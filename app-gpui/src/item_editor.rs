@@ -46,6 +46,8 @@ pub(crate) struct ItemsExtras {
     pub editor: Option<(ItemEditorView, ItemEditorActions)>,
     pub collapsed: Vec<String>,
     pub sockets: Option<SocketsView>,
+    /// Atributos atuais da personagem (p/ assinalar requisitos em falta).
+    pub attrs: Option<ui::Attributes>,
 }
 
 pub(crate) struct SocketsView {
@@ -450,6 +452,20 @@ impl ExileApp {
             editor,
             collapsed: self.settings.collapsed_delta_sections.clone(),
             sockets,
+            attrs: match &self.calc_load {
+                // Só com os três atributos no resultado: sem eles qualquer
+                // requisito parecia em falta.
+                crate::CalcLoad::Done(r) => {
+                    let stat = |k: &str| r.stats.get(k).map(|s| s.value);
+                    match (stat("Str"), stat("Dex"), stat("Int")) {
+                        (Some(str_), Some(dex), Some(int)) => {
+                            Some(ui::Attributes { level: r.level, str_, dex, int })
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
         }
     }
 }

@@ -1680,6 +1680,7 @@ fn render_disponiveis_tab(
     th: &Theme,
     items: &[ItemView],
     selected: &Option<String>,
+    attrs: Option<ui::Attributes>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     let mut col = div().flex().flex_col().gap_0p5();
@@ -1800,6 +1801,14 @@ fn render_disponiveis_tab(
                 .text_size(px(12.0))
                 .child(SharedString::from(if has_name { base } else { String::new() })),
         );
+        // Requisitos que a personagem ainda não cumpre (nível/atributos).
+        if let Some(have) = &attrs {
+            let unmet = ui::unmet_requirements(
+                it.requirements.iter().map(|r| (r.name.as_str(), r.value.as_str())),
+                have,
+            );
+            row = row.children(ui::req_badge(th, &unmet));
+        }
 
         // Botão apagar (só para items 'user') ou ícone cadeado para 'api'
         if is_user {
@@ -1977,7 +1986,7 @@ pub fn render(
         ));
     } else {
         // ABA "Disponíveis": lista legível do pool (movida daqui)
-        listcol = listcol.child(render_disponiveis_tab(th, &items, &selected, cx));
+        listcol = listcol.child(render_disponiveis_tab(th, &items, &selected, extras.attrs, cx));
     }
 
     // ── Coluna 3: detalhe do item OU painel de upgrades (sem selecção) ─────
