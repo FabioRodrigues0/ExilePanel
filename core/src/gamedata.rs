@@ -1824,6 +1824,7 @@ mod contrib_tests {
             config: vec![],
             notes: vec![],
             flasks: vec![],
+            charm_slots: None,
             ignored: vec![],
             lines_used: 0,
             auto_found: Default::default(),

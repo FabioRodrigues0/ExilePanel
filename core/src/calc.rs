@@ -34,6 +34,8 @@ mod mods;
 pub mod config;
 #[path = "calc_ehp.rs"]
 mod ehp;
+#[path = "calc_charms.rs"]
+pub mod charms;
 use mods::{Cfg, ModDb, GLOBAL};
 
 /// `query_row` com o statement em cache da ligação (`prepare_cached`). O
@@ -533,6 +535,8 @@ pub struct CalcResult {
     // Avisos pra mostrar por cima (ex. ligação antiga sem dados de arma).
     pub notes: Vec<String>,
     pub flasks: Vec<FlaskOut>,
+    /// Charm slots (PoE2): totais, ocupados, vazios e de onde vêm.
+    pub charm_slots: Option<charms::CharmSlotsOut>,
     pub ignored: Vec<Ignored>,
     pub lines_used: usize,
     // Opções automáticas que esta passagem encontrou (pra a 2ª passagem).
@@ -1454,8 +1458,9 @@ fn calculate_with(
     // Ligada antes de existir a coluna `weapon` (2026-10-20).
     let mut stale_weapons = false;
     let mut items: HashMap<String, ItemInfo> = HashMap::new();
-    // Charms equipados e slots de charm das bases (cinto) — EmptyCharms.
-    let (mut charms, mut charm_slots) = (0., 0.);
+    // Charms equipados e slots de charm das bases (coluna `charm_limit`).
+    let mut charms = 0.;
+    let mut charm_base_sources: Vec<charms::CharmSlotSource> = vec![];
     // Defesas dos itens em uso por slot do PoB (CalcDefence `slotCfg`):
     // (slot, [armour, evasion, energy shield, ward]).
     let mut slot_defences: Vec<(&'static str, [f64; 4])> = vec![];
@@ -1513,8 +1518,8 @@ fn calculate_with(
                 if slot == "Flask" && base.contains("Charm") {
                     charms += 1.;
                 }
-                if let Some(n) = base_info(game_db, game, &base).1 {
-                    charm_slots += n;
+                if let Some(n) = base_info(game_db, game, &base).1.filter(|n| *n != 0.) {
+                    charm_base_sources.push(charms::CharmSlotSource { source: label.clone(), value: n });
                 }
             }
             let in_use = container == "equipment"
@@ -2105,19 +2110,32 @@ fn calculate_with(
         }
     }
 
-    // ---- Charms (CalcPerform.lua): EmptyCharms = min(CharmLimit, 6) − charms
-    // em uso (o PoB conta os ativos; aqui os equipados, como o jogo). ----
-    {
-        let limit = db
-            .override_c("CharmLimit", GLOBAL)
-            .unwrap_or(charm_slots + db.sum("BASE", &["CharmLimit"]))
-            .min(6.);
-        db.set_stat("CharmLimit", limit);
-        db.set_stat("EmptyCharms", (limit - charms).max(0.));
+    // ---- Charms (CalcPerform.lua): slots = soma das fontes (bases + mods
+    // `CharmLimit` BASE: cinto, quests, passivas, items), cortada pelo máximo
+    // do jogo (game DB); EmptyCharms = slots − charms equipados (o PoB conta
+    // os ativos; aqui os equipados, como o jogo). ----
+    let charm_slots_out = {
+        let mut sources = std::mem::take(&mut charm_base_sources);
+        sources.extend(
+            db.breakdown(&["CharmLimit"])
+                .into_iter()
+                .filter(|b| b.mod_type == "BASE")
+                .map(|b| charms::CharmSlotSource { source: b.source, value: b.value }),
+        );
+        let over = db.override_c("CharmLimit", GLOBAL);
+        // Sem fontes nem charms (ex. PoE1) não há charm slots: o máximo só se
+        // pede à game DB quando conta.
+        let relevant = charms > 0. || sources.iter().any(|s| s.value != 0.);
+        let max = if relevant { c.k("exilepanelConstants", "CharmSlotsMax") } else { 0. };
+        let out = charms::charm_slots(sources, over, max, charms);
+        db.set_stat("CharmLimit", out.total);
+        db.set_stat("EmptyCharms", out.empty);
+        db.set_stat("CharmsEquipped", out.occupied);
         if charms > 0. {
             db.conditions.insert("UsingCharm".into(), true);
         }
-    }
+        relevant.then_some(out)
+    };
 
     // ---- "X% increased bonuses gained from Equipped Rings and Amulets" ----
     // (CalcPerform.lua: anéis = mods BASE/INC agrupados por parâmetros e
@@ -3606,6 +3624,7 @@ fn calculate_with(
             n
         },
         flasks,
+        charm_slots: charm_slots_out,
         ignored,
         lines_used,
         auto_found,
