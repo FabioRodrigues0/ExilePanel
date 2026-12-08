@@ -558,7 +558,7 @@ pub fn set_passive(
     Ok(())
 }
 
-/// Define a qualidade de um item (limitada ao máximo do jogo; PoE2 1.0: 50%).
+/// Define a qualidade de um item.
 pub fn set_item_quality(
     conn: &Connection,
     game: &str,
@@ -568,7 +568,7 @@ pub fn set_item_quality(
 ) -> Result<(), String> {
     conn.execute(
         "UPDATE character_items SET quality = ?4 WHERE game = ?1 AND character = ?2 AND item_id = ?3",
-        params![game, character, item_id, quality.clamp(0, crate::poe2_1_0_constants::item_quality_cap(game))],
+        params![game, character, item_id, quality.max(0)],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -1161,31 +1161,5 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Lightning Arrow");
         assert_eq!((lvl, qual), (20, 20));
-    }
-
-    #[test]
-    fn item_quality_capped_per_game() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::migrate(&conn).unwrap();
-        for game in ["poe1", "poe2"] {
-            conn.execute(
-                "INSERT INTO character_items (game,character,item_id,container,slot,quality,data) \
-                 VALUES (?1,'Hero','w1','equipment','Weapon',0,'{}')",
-                params![game],
-            )
-            .unwrap();
-            set_item_quality(&conn, game, "Hero", "w1", 80).unwrap();
-        }
-        let q = |game: &str| -> i64 {
-            conn.query_row(
-                "SELECT quality FROM character_items WHERE game=?1 AND item_id='w1'",
-                params![game],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        // PoE2 1.0: limite 50%. PoE1 sem mudança (até 100).
-        assert_eq!(q("poe2"), 50);
-        assert_eq!(q("poe1"), 80);
     }
 }

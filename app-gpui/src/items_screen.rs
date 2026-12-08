@@ -1064,7 +1064,7 @@ fn item_detail(
             th,
             "d-iq+".into(),
             item_id,
-            (q + 1).min(core::poe2_1_0_constants::item_quality_cap(&crate::auth::game())),
+            (q + 1).min(100),
             "+",
         ));
     if let Some(ilvl) = it.ilvl {
