@@ -140,29 +140,32 @@ fn row(cx: &mut Context<ExileApp>, th: &Theme, o: &OptionOut, inputs: &HashMap<S
     let set = is_set(o);
     let auto = !set && !o.auto.is_null();
 
+    // Label numa coluna fixa que nunca passa para baixo do campo: a ajuda (do
+    // PoB) e o motivo do valor automático vão para a tooltip do ícone «i».
     let mut lab = div()
         .flex()
         .items_center()
         .gap_1()
         .w(px(320.0))
         .flex_none()
+        .overflow_hidden()
         .text_color(if set { th.c_rare } else { th.ramp_2 })
         .font_family(FONT)
         .text_size(px(12.0))
-        .child(SharedString::from(label));
+        .child(div().min_w_0().truncate().child(SharedString::from(label)));
+    if let Some(help) = help_text(o, auto) {
+        lab = lab.child(ui::info_tip(format!("cfg-help-{var}"), th, help));
+    }
     if auto {
         lab = lab.child(
             div()
+                .flex_none()
                 .px_1()
                 .rounded_xs()
                 .bg(th.bg_3)
                 .text_color(th.ok)
                 .text_size(px(10.0))
-                .child(SharedString::from(format!(
-                    "{} {}",
-                    ui::t("auto"),
-                    o.auto_reason.as_deref().map(|r| format!("· {}", ui::i18n::tr(r))).unwrap_or_default()
-                ))),
+                .child(ui::t("auto")),
         );
     }
 
@@ -211,24 +214,22 @@ fn row(cx: &mut Context<ExileApp>, th: &Theme, o: &OptionOut, inputs: &HashMap<S
             save(app, v.clone(), None, cx);
         }));
     }
-    if let Some(t) = o.tooltip.clone().filter(|t| !t.is_empty()) {
-        r = r.tooltip(move |_w, app| app.new(|_| TipView(t.clone())).into());
-    }
     Some(r.into_any_element())
 }
 
-struct TipView(String);
-impl gpui::Render for TipView {
-    fn render(&mut self, _w: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(420.0))
-            .p_2()
-            .bg(gpui::black())
-            .text_color(gpui::white())
-            .font_family(FONT)
-            .text_size(px(11.0))
-            .child(SharedString::from(self.0.clone()))
+/// Texto da tooltip do ícone «i»: a ajuda da opção e, se o valor é
+/// automático, de onde vem. `None` = sem ícone.
+fn help_text(o: &OptionOut, auto: bool) -> Option<String> {
+    let mut parts: Vec<String> = vec![];
+    if let Some(t) = o.tooltip.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        parts.push(ui::i18n::tr(t));
     }
+    if auto {
+        if let Some(r) = o.auto_reason.as_deref().filter(|r| !r.is_empty()) {
+            parts.push(ui::tf("Automatic value: {}", &[&ui::i18n::tr(r)]));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 pub fn render(
@@ -309,4 +310,36 @@ pub fn render(
         .child(head)
         .child(body)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(tooltip: Option<&str>, reason: Option<&str>) -> OptionOut {
+        OptionOut {
+            var: Some("x".into()),
+            section: None,
+            kind: Some("count".into()),
+            label: Some("X".into()),
+            tooltip: tooltip.map(String::from),
+            list: JsonValue::Null,
+            value: JsonValue::Null,
+            user: JsonValue::Null,
+            placeholder: JsonValue::Null,
+            shown: true,
+            auto: JsonValue::Null,
+            auto_reason: reason.map(String::from),
+        }
+    }
+
+    #[test]
+    fn help_text_joins_help_and_auto_reason() {
+        assert_eq!(help_text(&opt(None, None), false), None);
+        assert_eq!(help_text(&opt(Some("  "), Some("r")), false), None);
+        assert_eq!(help_text(&opt(Some("Help."), Some("r")), false).as_deref(), Some("Help."));
+        let both = help_text(&opt(Some("Help."), Some("from quests")), true).unwrap();
+        assert!(both.starts_with("Help.\n\n") && both.ends_with("from quests"), "{both}");
+        assert!(help_text(&opt(None, Some("from quests")), true).is_some());
+    }
 }

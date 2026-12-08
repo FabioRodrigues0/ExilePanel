@@ -6,6 +6,7 @@ pub mod delta_panel;
 pub mod delta_view;
 pub mod flash_value;
 pub mod i18n;
+pub mod info_tip;
 pub mod node_power;
 pub mod number_input;
 pub mod option_preview;
@@ -31,6 +32,7 @@ pub use charm_slots::{charm_slots_row, CharmSlotsSpec};
 pub use components::*;
 pub use flash_value::{flash_scope, flash_value};
 pub use i18n::{t, tf};
+pub use info_tip::{info_tip, info_tip_tooltip, INFO_TIP_MAX_W};
 pub use contrib::{ContribEntry, ContribState, contrib_block, format_delta};
 pub use delta_panel::{
     delta_panel, delta_panel_body, delta_side, with_delta_panel, DeltaPanel, DeltaPanelSection,
