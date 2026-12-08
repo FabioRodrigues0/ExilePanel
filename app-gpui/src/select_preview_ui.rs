@@ -300,7 +300,10 @@ impl ExileApp {
                                 natural_max_level: c.natural_max_level,
                             })
                             .ok_or_else(|| ui::t("unknown candidate").to_string())?;
-                        let level = gem_level.min(gem.natural_max_level.max(1));
+                        let level = core::calc::skills::snap_level(
+                            &core::calc::skills::stored_levels(&game_db, &game, &gem.granted_effect_id),
+                            gem_level.min(gem.natural_max_level.max(1)),
+                        );
                         if req_bg.ctx == core::select_preview::PreviewContext::GemAdd {
                             core::gem_edit::preview_add_deltas(
                                 &conn, &game_db, &game, &name, group, &gem, level,

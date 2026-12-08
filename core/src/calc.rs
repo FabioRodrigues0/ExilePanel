@@ -863,17 +863,8 @@ pub fn gem_tip_for(game_db: &rusqlite::Connection, game: &str, name: &str, level
     tip.req_int = req_int;
     tip.description = description.filter(|s| !s.is_empty());
 
-    // Nível efetivo (não passar do máximo guardado).
-    let lv: i64 = game_db
-        .query_row_c(
-            "SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2 AND level <= ?3",
-            (game, &id, level.max(1)),
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or(1)
-        .max(1);
+    // Nível efetivo: o guardado mais próximo por baixo (ver skills::snap_level).
+    let lv = skills::snap_level(&skills::stored_levels(game_db, game, &id), level.max(1));
     tip.req_level = game_db
         .query_row_c(
             "SELECT level_requirement FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2 AND level = ?3",

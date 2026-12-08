@@ -204,7 +204,6 @@ static GEM_INFO: Cache<(String, String), Option<GemInfo>> = std::sync::OnceLock:
 static GEM_LINES: Cache<(String, String, i64, i64), Vec<String>> = std::sync::OnceLock::new();
 static EXTRA_IDS: Cache<(String, String), Option<Vec<String>>> = std::sync::OnceLock::new();
 static VAAL_SECOND: Cache<(String, String), Option<String>> = std::sync::OnceLock::new();
-static GEM_MAX_LEVEL: Cache<(String, String), Option<i64>> = std::sync::OnceLock::new();
 static GEM_BY_NAME: Cache<(String, String), Option<String>> = std::sync::OnceLock::new();
 static SKILL_DEF: Cache<(String, String), Option<std::sync::Arc<JsonValue>>> = std::sync::OnceLock::new();
 static GLOBAL_MAP: Cache<String, std::sync::Arc<HashMap<String, JsonValue>>> = std::sync::OnceLock::new();
@@ -229,9 +228,51 @@ pub(crate) fn clear_static_caches() {
     if let Some(c) = VAAL_SECOND.get() {
         c.lock().unwrap().clear();
     }
-    for c in [&GEM_MAX_LEVEL as &dyn Clearable, &GEM_BY_NAME, &SKILL_DEF, &GLOBAL_MAP] {
+    for c in [&GEM_BY_NAME as &dyn Clearable, &SKILL_DEF, &GLOBAL_MAP, &STORED_LEVELS] {
         c.clear_all();
     }
+}
+
+static STORED_LEVELS: Cache<(String, String), std::sync::Arc<Vec<i64>>> = std::sync::OnceLock::new();
+
+/// Níveis que a game DB tem para o efeito (`gem_levels`), por ordem. Gems
+/// com valores só para alguns níveis (ex. patch notes com "nível 5 e 20")
+/// só têm esses — o app oferece e calcula só com eles.
+pub fn stored_levels(game_db: &Connection, game: &str, id: &str) -> std::sync::Arc<Vec<i64>> {
+    cached(&STORED_LEVELS, (game.to_string(), id.to_string()), || {
+        std::sync::Arc::new(
+            game_db
+                .prepare_cached("SELECT level FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2 ORDER BY level")
+                .and_then(|mut st| st.query_map((game, id), |r| r.get(0))?.collect())
+                .unwrap_or_default(),
+        )
+    })
+}
+
+/// Nível guardado a usar para `requested`: o maior guardado ≤ pedido; abaixo
+/// do primeiro, o primeiro. Sem níveis guardados fica o pedido (mín. 1).
+pub fn snap_level(levels: &[i64], requested: i64) -> i64 {
+    levels
+        .iter()
+        .rev()
+        .find(|l| **l <= requested)
+        .or(levels.first())
+        .copied()
+        .unwrap_or(requested.max(1))
+}
+
+/// Nível guardado seguinte (`up`) ou anterior ao atual; nos extremos fica no
+/// mesmo. Sem níveis guardados anda de 1 em 1 (mín. 1).
+pub fn step_level(levels: &[i64], current: i64, up: bool) -> i64 {
+    if levels.is_empty() {
+        return if up { current + 1 } else { (current - 1).max(1) };
+    }
+    let next = if up {
+        levels.iter().find(|l| **l > current).copied()
+    } else {
+        levels.iter().rev().find(|l| **l < current).copied()
+    };
+    next.unwrap_or_else(|| snap_level(levels, current))
 }
 
 pub(crate) trait Clearable {
@@ -334,15 +375,11 @@ pub(crate) fn gem_lines(game_db: &Connection, game: &str, id: &str, stat_set: i6
 }
 
 fn gem_lines_db(game_db: &Connection, game: &str, id: &str, stat_set: i64, level: i64) -> Vec<String> {
-    let max_lv: Option<i64> = game_db
-        .query_row_c(
-            "SELECT max(level) FROM gem_level_lines WHERE game = ?1 AND granted_effect_id = ?2 AND stat_set = ?3",
-            (game, id, stat_set),
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
-    let lv = max_lv.map_or(level, |m| level.min(m)).max(1);
+    let levels: Vec<i64> = game_db
+        .prepare_cached("SELECT level FROM gem_level_lines WHERE game = ?1 AND granted_effect_id = ?2 AND stat_set = ?3 ORDER BY level")
+        .and_then(|mut st| st.query_map((game, id, stat_set), |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let lv = snap_level(&levels, level);
     game_db
         .query_row_c(
             "SELECT lines FROM gem_level_lines WHERE game = ?1 AND granted_effect_id = ?2 AND stat_set = ?3 AND level = ?4",
@@ -742,11 +779,9 @@ fn level_rows(game_db: &Connection, game: &str, id: &str, level: i64, set_no: i6
 }
 
 fn level_rows_db(game_db: &Connection, game: &str, id: &str, level: i64, set_no: i64) -> Result<LevelRows, String> {
-    // Nível pedido acima do máximo conhecido → o maior que houver.
-    let level: i64 = game_db
-        .query_row_c("SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2 AND level <= ?3", (game, id, level.max(1)), |r| r.get::<_, Option<i64>>(0))
-        .map_err(|e| e.to_string())?
-        .unwrap_or(1);
+    // Nível guardado mais próximo por baixo (acima do máximo → o maior;
+    // abaixo do primeiro guardado → o primeiro).
+    let level = snap_level(&stored_levels(game_db, game, id), level.max(1));
     let (level_req, gem_crit): (f64, Option<f64>) = game_db
         .query_row_c("SELECT level_requirement, crit_chance FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2 AND level = ?3", (game, id, level), |r| {
             Ok((r.get::<_, Option<f64>>(0)?.unwrap_or(1.), r.get(1)?))
@@ -1064,21 +1099,20 @@ pub fn compute(
             }
             // `calcLib.validateGemLevel`: nível limitado aos níveis que a gem
             // tem (as supports do PoE2 só têm 1 — o "+X to Level" não as
-            // muda). Sem efeito = o bónus deixa de se mostrar.
-            let max: Option<i64> = g.id.as_deref().and_then(|id| {
-                cached(&GEM_MAX_LEVEL, (game.to_string(), id.to_string()), || {
-                    game_db
-                        .query_row_c("SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2", (game, id), |r| r.get(0))
-                        .ok()
-                        .flatten()
-                })
-            });
-            if let Some(max) = max.filter(|m| g.level > *m) {
-                let before = g.level - g.level_bonus.iter().map(|c| c.value as i64).sum::<i64>();
-                g.level = max.max(1);
-                if g.level <= before {
-                    g.level_bonus.clear();
+            // muda) e, nas gems com só alguns níveis guardados, ao guardado
+            // mais próximo por baixo. Sem efeito = o bónus deixa de se mostrar.
+            let snapped = g.id.as_deref().map(|id| snap_level(&stored_levels(game_db, game, id), g.level));
+            match snapped {
+                Some(lv) if g.level > lv => {
+                    let before = g.level - g.level_bonus.iter().map(|c| c.value as i64).sum::<i64>();
+                    g.level = lv.max(1);
+                    if g.level <= before {
+                        g.level_bonus.clear();
+                    }
                 }
+                // Abaixo do primeiro nível guardado: usa-se esse.
+                Some(lv) if g.level < lv => g.level = lv,
+                _ => {}
             }
         }
         gems
@@ -1122,11 +1156,7 @@ pub fn compute(
                 continue;
             }
             let name = d.get("name").and_then(|n| n.as_str()).unwrap_or(&is.skill_id).to_string();
-            let max: Option<i64> = game_db
-                .query_row_c("SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2", (game, &is.skill_id), |r| r.get(0))
-                .ok()
-                .flatten();
-            let level = max.map_or(is.level, |m| is.level.min(m)).max(1);
+            let level = snap_level(&stored_levels(game_db, game, &is.skill_id), is.level.max(1));
             gems.push(GemRow {
                 group: next_group,
                 slot: is.slot.clone(),
@@ -1986,13 +2016,7 @@ fn skill(
                 }
             }
         }
-        let max: Option<i64> = game_db
-            .query_row_c("SELECT MAX(level) FROM gem_levels WHERE game = ?1 AND granted_effect_id = ?2", (game, id), |r| r.get(0))
-            .ok()
-            .flatten();
-        if let Some(max) = max.filter(|m| active.level > *m) {
-            active.level = max.max(1);
-        }
+        active.level = snap_level(&stored_levels(game_db, game, id), active.level.max(1));
     }
     let active = &active;
     let main = load_level(game_db, game, d, id, active.level, active.quality, part.set, db.flag("GemlingQuality", GLOBAL))?;
@@ -5211,5 +5235,39 @@ mod tests {
         assert!((m - 0.6).abs() < 1e-9 && (r - 40.).abs() < 1e-9);
         let (m, _) = eff_mult(&db, &c, "Physical", 1000., GLOBAL, &f);
         assert!((m - (1. - 1000. / 11000.)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn levels_snap_and_step_only_through_stored_levels() {
+        let lv = [5, 20];
+        assert_eq!(snap_level(&lv, 1), 5);
+        assert_eq!(snap_level(&lv, 7), 5);
+        assert_eq!(snap_level(&lv, 20), 20);
+        assert_eq!(snap_level(&lv, 25), 20);
+        assert_eq!(step_level(&lv, 5, true), 20);
+        assert_eq!(step_level(&lv, 20, true), 20);
+        assert_eq!(step_level(&lv, 20, false), 5);
+        assert_eq!(step_level(&lv, 5, false), 5);
+        assert_eq!(step_level(&lv, 7, false), 5);
+        // Sem níveis guardados: de 1 em 1.
+        assert_eq!(snap_level(&[], 7), 7);
+        assert_eq!(step_level(&[], 7, true), 8);
+        assert_eq!(step_level(&[], 1, false), 1);
+    }
+
+    #[test]
+    fn rows_and_lines_use_nearest_stored_level() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE gem_levels (game TEXT, granted_effect_id TEXT, level INTEGER, level_requirement INTEGER, crit_chance REAL);
+             CREATE TABLE gem_level_lines (game TEXT, granted_effect_id TEXT, stat_set INTEGER, level INTEGER, lines TEXT);
+             INSERT INTO gem_levels VALUES ('poe2','StoredLv',5,11,NULL), ('poe2','StoredLv',20,60,NULL);
+             INSERT INTO gem_level_lines VALUES ('poe2','StoredLv',1,5,'[\"five\"]'), ('poe2','StoredLv',1,20,'[\"twenty\"]');",
+        )
+        .unwrap();
+        assert_eq!(*stored_levels(&db, "poe2", "StoredLv"), vec![5, 20]);
+        assert_eq!(gem_lines_db(&db, "poe2", "StoredLv", 1, 3), vec!["five".to_string()]);
+        assert_eq!(gem_lines_db(&db, "poe2", "StoredLv", 1, 12), vec!["five".to_string()]);
+        assert_eq!(gem_lines_db(&db, "poe2", "StoredLv", 1, 21), vec!["twenty".to_string()]);
     }
 }

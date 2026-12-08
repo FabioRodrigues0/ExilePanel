@@ -102,6 +102,25 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// Níveis guardados por (jogo, efeito) na game DB — só esses se oferecem.
+    static STORED_LEVELS: std::cell::RefCell<HashMap<(String, String), Arc<Vec<i64>>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Níveis que a game DB tem para o efeito (ver `core::calc::skills::stored_levels`).
+pub(crate) fn stored_levels(game: &str, id: &str) -> Arc<Vec<i64>> {
+    let key = (game.to_string(), id.to_string());
+    if let Some(v) = STORED_LEVELS.with(|c| c.borrow().get(&key).cloned()) {
+        return v;
+    }
+    let v = core::db::open_file(crate::auth::game_db_path())
+        .map(|db| core::calc::skills::stored_levels(&db, game, id))
+        .unwrap_or_default();
+    STORED_LEVELS.with(|c| c.borrow_mut().insert(key, v.clone()));
+    v
+}
+
 impl GemTip {
     /// Como `load`, mas com cache (para hovers desenhados em cada frame).
     fn cached(game: &str, name: &str, level: i64, support: bool) -> Self {
@@ -363,7 +382,8 @@ fn cand_contrib(c: &SupportCandView) -> ui::ContribState {
 
 /// Nível com que uma candidata entra no grupo (igual ao aplicado ao escolher).
 fn cand_level(c: &SupportCandView, main_lvl: i64) -> i64 {
-    main_lvl.min(c.natural_max_level.max(1)).max(1)
+    let levels = stored_levels(&crate::auth::game(), &c.granted_effect_id);
+    core::calc::skills::snap_level(&levels, main_lvl.min(c.natural_max_level.max(1)).max(1))
 }
 
 /// Contribuição da support já escolhida, limitada às primeiras linhas.
@@ -1330,7 +1350,7 @@ pub(crate) fn sync_support_swap_selects(
                         let Some(c) = c else {
                             return;
                         };
-                        let level = main_lvl.min(c.natural_max_level.max(1));
+                        let level = cand_level(&c, main_lvl);
                         let name = c.name.clone();
                         let geid = c.granted_effect_id.clone();
                         let game = crate::auth::game();
@@ -1780,6 +1800,10 @@ pub fn render(
     for (i, g) in groups.iter().enumerate() {
         let Some(main) = g.main() else { continue };
         let (group, pos, lvl, qual) = (main.group, main.position, main.level, main.quality);
+        // Só os níveis que a game DB tem para a gem.
+        let levels = main.granted_effect_id.as_deref().map(|id| stored_levels(game, id)).unwrap_or_default();
+        let (lvl_down, lvl_up) =
+            (core::calc::skills::step_level(&levels, lvl, false), core::calc::skills::step_level(&levels, lvl, true));
         let active_pos = g.active_position;
         let is_sel = selected == Some((group, active_pos));
         // Só supports reais (`support=true`) — nunca outras activas do socket-group.
@@ -1844,7 +1868,7 @@ pub fn render(
                 group,
                 pos,
                 true,
-                (lvl - 1).max(1),
+                lvl_down,
                 "−",
             ))
             .child(
@@ -1862,7 +1886,7 @@ pub fn render(
                 group,
                 pos,
                 true,
-                lvl + 1,
+                lvl_up,
                 "+",
             ))
             .child(div().w(px(10.0)))
