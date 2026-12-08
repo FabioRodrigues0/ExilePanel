@@ -3265,9 +3265,8 @@ fn skill(
         // Hunt (Dash) `total_attack_time_+_ms = 150` → +0,15s ao período.
         // PoE2 1.0: o Total Attack Time passa a Added Attack Time em todas as
         // skills — soma-se ao tempo BASE do ataque e escala com a attack speed
-        // (`poe2_1_0_constants`). O TotalCastTime e o PoE1 ficam como estavam.
-        let added_attack = crate::poe2_1_0_constants::ADDED_ATTACK_TIME_SCALES_WITH_SPEED
-            && game == "poe2"
+        // (patch notes 1.0). O TotalCastTime e o PoE1 ficam como estavam.
+        let added_attack = game == "poe2"
             && cfg.flags & mf::ATTACK != 0;
         let added_time = if added_attack {
             db.sum_c("BASE", &["TotalAttackTime", "AddedAttackTime"], cfg)
@@ -3810,8 +3809,11 @@ fn skill(
                     .flatten();
                 let dur_base = skill_dur
                     .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
-                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
-                    .unwrap_or_else(|| crate::poe2_1_0_constants::ailment_duration_base(ail));
+                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied());
+                let Some(dur_base) = dur_base else {
+                    missing_game_data(&mut notes, &format!("{ail}DurationBase"), ail);
+                    continue;
+                };
                 let (n1, n3) = (format!("Enemy{ail}Duration"), format!("Enemy{type_mod}AilmentDuration"));
                 let mut dur_names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", &n3, "DamagingAilmentDuration"];
                 // Duração = a da skill: os mods de "Duration" também contam.
@@ -3838,11 +3840,10 @@ fn skill(
                 // Com mais stacks é mais provável haver um vindo de crítico.
                 let acrit = 100. * (1. - (1. - crit / 100.).powf(potential.max(1.)));
                 let magnitude = modv(&*db, &["AilmentMagnitude"], dot_cfg);
-                let pct = c
-                    .misc
-                    .get(&format!("{ail}PercentBase"))
-                    .copied()
-                    .unwrap_or(if ail == "Bleed" { crate::poe2_1_0_constants::BLEED_PERCENT_BASE } else { 0.2 });
+                let Some(pct) = c.misc.get(&format!("{ail}PercentBase")).copied() else {
+                    missing_game_data(&mut notes, &format!("{ail}PercentBase"), ail);
+                    continue;
+                };
                 let (fh, fc) = (on_hit * (1. - acrit / 100.), on_crit * acrit / 100.);
                 let base_val = if fh + fc > 0. {
                     (hit_avg * fh + crit_avg * fc) / (fh + fc)
@@ -4056,12 +4057,11 @@ fn skill(
                     .flatten();
                 let dur_base = skill_dur
                     .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
-                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
-                    .unwrap_or(match ail {
-                        "Bleed" => 5.,
-                        "Poison" => 2.,
-                        _ => 4.,
-                    });
+                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied());
+                let Some(dur_base) = dur_base else {
+                    missing_game_data(&mut notes, &format!("{ail}DurationBase"), ail);
+                    continue;
+                };
                 let n1 = format!("Enemy{ail}Duration");
                 let mut dur_names: Vec<&str> =
                     vec![&n1, "EnemyAilmentDuration", "DamagingAilmentDuration"];
@@ -4236,15 +4236,10 @@ fn skill(
                 if chance <= 0. {
                     continue;
                 }
-                let pct_raw = c
-                    .misc
-                    .get(&format!("{ail}PercentBase"))
-                    .copied()
-                    .unwrap_or(match ail {
-                        "Poison" => 0.3,
-                        "Ignite" => 0.9,
-                        _ => 70.,
-                    });
+                let Some(pct_raw) = c.misc.get(&format!("{ail}PercentBase")).copied() else {
+                    missing_game_data(&mut notes, &format!("{ail}PercentBase"), ail);
+                    continue;
+                };
                 let pct = if ail == "Bleed" { pct_raw / 100. } else { pct_raw };
                 let effect = modv(&*db, &["AilmentEffect"], dot_cfg);
                 // CalcOffence (PoE1): ignite — stacks potenciais (aplicados ×
@@ -5078,8 +5073,28 @@ fn round2(v: f64) -> f64 {
     (v * 100.).round() / 100.
 }
 
+/// Valor de jogo que tem de vir da game DB (`game_constants.misc`) e falta:
+/// sem valor inventado — o ailment não é calculado e fica uma nota (uma vez).
+fn missing_game_data(notes: &mut Vec<String>, key: &str, ail: &str) {
+    let msg = format!("The game DB is missing {key} — {ail} not calculated. In the Admin, import the Gems levels and skills again.");
+    if !notes.contains(&msg) {
+        notes.push(msg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::missing_game_data;
+
+    #[test]
+    fn missing_ailment_constant_is_reported_once() {
+        let mut notes = vec![];
+        missing_game_data(&mut notes, "BleedPercentBase", "Bleed");
+        missing_game_data(&mut notes, "BleedPercentBase", "Bleed");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("BleedPercentBase") && notes[0].contains("Bleed not calculated"));
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -19,7 +19,6 @@ pub mod gamedata;
 pub mod item_edit;
 pub mod logs;
 pub mod passive_path;
-pub mod poe2_1_0_constants;
 pub mod pob;
 pub mod radius_transform;
 pub mod tree_scan;
