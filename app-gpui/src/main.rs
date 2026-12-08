@@ -47,7 +47,7 @@ use core::price_check::trade::{
     GemFilterInput, LeagueInfo, PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
 };
 use ui::{
-    components::*, contrib_block, path_summary_line, theme::Theme, ContribEntry, ContribState,
+    components::*, path_summary_line, theme::Theme, ContribEntry, ContribState,
     NumberInput, NumberInputEvent, Select, SelectEvent, SelectOption, TextEdit, TextEditEvent,
     FONT,
 };
@@ -5636,35 +5636,24 @@ impl ExileApp {
                         Self::tree_power_key(false, &[n.pob_id])
                     };
                     let single_state = self.tree_power_state(&single_key);
-                    let single_header = if allocated {
-                        ui::t("Remove only this node:")
-                    } else {
-                        ui::t("Allocate only this node:")
-                    };
-                    panel = panel.child(
-                        div()
-                            .mt_2()
-                            .child(contrib_block(th, single_header, &single_state)),
-                    );
                     let count = pob_ids.len();
-                    if count > 1 {
+                    let path_state = if count > 1 {
                         let path_key = if is_add {
                             Self::tree_power_key(true, &pob_ids)
                         } else {
                             Self::tree_power_key(false, &pob_ids)
                         };
-                        let path_state = self.tree_power_state(&path_key);
-                        let path_header = if allocated {
-                            ui::tf("On click: removes {} nodes:", &[&count])
-                        } else {
-                            ui::tf("On click: allocates the path ({} points):", &[&count])
-                        };
-                        panel = panel.child(
-                            div()
-                                .mt_2()
-                                .child(contrib_block(th, &path_header, &path_state)),
-                        );
-                    }
+                        self.tree_power_state(&path_key)
+                    } else {
+                        ContribState::None
+                    };
+                    panel = panel.child(tree_delta_inset(
+                        th,
+                        allocated,
+                        count,
+                        single_state,
+                        path_state,
+                    ));
                 }
             }
             return Some(panel);
@@ -5701,16 +5690,6 @@ impl ExileApp {
             .as_ref()
             .map(|k| self.tree_power_state(k))
             .unwrap_or(ContribState::None);
-        let single_header = if allocated {
-            ui::t("Remove only this node:")
-        } else {
-            ui::t("Allocate only this node:")
-        };
-        let path_header = if allocated {
-            ui::tf("On click: removes {} nodes (this one + those that depend on it):", &[&count])
-        } else {
-            ui::tf("On click: allocates the path ({} points):", &[&count])
-        };
         let head_delta = match &path_state {
             ContribState::Ready(e) if !e.is_empty() => {
                 let prefer = ["CombinedDPS", "EffectiveDPS", "DPS", "AverageDamage"];
@@ -5728,7 +5707,7 @@ impl ExileApp {
             .left(px(lx))
             .top(px(ly))
             .w(px(300.0))
-            .max_h(px(420.0))
+            .max_h(px(560.0))
             .overflow_hidden()
             .p_3()
             .bg(th.bg_1)
@@ -5802,17 +5781,14 @@ impl ExileApp {
                     .child(s.clone()),
             );
         }
-        panel = panel.child(
-            div()
-                .mt_2()
-                .child(contrib_block(th, single_header, &single_state)),
-        );
+        panel = panel.child(tree_delta_inset(
+            th,
+            allocated,
+            count,
+            single_state,
+            path_state,
+        ));
         if count > 1 {
-            panel = panel.child(
-                div()
-                    .mt_2()
-                    .child(contrib_block(th, &path_header, &path_state)),
-            );
             panel = panel.child(path_summary_line(
                 th,
                 allocated,
@@ -8908,4 +8884,34 @@ fn tree_data_label(d: &core::tree_id_map::NodeInfo) -> String {
         "preview_placed" | "preview_marker" | "preview_known_unplaced" => ui::t("Revealed before release").to_string(),
         other => other.to_string(),
     }
+}
+
+/// Delta de um nó da árvore dentro do tooltip («Este nó» / «Com o caminho
+/// (N pontos)»), com as mesmas linhas do painel de delta dos outros hovers,
+/// numa caixa funda própria para não se misturar com os stats do nó.
+fn tree_delta_inset(
+    th: &Theme,
+    allocated: bool,
+    count: usize,
+    single: ContribState,
+    path: ContribState,
+) -> AnyElement {
+    let header = if allocated { ui::t("If removed:") } else { ui::t("If allocated:") };
+    let path_title = if allocated {
+        ui::tf("With dependents ({} nodes)", &[&count])
+    } else {
+        ui::tf("With the path ({} points)", &[&count])
+    };
+    let panel = ui::DeltaPanel::new(header)
+        .section(Some(ui::t("This node").into()), single)
+        .section(Some(path_title.into()), if count > 1 { path } else { ContribState::None });
+    div()
+        .mt_2()
+        .py_1()
+        .bg(th.delta_bg)
+        .border_1()
+        .border_color(th.border_subtle)
+        .rounded_sm()
+        .child(ui::delta_panel_body(th, &panel))
+        .into_any_element()
 }

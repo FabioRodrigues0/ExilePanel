@@ -194,13 +194,38 @@ fn line_color(th: &Theme, text: &str) -> gpui::Hsla {
     }
 }
 
+/// Largura fixa da caixa da gem (o painel de delta cola-se ao lado).
+const GEM_TIP_W: f32 = 340.0;
+
 impl gpui::Render for GemTip {
-    fn render(&mut self, _w: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        self.element()
+    fn render(&mut self, window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let th = Theme::by_name(&crate::auth::theme_name());
+        ui::with_delta_panel(&th, self.element(), GEM_TIP_W, self.delta_panel().as_ref(), window)
     }
 }
 
 impl GemTip {
+    /// Painel de delta (efeito na skill), separado da caixa da gem.
+    fn delta_panel(&self) -> Option<ui::DeltaPanel> {
+        self.contrib
+            .as_ref()
+            .map(|c| ui::DeltaPanel::single(c.header.clone(), c.state.clone()))
+            .filter(|p| !p.is_empty())
+    }
+
+    /// Caixa da gem + painel de delta, sem depender da posição do rato (para
+    /// previews que já estão ancorados, ex. o menu do Select).
+    fn element_with_panel(&self) -> AnyElement {
+        let th = Theme::by_name(&crate::auth::theme_name());
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.0))
+            .child(self.element())
+            .children(self.delta_panel().map(|p| ui::delta_panel(&th, &p)))
+            .into_any_element()
+    }
+
     fn element(&self) -> AnyElement {
         use gpui::{linear_color_stop, linear_gradient, rgb};
         let th = Theme::by_name(&crate::auth::theme_name());
@@ -334,21 +359,10 @@ impl GemTip {
             }
         }
 
-        // Quanto a support aumenta a skill.
-        if let Some(c) = &self.contrib {
-            body = body.child(sep(gem));
-            body = body.child(
-                div()
-                    .w_full()
-                    .text_left()
-                    .child(ui::contrib_block(&th, &c.header, &c.state)),
-            );
-        }
-
         div()
             .flex()
             .flex_col()
-            .w(px(340.0))
+            .w(px(GEM_TIP_W))
             .bg(rgb(0x0a0a0au32))
             .border_1()
             .border_color(rgb(mix(gem, 0.6)))
@@ -1194,10 +1208,10 @@ fn wire_gem_swap_preview(
                 let tip = cands.iter().find(|c| c.granted_effect_id == option_id).map(|c| {
                     GemTip::cached(&game, &c.name, cand_level(c, main_lvl), true)
                         .with_contrib(Some(GemTipContrib {
-                            header: ui::t("Against the current support:").to_string(),
+                            header: ui::t("If swapped in:").to_string(),
                             state: cand_contrib(c),
                         }))
-                        .element()
+                        .element_with_panel()
                 });
                 let a = host_cb.read(app);
                 let deltas = a.select_preview_element(
@@ -1681,8 +1695,8 @@ fn cand_row(
     let mode = mode.clone();
     let tip_contrib = GemTipContrib {
         header: match &mode {
-            SupportCandMode::Add { .. } => ui::t("Adding it gives the skill:").to_string(),
-            SupportCandMode::Swap { .. } => ui::t("Against the current support:").to_string(),
+            SupportCandMode::Add { .. } => ui::t("If selected:").to_string(),
+            SupportCandMode::Swap { .. } => ui::t("If swapped in:").to_string(),
         },
         state: cand_contrib(c),
     };

@@ -11,7 +11,7 @@ use gpui::{
 };
 use std::collections::HashMap;
 use ui::theme::Theme;
-use ui::contrib::{ContribState, contrib_block};
+use ui::contrib::ContribState;
 use ui::{Select, SelectEvent, SelectOption, FONT};
 
 /// Como filtrar candidatos / ocupante dum select da aba Equipar.
@@ -240,18 +240,16 @@ fn mix(c: u32, f: f32) -> u32 {
 /// da caixa de item do PoE: cabeçalho a gradiente de raridade, texto centrado,
 /// secções separadas por linhas suaves, implícitos em bloco próprio.
 ///
-/// O bloco de contribuição **rele** o `contrib_cache` do `ExileApp` a cada
-/// render (via `cx.observe`) — senão ficava preso em «Contribuição…».
+/// O delta vai num painel próprio colado ao lado (`ui::with_delta_panel`),
+/// não dentro da caixa. O estado é copiado do `contrib_cache` do `ExileApp`
+/// no `observe` (nunca no render) — senão ficava preso em «A calcular…».
 pub(crate) struct ItemTip {
     pub it: ItemView,
-    /// Tema (cores ok/bad iguais às fixas do jogo: 0x5fbf5f / 0xd26b6b).
     pub th: Theme,
-    /// Chave no `contrib_cache` (`item:…` ou `equip:…`). `None` = sem bloco.
-    pub contrib_key: Option<String>,
-    /// Cabeçalho do bloco («Se removeres…» / «Se equipares…»).
+    /// Cabeçalho do painel («Se equipado em Botas:» / «Se removido, perdes:»).
     pub contrib_header: SharedString,
-    /// Host p/ reler o estado quando o cálculo termina.
-    pub host: Option<Entity<ExileApp>>,
+    /// Estado do delta (`None` = sem painel).
+    pub contrib: ContribState,
 }
 
 impl ItemTip {
@@ -264,29 +262,31 @@ impl ItemTip {
         host: Option<Entity<ExileApp>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        if let Some(h) = &host {
-            cx.observe(h, |_, _, cx| cx.notify()).detach();
-        }
-        Self {
-            it,
-            th,
-            contrib_key,
-            contrib_header: contrib_header.into(),
-            host,
-        }
+        let read = |h: &Entity<ExileApp>, key: &str, cx: &gpui::App| {
+            h.read(cx).contrib_state(key).unwrap_or(ContribState::Pending)
+        };
+        let contrib = match (&host, &contrib_key) {
+            (Some(h), Some(key)) => {
+                let key2 = key.clone();
+                cx.observe(h, move |this: &mut Self, h, cx| {
+                    this.contrib = read(&h, &key2, cx);
+                    cx.notify();
+                })
+                .detach();
+                read(h, key, cx)
+            }
+            _ => ContribState::None,
+        };
+        Self { it, th, contrib_header: contrib_header.into(), contrib }
     }
 }
 
+/// Largura fixa da caixa de item (o painel de delta cola-se ao lado).
+const ITEM_TIP_W: f32 = 340.0;
+
 impl gpui::Render for ItemTip {
-    fn render(&mut self, _w: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let it = &self.it;
-        let contrib_state: ContribState = match (&self.host, &self.contrib_key) {
-            (Some(host), Some(key)) => host
-                .read(cx)
-                .contrib_state(key)
-                .unwrap_or(ContribState::Pending),
-            _ => ContribState::None,
-        };
         let rc = rarity_fixed(it.rarity.as_deref());
         let title = rgb(rc);
         let named = it.name.as_deref().is_some_and(|n| !n.is_empty());
@@ -453,26 +453,19 @@ impl gpui::Render for ItemTip {
             );
         }
 
-        // Bloco de contribuição — rele o cache do host (Pending → Ready).
-        if !matches!(contrib_state, ContribState::None) {
-            body = body.child(sep());
-            body = body.child(contrib_block(
-                &self.th,
-                self.contrib_header.as_ref(),
-                &contrib_state,
-            ));
-        }
-
-        div()
+        let tip = div()
             .flex()
             .flex_col()
-            .w(px(340.0))
+            .w(px(ITEM_TIP_W))
             .bg(rgb(game::BG))
             .border_1()
             .border_color(rgb(mix(rc, 0.6)))
             .font_family(FONT)
             .child(header)
             .child(body)
+            .into_any_element();
+        let panel = ui::DeltaPanel::single(self.contrib_header.clone(), self.contrib.clone());
+        ui::with_delta_panel(&self.th, tip, ITEM_TIP_W, Some(&panel), window)
     }
 }
 
@@ -510,6 +503,18 @@ fn slot_label(id: &str) -> &str {
         "Charm" => ui::t("Lesser amulet"),
         "Trinket" => ui::t("Trinket"),
         other => other,
+    }
+}
+
+/// Cabeçalho do painel de delta de um item: «Se removido, perdes:» para um
+/// equipado; «Se equipado em <slot>:» para um do pool.
+fn equip_delta_header(is_equip: bool, slot: &str) -> String {
+    if is_equip {
+        ui::t("If removed, you lose:").to_string()
+    } else if slot.is_empty() {
+        ui::t("If equipped:").to_string()
+    } else {
+        ui::tf("If equipped in {}:", &[&slot_label(slot)])
     }
 }
 
@@ -735,7 +740,7 @@ fn doll_item_cell(
                         tip.clone(),
                         th,
                         contrib_key,
-                        ui::t("If you remove this you lose:"),
+                        ui::t("If removed, you lose:"),
                         host_obs,
                         cx,
                     )
@@ -1732,11 +1737,7 @@ fn render_disponiveis_tab(
         } else {
             format!("equip:{}", iid)
         };
-        let contrib_header: SharedString = if is_equip {
-            ui::t("If you remove this you lose:").into()
-        } else {
-            ui::t("If you equip this:").into()
-        };
+        let contrib_header: SharedString = equip_delta_header(is_equip, &slot).into();
 
         let mut row = div()
             .id(SharedString::from(format!("item-row-{i}")))

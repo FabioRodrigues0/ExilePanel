@@ -713,5 +713,17 @@
  "Allocated passives not on this tree ({})": "Allocated passives not on this tree ({})",
  "Their node has no match on this tree yet: not shown and not counted in the calculation.": "Their node has no match on this tree yet: not shown and not counted in the calculation.",
  "Keystones with official 1.0 text": "Keystones with official 1.0 text",
- "Revealed, not a node of the planner graph": "Revealed, not a node of the planner graph"
+ "Revealed, not a node of the planner graph": "Revealed, not a node of the planner graph",
+ "If removed, you lose:": "If removed, you lose:",
+ "If equipped:": "If equipped:",
+ "If equipped in {}:": "If equipped in {}:",
+ "If selected:": "If selected:",
+ "If swapped in:": "If swapped in:",
+ "If removed:": "If removed:",
+ "If allocated:": "If allocated:",
+ "This node": "This node",
+ "With dependents ({} nodes)": "With dependents ({} nodes)",
+ "With the path ({} points)": "With the path ({} points)",
+ "No changes": "No changes",
+ "+{} more": "+{} more"
 }

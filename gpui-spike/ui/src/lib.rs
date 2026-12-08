@@ -1,6 +1,7 @@
 pub mod bar_chart;
 pub mod components;
 pub mod contrib;
+pub mod delta_panel;
 pub mod delta_view;
 pub mod i18n;
 pub mod node_power;
@@ -25,6 +26,10 @@ pub use bar_chart::{bar_chart, BarDatum};
 pub use components::*;
 pub use i18n::{t, tf};
 pub use contrib::{ContribEntry, ContribState, contrib_block, format_delta};
+pub use delta_panel::{
+    delta_panel, delta_panel_body, delta_side, with_delta_panel, DeltaPanel, DeltaPanelSection,
+    DeltaSide, DELTA_PANEL_W,
+};
 pub use delta_view::{delta_rows, delta_sections, delta_sections_block, section_of, stat_label, DeltaRow, DeltaSection, DeltaSectionKind, SectionToggle};
 pub use item_grid::{valued_item_card, valued_item_grid};
 pub use item_icon::{item_icon, item_icon_url};

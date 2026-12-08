@@ -9,7 +9,8 @@
 
 use gpui::{div, prelude::*, px, IntoElement, SharedString};
 
-use crate::contrib::{ContribEntry, ContribState, contrib_block};
+use crate::contrib::{ContribEntry, ContribState};
+use crate::delta_panel::{delta_panel_body, DeltaPanel};
 use crate::theme::{Theme, FONT};
 
 /// Uma linha da comparação de mods (actual | opção).
@@ -46,8 +47,8 @@ pub fn option_preview(theme: &Theme, data: &OptionPreviewData) -> impl IntoEleme
         .py_1p5()
         .rounded_xs()
         .border_1()
-        .border_color(th.line_1)
-        .bg(th.bg_0)
+        .border_color(th.border_strong)
+        .bg(th.delta_bg)
         .occlude()
         .shadow_md()
         .font_family(FONT);
@@ -60,19 +61,10 @@ pub fn option_preview(theme: &Theme, data: &OptionPreviewData) -> impl IntoEleme
             .child(SharedString::from(data.header.clone())),
     );
 
-    match &data.deltas {
-        ContribState::Pending => {
-            root = root.child(
-                div()
-                    .text_color(th.ramp_3)
-                    .text_size(px(11.5))
-                    .child(SharedString::from(crate::i18n::t("Calculating…"))),
-            );
-        }
-        ContribState::None => {}
-        ContribState::Ready(_) => {
-            root = root.child(contrib_block(&th, crate::i18n::t("Build delta"), &data.deltas));
-        }
+    // Mesmas linhas do painel de delta dos hovers (faixas, % à parte).
+    if !matches!(data.deltas, ContribState::None) {
+        let panel = DeltaPanel::single(crate::i18n::t("Build delta"), data.deltas.clone());
+        root = root.child(div().mx(px(-8.0)).child(delta_panel_body(&th, &panel)));
     }
 
     if !data.mod_rows.is_empty() {

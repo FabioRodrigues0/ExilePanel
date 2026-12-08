@@ -713,5 +713,17 @@
  "Allocated passives not on this tree ({})": "Passivas alocadas que não estão nesta árvore ({})",
  "Their node has no match on this tree yet: not shown and not counted in the calculation.": "O nó ainda não tem par nesta árvore: não aparece e não conta no cálculo.",
  "Keystones with official 1.0 text": "Keystones com texto oficial 1.0",
- "Revealed, not a node of the planner graph": "Revelado, não é um nó do grafo do planner"
+ "Revealed, not a node of the planner graph": "Revelado, não é um nó do grafo do planner",
+ "If removed, you lose:": "Se removido, perdes:",
+ "If equipped:": "Se equipado:",
+ "If equipped in {}:": "Se equipado em {}:",
+ "If selected:": "Se escolhida:",
+ "If swapped in:": "Se trocada por esta:",
+ "If removed:": "Se removido:",
+ "If allocated:": "Se alocado:",
+ "This node": "Este nó",
+ "With dependents ({} nodes)": "Com os dependentes ({} nós)",
+ "With the path ({} points)": "Com o caminho ({} pontos)",
+ "No changes": "Sem alterações",
+ "+{} more": "+{} mais"
 }
