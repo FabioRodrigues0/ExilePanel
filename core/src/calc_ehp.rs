@@ -285,7 +285,7 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
         p(input).or_else(|| p(placeholder))
     };
     let st = |k: &str| stats.get(k).map_or(0., |s| s.value);
-    let misc = |k: &str, d: f64| c.misc.get(k).copied().unwrap_or(d);
+    let misc = |k: &str| c.k("misc", k);
     let category = input.get("enemyDamageType").and_then(|v| v.as_str()).unwrap_or("Average").to_string();
     if category == "DamageOverTime" {
         return;
@@ -303,10 +303,10 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     let level = c.enemy_level.max(1.) as usize;
     let acc_base = c.monster_accuracy.get(level - 1).copied().unwrap_or(0.) + enemy.sum("BASE", &["Accuracy"]);
     let enemy_acc = round(acc_base * modv(enemy, &["Accuracy"]));
-    let evade_cap = db.max_c("EvadeChanceMax", GLOBAL).unwrap_or(misc("EvadeChanceCap", 95.));
+    let evade_cap = db.max_c("EvadeChanceMax", GLOBAL).unwrap_or(misc("EvadeChanceCap"));
     let hit_chance = |ev: f64| -> f64 {
         if enemy_acc < 0. {
-            return 5.;
+            return 100. - misc("EvadeChanceCap");
         }
         // Sem evasão é sempre atingido (evita 0/0 com accuracy 0).
         if ev <= 0. {
@@ -341,7 +341,7 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     } else {
         (0., 0.)
     };
-    let avoid_cap = misc("AvoidChanceCap", 75.);
+    let avoid_cap = misc("AvoidChanceCap");
     let avoid_all = db.sum("BASE", &["AvoidAllDamageFromHitsChance"]).min(avoid_cap);
     let avoid_proj = db.sum("BASE", &["AvoidProjectilesChance"]).min(avoid_cap);
     let not_hit = |ev: f64, proj: bool| 100. - (1. - ev / 100.) * (1. - avoid_all / 100.) * (1. - if proj { avoid_proj } else { 0. } / 100.) * 100.;
@@ -432,16 +432,16 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     }
 
     // ---- Mitigação por tipo ----
-    let dr_max = db.override_c("DamageReductionMax", GLOBAL).unwrap_or(misc("DamageReductionCap", 90.));
+    let dr_max = db.override_c("DamageReductionMax", GLOBAL).unwrap_or(misc("DamageReductionCap"));
     let suppress_chance = if poe2 || enemy.flag("CannotBeSuppressed", GLOBAL) { 0. } else { st("SpellSuppressionChance") };
     let suppress_effect = st("SpellSuppressionEffect");
     let mut e = Ehp {
         poe2,
         dr_max,
-        armour_ratio: misc("ArmourRatio", 5.),
-        max_damage: misc("ehpCalcMaxDamage", 100_000_000.),
-        max_iterations: misc("ehpCalcMaxIterationsToCalc", 50.) as u32,
-        speed_up: misc("ehpCalcSpeedUp", 8.),
+        armour_ratio: misc("ArmourRatio"),
+        max_damage: misc("ehpCalcMaxDamage"),
+        max_iterations: misc("ehpCalcMaxIterationsToCalc") as u32,
+        speed_up: misc("ehpCalcSpeedUp"),
         shift,
         resist_mult: [1.; 5],
         eff_armour: [0.; 5],
@@ -654,7 +654,7 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
             // Hit parte em vários tipos: aproxima por passos até o overkill ~0.
             let mut incoming = part_min;
             let mut prev: Option<f64> = None;
-            for n in 1..=misc("maxHitSmoothingPasses", 8.) as u32 {
+            for n in 1..=misc("maxHitSmoothingPasses") as u32 {
                 let dmg = e.taken_from(incoming, t);
                 let full = Pools { ward, es, mana: mana_unres, life: life_rec };
                 let r = e.reduce(full, dmg);
@@ -702,7 +702,7 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
                 let base = db.sum("BASE", &["BaseSpellBlockChanceMax"]);
                 (if base > 0. { base } else { c.block_max }) + db.sum("BASE", &["SpellBlockChanceMax"])
             })
-            .min(misc("BlockChanceCap", 90.))
+            .min(misc("BlockChanceCap"))
     };
     let (spell_block, spell_proj_block) = if db.flag("SpellBlockChanceIsBlockChance", GLOBAL) {
         (attack_block, proj_block)
@@ -735,7 +735,7 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     let deflect_rating = st("DeflectionRating");
     let deflect_chance = if poe2 && deflect_rating >= 1. {
         let not = enemy_acc / (enemy_acc + deflect_rating * 0.12) * 150. - 50.;
-        (100. - round(not)).clamp(0., misc("DeflectionChanceCap", 95.))
+        (100. - round(not)).clamp(0., misc("DeflectionChanceCap"))
     } else {
         0.
     };
@@ -782,8 +782,12 @@ pub(crate) fn compute(db: &ModDb, stats: &mut HashMap<String, Stat>, x: Inputs) 
     // (`calcs.actionSpeedMod`): abrandamentos (Temporal Chains com cap,
     // Chill, Hinder...) baixam o dano do inimigo por segundo sem mexer no
     // EHP por hit.
-    let (action, action_bd) = action_speed_mod(enemy, misc("TemporalChainsEffectCap", 75.));
-    let base_time = num("enemySpeed").filter(|v| *v > 0.).unwrap_or(700.);
+    let (action, action_bd) = action_speed_mod(enemy, misc("TemporalChainsEffectCap"));
+    // Placeholder da opção "Enemy attack / cast time" (config_options).
+    let base_time = num("enemySpeed").filter(|v| *v > 0.).unwrap_or_else(|| {
+        c.note_missing("config_options.enemySpeed");
+        0.
+    });
     let speed_inc = enemy.sum("INC", &["Speed"]);
     let skill_time = base_time / (1. + speed_inc / 100.) / 1000. / action;
     let survival = total_hits * skill_time;
@@ -832,9 +836,24 @@ mod tests {
         Stat { value: v, breakdown: vec![] }
     }
 
+    // Valores `misc` do PoB1 usados pelo EHP (fixture).
+    const EHP_MISC: &[(&str, f64)] = &[
+        ("ArmourRatio", 5.),
+        ("AvoidChanceCap", 75.),
+        ("BlockChanceCap", 90.),
+        ("DamageReductionCap", 90.),
+        ("DeflectionChanceCap", 95.),
+        ("ehpCalcMaxDamage", 100000000.),
+        ("ehpCalcMaxIterationsToCalc", 50.),
+        ("ehpCalcSpeedUp", 8.),
+        ("EvadeChanceCap", 95.),
+        ("maxHitSmoothingPasses", 8.),
+        ("TemporalChainsEffectCap", 75.),
+    ];
+
     #[test]
     fn max_hit_and_ehp_without_armour() {
-        let c = super::super::constants("poe1");
+        let c = super::super::test_constants("poe1", EHP_MISC);
         let mut stats: HashMap<String, Stat> = HashMap::new();
         stats.insert("Life".into(), stat(1000.));
         stats.insert("FireResist".into(), stat(75.));
@@ -842,14 +861,16 @@ mod tests {
         input.insert("enemyPhysicalDamage".to_string(), JsonValue::from(500.));
         input.insert("enemyFireDamage".to_string(), JsonValue::from(500.));
         let db = ModDb::default();
-        compute(&db, &mut stats, Inputs { poe2: false, c: &c, input: &input, placeholder: &HashMap::new() });
+        let placeholder = HashMap::from([("enemySpeed".to_string(), JsonValue::from(700.))]);
+        compute(&db, &mut stats, Inputs { poe2: false, c: &c, input: &input, placeholder: &placeholder });
+        assert!(c.missing_note().is_none(), "{:?}", c.missing_note());
         let v = |k: &str| stats.get(k).map(|s| s.value).unwrap();
         assert_eq!(v("PhysicalMaximumHitTaken"), 1000.);
         assert_eq!(v("FireMaximumHitTaken"), 4000.);
         assert_eq!(v("ColdMaximumHitTaken"), 1000.);
         // Por hit: 500 físico + 125 fogo = 625 → 1.6 hits × 1000 de dano bruto.
         assert_eq!(v("TotalEHP"), 1600.);
-        // 1.6 hits × 0.7 s (700 ms por omissão).
+        // 1.6 hits × 0.7 s (placeholder da opção: 700 ms).
         assert!((v("EHPSurvivalTime") - 1.12).abs() < 1e-9, "{}", v("EHPSurvivalTime"));
     }
 
@@ -857,7 +878,7 @@ mod tests {
     // sobrevivência sem mexer no EHP por hit; TC tem cap de 75%.
     #[test]
     fn enemy_slow_raises_survival_time_only() {
-        let c = super::super::constants("poe1");
+        let c = super::super::test_constants("poe1", EHP_MISC);
         let run = |tc: f64, other: f64| {
             let mut stats: HashMap<String, Stat> = HashMap::new();
             stats.insert("Life".into(), stat(1000.));

@@ -74,9 +74,12 @@ pub struct Extra {
     pub item_slot: Option<String>,
 }
 
-// Constantes do personagem (Data/Misc.lua `characterConstants` +
-// CalcSetup.lua do PoB de cada jogo). Os valores daqui são o fallback: o que
-// existir na tabela `game_constants` do Admin ganha (`with_game_data`).
+// Constantes de jogo, todas da game DB (tabela `game_constants`): as do PoB
+// (`misc`, `gameConstants`, `characterConstants`, tabelas de monstros) e a
+// linha `exilepanelConstants` (valores que o PoB só tem em código Lua —
+// CalcSetup/CalcPerform —, editada à mão no Admin). Nada de valores de jogo
+// no código: o que faltar fica registado (`missing`) e vira nota no
+// resultado, com 0 no lugar.
 #[derive(Clone)]
 pub struct Constants {
     life_base: f64,
@@ -90,8 +93,7 @@ pub struct Constants {
     accuracy_per_level: f64,
     accuracy_per_dex: f64,
     block_max: f64,
-    // Desarmado: (APS, crit %, físico min, máx) — Data.lua `unarmedWeaponData`
-    // (o máx varia por classe no PoB; aqui o da maioria).
+    // Desarmado: (APS, crit %, físico min, máx) — Data.lua `unarmedWeaponData`.
     unarmed: (f64, f64, f64, f64),
     flags: &'static Flags,
     life_per_level: f64,
@@ -115,6 +117,8 @@ pub struct Constants {
     pub game_k: HashMap<String, f64>,
     // `characterConstants` do PoB (números).
     pub char_k: HashMap<String, f64>,
+    // `exilepanelConstants` (JSON por chave: números e listas de mods).
+    pub ep: HashMap<String, JsonValue>,
     pub pob_flags: HashMap<String, i64>,
     pub max_enemy_level: f64,
     pub tick_rate: f64,
@@ -128,81 +132,107 @@ pub struct Constants {
     pub phys_mode: String,
     // Data/Misc.lua `hollowPalmAddedPhys`: (mín, máx) por nível da gem.
     pub hollow_palm: Vec<(f64, f64)>,
+    // Valores de jogo pedidos e que a game DB não tem ("tabela.chave").
+    missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
+static EMPTY_K: OnceLock<HashMap<String, f64>> = OnceLock::new();
+
+impl Constants {
+    /// Valor de jogo da game DB: `table` (`misc` | `gameConstants` |
+    /// `characterConstants` | `exilepanelConstants`) e, se o PoB não o tiver,
+    /// a linha manual `exilepanelConstants` com a mesma chave.
+    pub fn opt(&self, table: &str, key: &str) -> Option<f64> {
+        let m = match table {
+            "misc" => &self.misc,
+            "gameConstants" => &self.game_k,
+            "characterConstants" => &self.char_k,
+            _ => EMPTY_K.get_or_init(HashMap::new),
+        };
+        m.get(key).copied().or_else(|| self.ep.get(key).and_then(|v| v.as_f64()))
+    }
+
+    /// Como `opt`, mas um valor em falta fica registado (nota no resultado) e
+    /// vale 0 — nunca um valor inventado.
+    pub fn k(&self, table: &str, key: &str) -> f64 {
+        self.opt(table, key).unwrap_or_else(|| {
+            self.note_missing(&format!("{table}.{key}"));
+            0.
+        })
+    }
+
+    /// Valor JSON (listas de mods) da linha `exilepanelConstants`.
+    pub fn ep_json(&self, key: &str) -> Option<&JsonValue> {
+        let v = self.ep.get(key);
+        if v.is_none() {
+            self.note_missing(&format!("exilepanelConstants.{key}"));
+        }
+        v
+    }
+
+    pub fn note_missing(&self, what: &str) {
+        self.missing.borrow_mut().insert(what.to_string());
+    }
+
+    /// Nota com os valores de jogo em falta (vazio = nenhum).
+    pub fn missing_note(&self) -> Option<String> {
+        let m = self.missing.borrow();
+        (!m.is_empty()).then(|| {
+            format!(
+                "The game DB is missing: {} — in the Admin, import the Gems levels and skills again (or add them as manual edits).",
+                m.iter().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })
+    }
+}
+
+/// Testes: constantes com só os valores `misc` dados (fixture, sem BD).
+#[cfg(test)]
+pub(crate) fn test_constants(game: &str, misc: &[(&str, f64)]) -> Constants {
+    let mut c = constants(game);
+    c.misc = misc.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    c
+}
+
+/// Constantes vazias do jogo (só o formato dos ModFlags, que é do PoB e não
+/// valor de jogo); os valores vêm de `with_game_data`.
 pub(crate) fn constants(game: &str) -> Constants {
-    if game == "poe2" {
-        Constants {
-            life_base: 16.,
-            life_per_level: 12.,
-            mana_base: 30.,
-            mana_per_level: 4.,
-            evasion_base: 7.,
-            max_res: 75.,
-            res_penalty: -60.,
-            chaos_penalty: 0.,
-            mana_regen_pct: 4.,    // 240 por minuto
-            es_recharge_pct: 12.5, // 750 por minuto
-            es_recharge_delay: 4.,
-            crit_multi_base: 100., // base_critical_hit_damage_bonus
-            crit_ailment_dot_multi: 0.,
-            accuracy_per_level: 6.,
-            accuracy_per_dex: 6.,
-            block_max: 50.,
-            unarmed: (1.65, 5., 2., 5.),
-            flags: &POE2_FLAGS,
-            monster_evasion: vec![],
-            monster_accuracy: vec![],
-            monster_ailment_threshold: vec![],
-            monster_life: vec![],
-            misc: HashMap::new(),
-            game_k: HashMap::new(),
-            char_k: HashMap::new(),
-            pob_flags: HashMap::new(),
-            max_enemy_level: 85.,
-            tick_rate: 1. / 0.033,
-            from_admin: false,
-            enemy_level: 1.,
-            config_num: HashMap::new(),
-            phys_mode: "AVERAGE".into(),
-            hollow_palm: vec![],
-        }
-    } else {
-        Constants {
-            life_base: 38.,
-            life_per_level: 12.,
-            mana_base: 34.,
-            mana_per_level: 6.,
-            evasion_base: 15.,
-            max_res: 75.,
-            res_penalty: -60.,
-            chaos_penalty: -60.,
-            mana_regen_pct: 1.75,       // 105 por minuto
-            es_recharge_pct: 100. / 3., // 2000 por minuto
-            es_recharge_delay: 2.,
-            crit_multi_base: 50., // base_critical_strike_multiplier 150 − 100
-            crit_ailment_dot_multi: 50.,
-            accuracy_per_level: 2.,
-            accuracy_per_dex: 2.,
-            block_max: 75.,
-            unarmed: (1.2, 0., 2., 6.),
-            flags: &POE1_FLAGS,
-            monster_evasion: vec![],
-            monster_accuracy: vec![],
-            monster_ailment_threshold: vec![],
-            monster_life: vec![],
-            misc: HashMap::new(),
-            game_k: HashMap::new(),
-            char_k: HashMap::new(),
-            pob_flags: HashMap::new(),
-            max_enemy_level: 84.,
-            tick_rate: 1. / 0.033,
-            from_admin: false,
-            enemy_level: 1.,
-            config_num: HashMap::new(),
-            phys_mode: "AVERAGE".into(),
-            hollow_palm: vec![],
-        }
+    Constants {
+        life_base: 0.,
+        mana_regen_pct: 0.,
+        es_recharge_pct: 0.,
+        es_recharge_delay: 0.,
+        crit_multi_base: 0.,
+        crit_ailment_dot_multi: 0.,
+        accuracy_per_level: 0.,
+        accuracy_per_dex: 0.,
+        block_max: 0.,
+        unarmed: (0., 0., 0., 0.),
+        flags: if game == "poe2" { &POE2_FLAGS } else { &POE1_FLAGS },
+        life_per_level: 0.,
+        mana_base: 0.,
+        mana_per_level: 0.,
+        evasion_base: 0.,
+        max_res: 0.,
+        res_penalty: 0.,
+        chaos_penalty: 0.,
+        monster_evasion: vec![],
+        monster_accuracy: vec![],
+        monster_ailment_threshold: vec![],
+        monster_life: vec![],
+        misc: HashMap::new(),
+        game_k: HashMap::new(),
+        char_k: HashMap::new(),
+        ep: HashMap::new(),
+        pob_flags: HashMap::new(),
+        max_enemy_level: 0.,
+        tick_rate: 0.,
+        from_admin: false,
+        enemy_level: 1.,
+        config_num: HashMap::new(),
+        phys_mode: "AVERAGE".into(),
+        hollow_palm: vec![],
+        missing: Default::default(),
     }
 }
 
@@ -271,60 +301,26 @@ fn with_game_data(mut c: Constants, game_db: &Connection, game: &str) -> Constan
             .ok()
             .and_then(|d| serde_json::from_str(&d).ok())
     };
-    if let Some(cc) = get("characterConstants") {
-        let n = |k: &str| cc.get(k).and_then(|v| v.as_f64());
-        c.from_admin = true;
-        if let Some(v) = n("life_per_level") {
-            c.life_per_level = v;
-        }
-        if let Some(v) = n("mana_per_level") {
-            c.mana_per_level = v;
-        }
-        if let Some(v) = n("base_evasion_rating") {
-            c.evasion_base = v;
-        }
-        if let Some(v) = n("base_maximum_all_resistances_%") {
-            c.max_res = v;
-        }
-        if let Some(v) = n("accuracy_rating_per_level") {
-            c.accuracy_per_level = v;
-        }
-        if let Some(v) = n("character_inherent_mana_regeneration_rate_per_minute_%")
-            .or_else(|| n("mana_regeneration_rate_per_minute_%"))
-        {
-            c.mana_regen_pct = v / 60.;
-        }
-        if let Some(v) = n("energy_shield_recharge_rate_per_minute_%") {
-            c.es_recharge_pct = v / 60.;
-        }
-        if let Some(v) = n("base_critical_hit_damage_bonus") {
-            c.crit_multi_base = v;
-        } else if let Some(v) = n("base_critical_strike_multiplier") {
-            c.crit_multi_base = v - 100.;
-        }
-        if let Some(v) = n("critical_ailment_dot_multiplier_+") {
-            c.crit_ailment_dot_multi = v;
-        }
-        if let Some(v) = n("object_inherent_base_maximum_block_%_from_ot").or_else(|| n("maximum_block_%")) {
-            c.block_max = v;
-        }
-    }
     let nums = |v: &JsonValue| -> HashMap<String, f64> {
         v.as_object()
             .map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), x.as_f64()?))).collect())
             .unwrap_or_default()
     };
+    if let Some(cc) = get("characterConstants") {
+        c.from_admin = true;
+        c.char_k = nums(&cc);
+    }
     if let Some(m) = get("misc") {
         c.misc = nums(&m);
-    }
-    if let Some(JsonValue::Array(t)) = get("hollowPalmAddedPhys") {
-        c.hollow_palm = t.iter().map(|r| (r[0].as_f64().unwrap_or(0.), r[1].as_f64().unwrap_or(0.))).collect();
     }
     if let Some(g) = get("gameConstants") {
         c.game_k = nums(&g);
     }
-    if let Some(cc) = get("characterConstants") {
-        c.char_k = nums(&cc);
+    if let Some(JsonValue::Object(o)) = get("exilepanelConstants") {
+        c.ep = o.into_iter().collect();
+    }
+    if let Some(JsonValue::Array(t)) = get("hollowPalmAddedPhys") {
+        c.hollow_palm = t.iter().map(|r| (r[0].as_f64().unwrap_or(0.), r[1].as_f64().unwrap_or(0.))).collect();
     }
     if let Some(JsonValue::Array(t)) = get("monsterAilmentThresholdTable") {
         c.monster_ailment_threshold = t.iter().filter_map(|v| v.as_f64()).collect();
@@ -337,20 +333,47 @@ fn with_game_data(mut c: Constants, game_db: &Connection, game: &str) -> Constan
             c.pob_flags = rows.flatten().map(|(k, n, v)| (format!("{k}:{n}"), v)).collect();
         }
     }
-    if let Some(m) = get("misc") {
-        if let Some(v) = m.get("MaxEnemyLevel").and_then(|v| v.as_f64()) {
-            c.max_enemy_level = v;
-        }
-        if let Some(v) = m.get("ServerTickRate").and_then(|v| v.as_f64()) {
-            c.tick_rate = v;
-        }
-    }
     if let Some(JsonValue::Array(t)) = get("monsterEvasionTable") {
         c.monster_evasion = t.iter().filter_map(|v| v.as_f64()).collect();
     }
     if let Some(JsonValue::Array(t)) = get("monsterAccuracyTable") {
         c.monster_accuracy = t.iter().filter_map(|v| v.as_f64()).collect();
     }
+    // Campos do personagem: do PoB quando existe (characterConstants/misc),
+    // senão da linha manual exilepanelConstants (CalcSetup.lua do PoB).
+    let ch = "characterConstants";
+    let ep = "exilepanelConstants";
+    c.life_base = c.k(ep, "life_base");
+    c.life_per_level = c.k(ch, "life_per_level");
+    c.mana_base = c.k(ep, "mana_base");
+    c.mana_per_level = c.k(ch, "mana_per_level");
+    c.evasion_base = c.k(ch, "base_evasion_rating");
+    c.max_res = c.k(ch, "base_maximum_all_resistances_%");
+    c.res_penalty = c.k(ep, "resistance_penalty");
+    c.chaos_penalty = c.k(ep, "chaos_resistance_penalty");
+    c.mana_regen_pct = c
+        .opt(ch, "character_inherent_mana_regeneration_rate_per_minute_%")
+        .unwrap_or_else(|| c.k(ch, "mana_regeneration_rate_per_minute_%"))
+        / 60.;
+    c.es_recharge_pct = c.k(ch, "energy_shield_recharge_rate_per_minute_%") / 60.;
+    c.es_recharge_delay = c.k("misc", "EnergyShieldRechargeDelay");
+    c.crit_multi_base = c
+        .opt(ch, "base_critical_hit_damage_bonus")
+        .unwrap_or_else(|| c.k(ch, "base_critical_strike_multiplier") - 100.);
+    c.crit_ailment_dot_multi = c.k(ch, "critical_ailment_dot_multiplier_+");
+    c.accuracy_per_level = c.k(ch, "accuracy_rating_per_level");
+    c.accuracy_per_dex = c.k("misc", "AccuracyPerDexBase");
+    c.block_max = c
+        .opt(ch, "object_inherent_base_maximum_block_%_from_ot")
+        .unwrap_or_else(|| c.k(ch, "maximum_block_%"));
+    c.unarmed = (
+        c.k(ep, "unarmed_attack_rate"),
+        c.k(ch, "unarmed_base_critical_strike_chance") / 100.,
+        c.k(ep, "unarmed_physical_min"),
+        c.k(ep, "unarmed_physical_max"),
+    );
+    c.max_enemy_level = c.k("misc", "MaxEnemyLevel");
+    c.tick_rate = c.k("misc", "ServerTickRate");
     c
 }
 
@@ -2307,9 +2330,9 @@ fn calculate_with(
             (area / std::f64::consts::PI).sqrt().floor()
         };
         let dist = db.sum("BASE", &["Multiplier:enemyDistance"]).max(0.);
-        let presence = radius(&db, "Presence", c.char_k.get("base_presence_radius").copied().unwrap_or(40.));
-        let surrounded = radius(&db, "Surrounded", c.misc.get("SurroundedRadiusBase").copied().unwrap_or(30.));
-        let min = (c.game_k.get("BaseRequiredEnemiesToBeConsideredSurrounded").copied().unwrap_or(5.) + db.sum("BASE", &["SurroundedMinimum"])).max(1.);
+        let presence = radius(&db, "Presence", c.k("characterConstants", "base_presence_radius"));
+        let surrounded = radius(&db, "Surrounded", c.k("misc", "SurroundedRadiusBase"));
+        let min = (c.k("gameConstants", "BaseRequiredEnemiesToBeConsideredSurrounded") + db.sum("BASE", &["SurroundedMinimum"])).max(1.);
         db.conditions.insert("EnemyInPresence".into(), presence >= dist);
         if min == 1. && surrounded >= dist {
             db.conditions.insert("Surrounded".into(), true);
@@ -2319,28 +2342,30 @@ fn calculate_with(
     // X" no cinto concede os efeitos dessa legacy, × (1 + duplicados ×
     // MagesLegacyEffect). Ex. Legacy of Silver = +30% Speed (cast/ataque).
     if db.flag("MagebloodEquipped", GLOBAL) {
-        #[allow(clippy::type_complexity)]
-        const LEGACIES: &[(&str, &[(&str, &str, f64)])] = &[
-            ("LegacyOfAmethyst", &[("ChaosResist", "BASE", 45.)]),
-            ("LegacyOfBasalt", &[("Armour", "INC", 150.)]),
-            ("LegacyOfBismuth", &[("ElementalResist", "BASE", 45.)]),
-            ("LegacyOfDiamond", &[("CritChance", "INC", 75.)]),
-            ("LegacyOfGold", &[("LootRarity", "INC", 45.)]),
-            ("LegacyOfGranite", &[("Armour", "BASE", 2000.)]),
-            ("LegacyOfJade", &[("Evasion", "BASE", 2000.)]),
-            ("LegacyOfQuicksilver", &[("MovementSpeed", "INC", 30.)]),
-            ("LegacyOfRuby", &[("FireResist", "BASE", 60.), ("FireResistMax", "BASE", 5.)]),
-            ("LegacyOfSapphire", &[("ColdResist", "BASE", 60.), ("ColdResistMax", "BASE", 5.)]),
-            ("LegacyOfSilver", &[("Speed", "INC", 30.), ("WarcrySpeed", "INC", 30.), ("TotemPlacementSpeed", "INC", 30.)]),
-            ("LegacyOfStibnite", &[("Evasion", "INC", 150.)]),
-            ("LegacyOfSulphur", &[("Damage", "INC", 60.)]),
-            ("LegacyOfTopaz", &[("LightningResist", "BASE", 60.), ("LightningResistMax", "BASE", 5.)]),
-        ];
-        let present: Vec<(&[(&str, &str, f64)], f64)> = LEGACIES
+        // Efeitos por legacy: valores de jogo (game DB, `exilepanelConstants.magesLegacies`:
+        // {legacy: [[stat, tipo, valor], ...]}).
+        let legacies: Vec<(String, Vec<(String, String, f64)>)> = c
+            .ep_json("magesLegacies")
+            .and_then(|v| v.as_object())
+            .map(|o| {
+                o.iter()
+                    .map(|(name, eff)| {
+                        let eff = eff
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string(), e[2].as_f64()?)))
+                            .collect();
+                        (name.clone(), eff)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let present: Vec<(&[(String, String, f64)], f64)> = legacies
             .iter()
             .filter_map(|(name, eff)| {
                 let stacks = db.sum("BASE", &[name]);
-                (stacks > 0.).then_some((*eff, stacks))
+                (stacks > 0.).then_some((eff.as_slice(), stacks))
             })
             .collect();
         if !present.is_empty() {
@@ -2396,7 +2421,7 @@ fn calculate_with(
         db.add_tagged(
             "AilmentMagnitude",
             "MORE",
-            100.,
+            c.k("exilepanelConstants", "bleed_moving_magnitude_more"),
             "Base",
             0,
             c.pob_flags.get("KeywordFlag:Bleed").copied().unwrap_or(0),
@@ -2407,27 +2432,29 @@ fn calculate_with(
             ],
         );
         if str_life {
-            let per = if db.flag("HalvesLifeFromStrength", GLOBAL) { 1. } else { 2. };
+            let per = c.k("exilepanelConstants", "life_per_strength") / if db.flag("HalvesLifeFromStrength", GLOBAL) { 2. } else { 1. };
             db.add("Life", "BASE", str_ * per * inherent, "Strength");
         }
         if int_mana {
-            db.add("Mana", "BASE", int * 2. * inherent, "Intelligence");
+            db.add("Mana", "BASE", int * c.k("exilepanelConstants", "mana_per_intelligence") * inherent, "Intelligence");
         }
     } else {
+        // Atributos por ponto de bónus (CalcPerform.lua do PoB1).
+        let per = |k: &str| c.k("exilepanelConstants", k);
         if str_phys {
-            db.add_full("PhysicalDamage", "INC", (str_ / 5.).floor(), "Strength", mf::MELEE, 0, 0);
+            db.add_full("PhysicalDamage", "INC", (str_ / per("strength_per_melee_physical_damage_inc")).floor(), "Strength", mf::MELEE, 0, 0);
         }
         if str_life {
-            db.add("Life", "BASE", (str_ / 2.).floor(), "Strength");
+            db.add("Life", "BASE", (str_ / per("strength_per_life")).floor(), "Strength");
         }
         if int_mana {
-            db.add("Mana", "BASE", (int / 2.).floor(), "Intelligence");
+            db.add("Mana", "BASE", (int / per("intelligence_per_mana")).floor(), "Intelligence");
         }
         if dex_eva {
-            db.add("Evasion", "INC", (dex / 5.).floor(), "Dexterity");
+            db.add("Evasion", "INC", (dex / per("dexterity_per_evasion_inc")).floor(), "Dexterity");
         }
         if int_es {
-            db.add("EnergyShield", "INC", (int / 10.).floor(), "Intelligence");
+            db.add("EnergyShield", "INC", (int / per("intelligence_per_energy_shield_inc")).floor(), "Intelligence");
         }
     }
 
@@ -2449,7 +2476,7 @@ fn calculate_with(
             .collect();
         let has = |t: &str| types.iter().any(|x| x.contains(&format!("\"{t}\"")));
         if let Some(form) = ["Bear", "Wolf", "Wyvern"].into_iter().find(|f| has(f)) {
-            add_form_mods(&mut db, form);
+            add_form_mods(&mut db, form, &c);
         }
     }
 
@@ -2469,7 +2496,7 @@ fn calculate_with(
             .ok()
             .flatten()
             .unwrap_or(false);
-        let base = c.char_k.get("base_number_of_totems_allowed").copied().unwrap_or(1.);
+        let base = c.k("characterConstants", "base_number_of_totems_allowed");
         let limit = (base + db.sum("BASE", &["ActiveTotemLimit", "ActiveBallistaLimit"]))
             * if doubled { 2. } else { 1. };
         db.multipliers.insert("TotemsSummoned".into(), limit);
@@ -2483,7 +2510,7 @@ fn calculate_with(
     // (Condition:Use*Charges + override) entre mín. e máx. → Multiplier:*Charge
     // pros "per Power Charge". PoE1 tem ainda os efeitos base (CalcSetup.lua).
     {
-        let k = |n: &str| c.char_k.get(n).copied().unwrap_or(3.);
+        let k = |n: &str| c.k("characterConstants", n);
         let mut counts = HashMap::new();
         for ch in ["Power", "Frenzy", "Endurance"] {
             let max_n = format!("{ch}ChargesMax");
@@ -2540,7 +2567,7 @@ fn calculate_with(
     // Aqui ainda sem os buffs das skills (as defesas abaixo já leem o Rage);
     // `rage` volta a correr depois deles em `combat_buffs`, como o
     // `doActorMisc` do PoB (ex. Berserk: `RageEffect` INC).
-    db.set_stat("BaseMaximumRage", c.game_k.get("BaseMaximumRage").copied().unwrap_or(30.));
+    db.set_stat("BaseMaximumRage", c.k("gameConstants", "BaseMaximumRage"));
     if let Some((stacks, max, _)) = rage(&mut db) {
         stats.insert("Rage".into(), Stat { value: stacks, breakdown: vec![Contribution { source: format!("Configuration (max. {max})"), mod_type: "BASE".into(), value: stacks }] });
     }
@@ -2707,7 +2734,7 @@ fn calculate_with(
         }
         let n: Vec<&str> = names.iter().map(String::as_str).collect();
         let mn: Vec<&str> = max_names.iter().map(String::as_str).collect();
-        let max = db.sum("BASE", &mn).min(90.);
+        let max = db.sum("BASE", &mn).min(c.k("misc", "MaxResistCap"));
         let total = db.sum("BASE", &n);
         stats.insert(
             format!("{res}Resist"),
@@ -2811,7 +2838,7 @@ fn calculate_with(
         .sum();
     let block_base = shield_block + db.sum("BASE", &["BlockChance"]);
     if block_base > 0. {
-        let block_max = (c.block_max + db.sum("BASE", &["BlockChanceMax"])).min(90.);
+        let block_max = (c.block_max + db.sum("BASE", &["BlockChanceMax"])).min(c.k("misc", "BlockChanceCap"));
         let total = (block_base
             * (1. + db.sum("INC", &["BlockChance"]) / 100.)
             * db.more_c(&["BlockChance"], GLOBAL))
@@ -2934,9 +2961,9 @@ fn calculate_with(
         let max_n = format!("{ch}ChargesMax");
         let max = db
             .override_c(&max_n, GLOBAL)
-            .unwrap_or(3. + db.sum("BASE", &[&max_n]))
+            .unwrap_or(c.k("characterConstants", &format!("max_{}_charges", ch.to_lowercase())) + db.sum("BASE", &[&max_n]))
             .max(0.);
-        let mut bd = vec![base_line("Base", 3.)];
+        let mut bd = vec![base_line("Base", c.k("characterConstants", &format!("max_{}_charges", ch.to_lowercase())))];
         bd.extend(db.breakdown(&[&max_n]));
         put_val(&mut stats, &max_n, max, bd);
         let min_n = format!("{ch}ChargesMin");
@@ -3517,7 +3544,7 @@ fn calculate_with(
             stats.insert(format!("{p}Reserved"), Stat { value: reserved.min(max), breakdown: std::mem::take(&mut by[i]) });
             stats.insert(format!("{p}Unreserved"), Stat { value: max - reserved, breakdown: vec![] });
             let low = db.sum("BASE", &[&format!("Low{p}Percentage")]);
-            let low = if low > 0. { low } else { c.misc.get("LowPoolThreshold").copied().unwrap_or(0.35) };
+            let low = if low > 0. { low } else { c.k("misc", "LowPoolThreshold") };
             if *p == "Life" && (max - reserved) / max <= low {
                 low_life = Some(format!("reserved life {}% (≥ {}%)", round1(reserved / max * 100.), round1((1. - low) * 100.)));
             }
@@ -3570,8 +3597,9 @@ fn calculate_with(
                 n.push("The game DB doesn't have the Configuration options yet — in the Admin, import the Gems levels and skills again.".into());
             }
             if !c.from_admin {
-                n.push("The game DB doesn't have the game constants yet (monster evasion, etc.) — in the Admin, import the Gems levels and skills again. Using built-in values.".into());
+                n.push("The game DB doesn't have the game constants yet (monster evasion, etc.) — in the Admin, import the Gems levels and skills again.".into());
             }
+            n.extend(c.missing_note());
             if stale_weapons {
                 n.insert(0, "Weapon/shield/flask data missing (old link) — click \"Religar\" in the Characters tab.".into());
             }
@@ -3638,17 +3666,19 @@ pub(crate) fn rage(db: &mut ModDb) -> Option<(f64, f64, f64)> {
 // Buffs de combate (CalcPerform.lua `doActorMisc`; Arcane Surge no PoE2 em
 // CalcDefence): a Configuração / mods ligam Condition:X e aqui entra o efeito.
 // Corre depois dos buffs das skills (calc_skills::compute).
-pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
+pub(crate) fn combat_buffs(db: &mut ModDb, game: &str, c: &Constants) {
     let poe1 = game == "poe1";
+    // Efeitos base dos buffs: valores de jogo (game DB, exilepanelConstants).
+    let k = |key: &str| c.k("exilepanelConstants", key);
     let self_inc = |db: &ModDb, extra: &[&str]| {
         let mut n = vec!["BuffEffectOnSelf"];
         n.extend_from_slice(extra);
         db.sum("INC", &n) / 100.
     };
     if db.condition("Onslaught", GLOBAL) {
-        let base = if poe1 { 20. } else { 10. };
+        let base = k("onslaught_effect");
         let effect = (base * (1. + self_inc(db, &["OnslaughtEffect"]))).floor();
-        let speed = if poe1 { effect } else { 2. * effect };
+        let speed = k("onslaught_speed_per_effect") * effect;
         db.add_full("Speed", "INC", speed, "Onslaught", mf::ATTACK, 0, 0);
         db.add_full("Speed", "INC", speed, "Onslaught", mf::CAST, 0, 0);
         if !poe1 {
@@ -3660,13 +3690,14 @@ pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
         db.conditions.insert("AffectedByArcaneSurge".into(), true);
         let effect = 1. + self_inc(db, &["ArcaneSurgeEffect"]);
         let regen = db.max_c("ArcaneSurgeManaRegen", GLOBAL);
-        let cast = db.max_c("ArcaneSurgeCastSpeed", GLOBAL).unwrap_or(if poe1 { 20. } else { 15. }) * effect;
+        let cast = db.max_c("ArcaneSurgeCastSpeed", GLOBAL).unwrap_or_else(|| k("arcane_surge_cast_speed")) * effect;
+        let regen = regen.unwrap_or_else(|| k("arcane_surge_regen"));
         if poe1 {
-            db.add("ManaRegen", "INC", regen.unwrap_or(30.) * effect, "Arcane Surge");
+            db.add("ManaRegen", "INC", regen * effect, "Arcane Surge");
         } else if db.flag("ArcaneSurgeLifeRegen", GLOBAL) {
-            db.add("LifeRegen", "MORE", regen.unwrap_or(20.) * effect, "Arcane Surge");
+            db.add("LifeRegen", "MORE", regen * effect, "Arcane Surge");
         } else {
-            db.add("ManaRegen", "MORE", regen.unwrap_or(20.) * effect, "Arcane Surge");
+            db.add("ManaRegen", "MORE", regen * effect, "Arcane Surge");
         }
         db.add_full("Speed", "INC", cast, "Arcane Surge", mf::CAST, 0, 0);
         if poe1 && db.flag("ArcaneSurgeCastSpeedToMovementSpeed", GLOBAL) {
@@ -3687,37 +3718,44 @@ pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
     if db.condition("UnholyMight", GLOBAL) {
         let effect = 1. + self_inc(db, &[]);
         if poe1 {
-            db.add("PhysicalDamageConvertToChaos", "BASE", (100. * effect).floor(), "Unholy Might");
+            db.add("PhysicalDamageConvertToChaos", "BASE", (k("unholy_might_conversion") * effect).floor(), "Unholy Might");
             db.add("Condition:CanWither", "FLAG", 1., "Unholy Might");
             let pen = db.sum("BASE", &["UnholyMightAlsoChaosPenetration"]);
             if pen != 0. {
                 db.add("ChaosPenetration", "BASE", pen * effect, "Unholy Might");
             }
         } else {
-            db.add("Multiplier:UnholyMightMagnitude", "BASE", 100., "Unholy Might");
-            db.add_tagged("DamageGainAsChaos", "BASE", 0.3 * effect, "Unholy Might", 0, 0, 0, vec![serde_json::json!({"type": "Multiplier", "var": "UnholyMightMagnitude"})]);
+            db.add("Multiplier:UnholyMightMagnitude", "BASE", k("unholy_might_magnitude"), "Unholy Might");
+            db.add_tagged("DamageGainAsChaos", "BASE", k("unholy_might_chaos_gain_per_magnitude") * effect, "Unholy Might", 0, 0, 0, vec![serde_json::json!({"type": "Multiplier", "var": "UnholyMightMagnitude"})]);
         }
     }
     if db.condition("ChaoticMight", GLOBAL) {
-        let effect = (30. * (1. + self_inc(db, &[]))).floor();
+        let effect = (k("chaotic_might_gain_as_chaos") * (1. + self_inc(db, &[]))).floor();
         db.add("PhysicalDamageGainAsChaos", "BASE", effect, "Chaotic Might");
     }
     if db.condition("Adrenaline", GLOBAL) {
+        let (dmg, speed, ms, dr) = (
+            k("adrenaline_damage_inc"),
+            k("adrenaline_speed_inc"),
+            k("adrenaline_movement_speed_inc"),
+            k("adrenaline_physical_damage_reduction"),
+        );
         let k = 1. + self_inc(db, &[]);
-        db.add("Damage", "INC", (100. * k).floor(), "Adrenaline");
-        db.add_full("Speed", "INC", (25. * k).floor(), "Adrenaline", mf::ATTACK, 0, 0);
-        db.add_full("Speed", "INC", (25. * k).floor(), "Adrenaline", mf::CAST, 0, 0);
-        db.add("MovementSpeed", "INC", (25. * k).floor(), "Adrenaline");
-        db.add("PhysicalDamageReduction", "BASE", (10. * k).floor(), "Adrenaline");
+        db.add("Damage", "INC", (dmg * k).floor(), "Adrenaline");
+        db.add_full("Speed", "INC", (speed * k).floor(), "Adrenaline", mf::ATTACK, 0, 0);
+        db.add_full("Speed", "INC", (speed * k).floor(), "Adrenaline", mf::CAST, 0, 0);
+        db.add("MovementSpeed", "INC", (ms * k).floor(), "Adrenaline");
+        db.add("PhysicalDamageReduction", "BASE", (dr * k).floor(), "Adrenaline");
     }
     if db.condition("Convergence", GLOBAL) {
-        let effect = (30. * (1. + self_inc(db, &[]))).floor();
+        let effect = (k("convergence_elemental_damage_more") * (1. + self_inc(db, &[]))).floor();
         db.add("ElementalDamage", "MORE", effect, "Convergence");
     }
     // CalcPerform: quem aplica Withered (`WitherEffectStack`, MAX) — o
     // inimigo leva +X% de dano chaos por stack (nº de stacks na
     // Configuração, máx. 10).
     if let Some(effect) = db.max_c("WitherEffectStack", GLOBAL) {
+        let limit = k("withered_max_stacks");
         db.add("Condition:CanWither", "FLAG", 1., "Config");
         if let Some(e) = db.enemy.as_deref_mut() {
             e.add_tagged(
@@ -3728,7 +3766,7 @@ pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
                 0,
                 0,
                 0,
-                vec![serde_json::json!({"type": "Multiplier", "var": "WitheredStack", "limit": 10})],
+                vec![serde_json::json!({"type": "Multiplier", "var": "WitheredStack", "limit": limit})],
             );
         }
     }
@@ -3737,23 +3775,16 @@ pub(crate) fn combat_buffs(db: &mut ModDb, game: &str) {
 }
 
 // Bónus duma forma animal (CalcPerform.lua, `mainSkill.skillTypes`).
-pub(crate) fn add_form_mods(db: &mut ModDb, form: &str) {
+pub(crate) fn add_form_mods(db: &mut ModDb, form: &str, c: &Constants) {
     let src = format!("{form} Form");
     db.conditions.insert(format!("{form}Form"), true);
-    match form {
-        "Bear" => {
-            for t in ["Fire", "Cold", "Lightning"] {
-                db.add(&format!("ArmourAppliesTo{t}DamageTaken"), "BASE", 30., &src);
-            }
-            db.add_tagged("Armour", "BASE", 10., &src, 0, 0, 0, vec![serde_json::json!({"type": "Multiplier", "var": "Level", "base": 10})]);
-        }
-        "Wolf" => db.add("MovementSpeed", "INC", 30., &src),
-        "Wyvern" => {
-            db.add("EnergyShieldRechargeFaster", "INC", 50., &src);
-            db.add("StunThreshold", "INC", 50., &src);
-            db.add("AilmentThreshold", "INC", 50., &src);
-        }
-        _ => {}
+    // Mods de cada forma: valores de jogo (game DB, `exilepanelConstants.animalForms`:
+    // {forma: [{name, type, value, tags}]}).
+    let mods = c.ep_json("animalForms").and_then(|f| f.get(form)).and_then(|m| m.as_array()).cloned().unwrap_or_default();
+    for m in mods {
+        let (Some(n), Some(kind), Some(v)) = (m["name"].as_str(), m["type"].as_str(), m["value"].as_f64()) else { continue };
+        let tags = m["tags"].as_array().cloned().unwrap_or_default();
+        db.add_tagged(n, kind, v, &src, 0, 0, 0, tags);
     }
 }
 

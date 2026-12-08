@@ -26,10 +26,21 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 
-// Data/Misc.lua `gameConstants` (igual nos dois jogos; o incremental só
-// entra na fórmula do PoE1).
-const SKILL_DAMAGE_BASE_EFFECTIVENESS: f64 = 3.885209;
-const SKILL_DAMAGE_INCREMENTAL_EFFECTIVENESS: f64 = 0.360246;
+// Data/Misc.lua `gameConstants` SkillDamageBaseEffectiveness /
+// SkillDamageIncrementalEffectiveness (o incremental só entra na fórmula do
+// PoE1), da game DB. Cache por jogo; Err se faltarem.
+static SKILL_EFFECTIVENESS: Cache<String, Result<(f64, f64), String>> = std::sync::OnceLock::new();
+fn skill_effectiveness(game_db: &Connection, game: &str) -> Result<(f64, f64), String> {
+    cached(&SKILL_EFFECTIVENESS, game.to_string(), || {
+        let g: JsonValue = game_db
+            .query_row_c("SELECT data FROM game_constants WHERE game = ?1 AND name = 'gameConstants'", [game], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or(JsonValue::Null);
+        let k = |n: &str| g.get(n).and_then(|v| v.as_f64()).ok_or_else(|| format!("The game DB is missing: gameConstants.{n} — in the Admin, import the Gems levels and skills again (or add them as manual edits)."));
+        Ok((k("SkillDamageBaseEffectiveness")?, k("SkillDamageIncrementalEffectiveness")?))
+    })
+}
 
 // Uma mão com arma (ou desarmado) do set ativo, já com as flags de arma.
 #[derive(Clone)]
@@ -201,6 +212,9 @@ static LEVEL_ROWS: Cache<(String, String, i64, i64), std::sync::Arc<LevelRows>> 
 
 pub(crate) fn clear_static_caches() {
     if let Some(c) = GEM_INFO.get() {
+        c.lock().unwrap().clear();
+    }
+    if let Some(c) = SKILL_EFFECTIVENESS.get() {
         c.lock().unwrap().clear();
     }
     if let Some(c) = GEM_LINES.get() {
@@ -824,14 +838,15 @@ fn load_level(
     let lv = actor_level - 1.;
     let base_eff = num("baseEffectiveness").unwrap_or(1.);
     let inc_eff = num("incrementalEffectiveness").unwrap_or(0.);
+    let (base_effectiveness, incremental_effectiveness) = skill_effectiveness(game_db, game)?;
     let effectiveness = if game == "poe1" {
         // PoB1 CalcTools.lua: (base + incremental × nível) × baseEff × (1+incEff)^nível.
-        (SKILL_DAMAGE_BASE_EFFECTIVENESS + SKILL_DAMAGE_INCREMENTAL_EFFECTIVENESS * lv)
+        (base_effectiveness + incremental_effectiveness * lv)
             * base_eff
             * (1. + inc_eff).powf(lv)
     } else {
         // PoB2: base × baseEff × (1 + incEff × nível) × (1+dmgIncEff)^nível.
-        SKILL_DAMAGE_BASE_EFFECTIVENESS
+        base_effectiveness
             * base_eff
             * (1. + inc_eff * lv)
             * (1. + num("damageIncrementalEffectiveness").unwrap_or(0.)).powf(lv)
@@ -1439,9 +1454,9 @@ pub fn compute(
         apply_buffs(db, &buffs, &mut notes);
         // Buffs de combate (Onslaught, Arcane Surge...) depois dos das
         // skills, como o `doActorMisc` do PoB.
-        super::combat_buffs(db, game);
+        super::combat_buffs(db, game, c);
         if game == "poe1" {
-            non_damaging_ailments(db);
+            non_damaging_ailments(db, c);
         }
     }
     }
@@ -1594,18 +1609,20 @@ fn apply_buffs(db: &mut ModDb, buffs: &[Buff], notes: &mut Vec<String>) {
 // inimigo (Shock → DamageTaken INC, Chill → ActionSpeed, Scorch →
 // ElementalResist, Brittle → SelfCritChance, Sap → Damage MORE). Genérico:
 // qualquer fonte que dê estes mods. Data.lua `nonDamagingAilment` (PoE1).
-fn non_damaging_ailments(db: &mut ModDb) {
+fn non_damaging_ailments(db: &mut ModDb, c: &Constants) {
     use serde_json::json;
-    // (ailment, condição, máximo, precisão).
-    const AILMENTS: [(&str, &str, f64, i32); 5] = [
-        ("Chill", "Chilled", 30., 0),
-        ("Shock", "Shocked", 50., 0),
-        ("Scorch", "Scorched", 30., 0),
-        ("Brittle", "Brittle", 6., 2),
-        ("Sap", "Sapped", 20., 0),
+    // (ailment, condição, precisão); o máximo é valor de jogo (game DB
+    // `{ail}MaxEffect`).
+    const AILMENTS: [(&str, &str, i32); 5] = [
+        ("Chill", "Chilled", 0),
+        ("Shock", "Shocked", 0),
+        ("Scorch", "Scorched", 0),
+        ("Brittle", "Brittle", 2),
+        ("Sap", "Sapped", 0),
     ];
     let calc_mod = |d: &ModDb, n: &str| (1. + d.sum("INC", &[n]) / 100.) * d.more_c(&[n], GLOBAL);
-    for (ail, cond, data_max, prec) in AILMENTS {
+    for (ail, cond, prec) in AILMENTS {
+        let data_max = c.k("gameConstants", &format!("{ail}MaxEffect"));
         let (base_n, ov_n, min_n) = (format!("{ail}Base"), format!("{ail}Override"), format!("{ail}Minimum"));
         let val_n = format!("{ail}Val");
         let player_mods: Vec<(String, f64, String)> = db
@@ -2100,7 +2117,7 @@ fn skill(
     // projectileDistance da Configuração (input ou placeholder 15/40).
     let skill_dist = {
         let k = if base_flags.contains("melee") { "meleeDistance" } else { "projectileDistance" };
-        c.config_num.get(k).copied().unwrap_or(if k == "meleeDistance" { 15. } else { 40. })
+        c.config_num.get(k).copied().unwrap_or_else(|| c.k("exilepanelConstants", k))
     };
     // ---- Flags da skill (CalcActiveSkill.lua) ----
     let mut flags = 0;
@@ -2420,7 +2437,7 @@ fn skill(
     // data.misc.Transfiguration) — Body só ataques, Soul só feitiços. Por
     // FLAG (`Flag(nil, …)`), seja qual for a fonte (nó, item, mod). ----
     {
-        let k = c.misc.get("Transfiguration").copied().unwrap_or(0.3);
+        let k = c.k("misc", "Transfiguration");
         for (flag, pool, src, mflag) in [
             ("TransfigurationOfBody", "Life", "Transfiguration of Body", mf::ATTACK),
             ("TransfigurationOfMind", "Mana", "Transfiguration of Mind", 0),
@@ -3123,7 +3140,7 @@ fn skill(
         // Totems (CalcOffence/CalcPerform): nº de totems = Configuração ou o
         // limite (base + ActiveTotemLimit) — os "per Summoned Totem" leem-no.
         if has_type("SummonsTotem") {
-            let limit = (c.char_k.get("base_number_of_totems_allowed").copied().unwrap_or(1.)
+            let limit = (c.k("characterConstants", "base_number_of_totems_allowed")
                 + db.sum_c("BASE", &["ActiveTotemLimit", "ActiveBallistaLimit"], cfg))
                 * if db.flag("TotemLimitDoubled", cfg) { 2. } else { 1. };
             let n = db.override_c("TotemsSummoned", GLOBAL).unwrap_or(limit);
@@ -3249,8 +3266,10 @@ fn skill(
                 }
             }
         };
-        let dw = if hand.is_some_and(|h| h.dual_wield) && game == "poe1" {
-            1.1
+        // characterConstants `dual_wield_inherent_attack_speed_+%_final` (PoE1 10;
+        // o PoE2 faz a média das armas — 0 na linha manual).
+        let dw = if hand.is_some_and(|h| h.dual_wield) {
+            1. + c.k("characterConstants", "dual_wield_inherent_attack_speed_+%_final") / 100.
         } else {
             1.
         };
@@ -3433,8 +3452,8 @@ fn skill(
             let mut bd = vec![];
             for (t, a, tcfg) in &type_avgs {
                 let n = a * scaled;
-                let (mn, rn) = eff_mult(db, c, game, t, n, *tcfg, &hf);
-                let (mc, _) = eff_mult(db, c, game, t, n * cm, *tcfg, &hf);
+                let (mn, rn) = eff_mult(db, c, t, n, *tcfg, &hf);
+                let (mc, _) = eff_mult(db, c, t, n * cm, *tcfg, &hf);
                 eff_avg += n * (1. - pc) * mn + n * cm * pc * mc;
                 bd.push(Contribution {
                     source: format!("{t}: effective resistance {}% (×{:.3})", round2(rn), mn),
@@ -3538,8 +3557,8 @@ fn skill(
             // Penalidade de distância (PoE2): "Distance to enemy" da
             // Configuração (Multiplier:enemyDistance, 10 = 1 m).
             if let (Some(&max_pen), false) = (c.misc.get("MaxAccuracyRangePenalty"), db.flag("NoAccuracyDistancePenalty", cfg)) {
-                let start = c.misc.get("AccuracyFalloffStart").copied().unwrap_or(20.);
-                let end = c.misc.get("AccuracyFalloffEnd").copied().unwrap_or(90.);
+                let start = c.k("misc", "AccuracyFalloffStart");
+                let end = c.k("misc", "AccuracyFalloffEnd");
                 let dist = (db.multiplier("enemyDistance", cfg)).clamp(start, end);
                 let m = (1. + db.sum_c("INC", &["AccuracyPenalty"], cfg) / 100.) * db.more_c(&["AccuracyPenalty"], cfg);
                 let pen = 1. - (dist - start) / (end - start) * (max_pen * m).floor() / 100.;
@@ -3635,9 +3654,9 @@ fn skill(
                 };
                 let (impale_mod_disp, impale_dps, bd) = if game == "poe2" {
                     // Magnitude extraída (só o mais forte) somada ao físico, mitigada como físico.
-                    let pct = c.misc.get("ImpalePercentage").copied().unwrap_or(0.3);
+                    let pct = c.k("gameConstants", "ImpalePercentage");
                     let magnitude = pct * (1. + stored_inc) * stored_more * phys_stored;
-                    let (mult, _) = eff_mult(db, c, game, "Physical", magnitude, cfg, &hf2);
+                    let (mult, _) = eff_mult(db, c, "Physical", magnitude, cfg, &hf2);
                     let per_hit = magnitude * mult * hit / 100. * scaled;
                     let dps = if show_average || rate <= 0. { per_hit } else { per_hit * rate };
                     stats.insert("ImpaleMagnitude".into(), Stat { value: round1(magnitude), breakdown: vec![] });
@@ -3646,14 +3665,14 @@ fn skill(
                     ])
                 } else {
                     // PoE1: soma de stacks (base 5) × stored (10%) como MORE.
-                    let max_stacks = (5. + db.sum_c("BASE", &["ImpaleStacksMax"], cfg))
+                    let max_stacks = (c.k("characterConstants", "impaled_debuff_number_of_reflected_hits") + db.sum_c("BASE", &["ImpaleStacksMax"], cfg))
                         * (1. + db.sum_c("BASE", &["ImpaleAdditionalDurationChance"], cfg) / 100.);
                     let cfg_stacks = db.enemy.as_deref().map_or(0., |e| e.sum_c("BASE", &["Multiplier:ImpaleStacks"], GLOBAL));
                     let stacks = if cfg_stacks > 0. { max_stacks.min(cfg_stacks) } else { max_stacks };
-                    let stored_base = c.misc.get("ImpaleStoredDamageBase").copied().unwrap_or(0.1);
+                    let stored_base = c.k("misc", "ImpaleStoredDamageBase");
                     let stored_damage = stored_base * (1. + stored_inc) * stored_more;
                     let hit_damage_mod = stored_damage * stacks;
-                    let cap = c.misc.get("EnemyPhysicalDamageReductionCap").copied().unwrap_or(75.);
+                    let cap = c.k("misc", "EnemyPhysicalDamageReductionCap");
                     let resist = if db.flag("IgnoreEnemyImpalePhysicalDamageReduction", cfg) {
                         0.
                     } else {
@@ -3663,7 +3682,7 @@ fn skill(
                             });
                             (armour, e.sum_c("BASE", &["PhysicalDamageReduction"], GLOBAL))
                         });
-                        let ratio = c.misc.get("ArmourRatio").copied().unwrap_or(5.);
+                        let ratio = c.k("misc", "ArmourRatio");
                         let raw = hit_damage_mod * phys_stored;
                         let armour_red = if armour == 0. && raw == 0. { 0. } else { armour / (armour + raw * ratio) * 100. };
                         (dr + db.sum_c("BASE", &["EnemyImpalePhysicalDamageReduction"], cfg) + armour_red).clamp(0., cap)
@@ -3761,7 +3780,7 @@ fn skill(
                         let names = ["EnemyIgniteChance", "AilmentChance"];
                         let base = db.sum_c("BASE", &names, cfg);
                         let m = modv(&*db, &names, cfg);
-                        let k = c.game_k.get("IgniteChanceMultiplier").copied().unwrap_or(20.);
+                        let k = c.k("gameConstants", "IgniteChanceMultiplier");
                         (
                             (((hmin + hmax) / 2. / threshold * k + base) * m).min(100.),
                             (((cmin + cmax) / 2. / threshold * k + base) * m).min(100.),
@@ -3809,9 +3828,9 @@ fn skill(
                     .flatten();
                 let dur_base = skill_dur
                     .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
-                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied());
+                    .or_else(|| c.opt("misc", &format!("{ail}DurationBase")));
                 let Some(dur_base) = dur_base else {
-                    missing_game_data(&mut notes, &format!("{ail}DurationBase"), ail);
+                    c.note_missing(&format!("misc.{ail}DurationBase"));
                     continue;
                 };
                 let (n1, n3) = (format!("Enemy{ail}Duration"), format!("Enemy{type_mod}AilmentDuration"));
@@ -3840,8 +3859,8 @@ fn skill(
                 // Com mais stacks é mais provável haver um vindo de crítico.
                 let acrit = 100. * (1. - (1. - crit / 100.).powf(potential.max(1.)));
                 let magnitude = modv(&*db, &["AilmentMagnitude"], dot_cfg);
-                let Some(pct) = c.misc.get(&format!("{ail}PercentBase")).copied() else {
-                    missing_game_data(&mut notes, &format!("{ail}PercentBase"), ail);
+                let Some(pct) = c.opt("misc", &format!("{ail}PercentBase")) else {
+                    c.note_missing(&format!("misc.{ail}PercentBase"));
                     continue;
                 };
                 let (fh, fc) = (on_hit * (1. - acrit / 100.), on_crit * acrit / 100.);
@@ -3853,7 +3872,7 @@ fn skill(
                     * magnitude;
                 let effect = modv(&*db, &["AilmentEffect"], dot_cfg);
                 let active = stacks.min(max_stacks);
-                let cap = c.misc.get("DotDpsCap").copied().unwrap_or(35791394.);
+                let cap = c.k("misc", "DotDpsCap");
                 // Defesa do inimigo (resistência + taken), `{ail}ToChaos`
                 // muda o tipo (CalcOffence `effMult`).
                 let eff_type = if db.flag(&format!("{ail}ToChaos"), cfg) {
@@ -4057,9 +4076,9 @@ fn skill(
                     .flatten();
                 let dur_base = skill_dur
                     .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
-                    .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied());
+                    .or_else(|| c.opt("misc", &format!("{ail}DurationBase")));
                 let Some(dur_base) = dur_base else {
-                    missing_game_data(&mut notes, &format!("{ail}DurationBase"), ail);
+                    c.note_missing(&format!("misc.{ail}DurationBase"));
                     continue;
                 };
                 let n1 = format!("Enemy{ail}Duration");
@@ -4236,8 +4255,8 @@ fn skill(
                 if chance <= 0. {
                     continue;
                 }
-                let Some(pct_raw) = c.misc.get(&format!("{ail}PercentBase")).copied() else {
-                    missing_game_data(&mut notes, &format!("{ail}PercentBase"), ail);
+                let Some(pct_raw) = c.opt("misc", &format!("{ail}PercentBase")) else {
+                    c.note_missing(&format!("misc.{ail}PercentBase"));
                     continue;
                 };
                 let pct = if ail == "Bleed" { pct_raw / 100. } else { pct_raw };
@@ -4274,7 +4293,7 @@ fn skill(
                 // Defesa do inimigo (resist + taken, sem armadura). Bleed usa
                 // redução física; poison/ignite a resistência do tipo.
                 let (eff, eff_res) = dot_eff_mult(db, c, dtype);
-                let cap = c.misc.get("DotDpsCap").copied().unwrap_or(35791394.);
+                let cap = c.k("misc", "DotDpsCap");
                 let single = (base_val * effect * rate_mod * eff).min(cap);
                 if single <= 0. {
                     continue;
@@ -4492,7 +4511,7 @@ fn skill(
                 // Freeze: a duração depende do dano vs. limiar de ailment do
                 // inimigo (ainda não modelado) — só a chance.
                 if ail != "Freeze" {
-                    let base = c.misc.get(&format!("{ail}DurationBase")).copied().unwrap_or(2.);
+                    let base = c.k("misc", &format!("{ail}DurationBase"));
                     let n1 = format!("Enemy{ail}Duration");
                     let names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", "EnemyElementalAilmentDuration"];
                     let dur = base * modv(&*db, &names, cfg).max(0.);
@@ -4924,22 +4943,22 @@ fn dot_eff_mult(db: &ModDb, c: &Constants, t: &str) -> (f64, f64) {
     let Some(enemy) = db.enemy.as_deref() else {
         return (1., 0.);
     };
-    let misc = |k: &str, d: f64| c.misc.get(k).copied().unwrap_or(d);
+    let misc = |k: &str| c.k("misc", k);
     let ele = matches!(t, "Fire" | "Cold" | "Lightning");
     let rn = format!("{t}Resist");
     let names: Vec<&str> = if ele { vec![&rn, "ElementalResist"] } else { vec![&rn] };
-    let enemy_max = misc("EnemyMaxResist", 75.);
+    let enemy_max = misc("EnemyMaxResist");
     let max = if enemy.flag("DoNotChangeMaxResFromConfig", GLOBAL) {
         enemy_max
     } else {
         let input = c.config_num.get(&format!("enemy{t}Resist")).copied().unwrap_or(enemy_max);
-        input.max(enemy_max).min(misc("MaxResistCap", 90.))
+        input.max(enemy_max).min(misc("MaxResistCap"))
     };
     let r = enemy.override_c(&rn, GLOBAL).unwrap_or_else(|| {
         let m = (1. + enemy.sum_c("INC", &names, GLOBAL) / 100.) * enemy.more_c(&names, GLOBAL);
         enemy.sum_c("BASE", &names, GLOBAL) * m.max(0.)
     });
-    let resist = r.min(max).max(misc("ResistFloor", -200.));
+    let resist = r.min(max).max(misc("ResistFloor"));
     let (dt, dto) = (format!("{t}DamageTaken"), format!("{t}DamageTakenOverTime"));
     let mut taken: Vec<&str> = vec!["DamageTaken", "DamageTakenOverTime", &dt, &dto];
     if ele {
@@ -4949,11 +4968,11 @@ fn dot_eff_mult(db: &ModDb, c: &Constants, t: &str) -> (f64, f64) {
     (mult, resist)
 }
 
-fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, f: &HitFlags) -> (f64, f64) {
+fn eff_mult(db: &ModDb, c: &Constants, t: &str, hit: f64, cfg: Cfg, f: &HitFlags) -> (f64, f64) {
     let Some(enemy) = db.enemy.as_deref() else {
         return (1., 0.);
     };
-    let misc = |k: &str, d: f64| c.misc.get(k).copied().unwrap_or(d);
+    let misc = |k: &str| c.k("misc", k);
     let ele = matches!(t, "Fire" | "Cold" | "Lightning");
     let dt = format!("{t}DamageTaken");
     let mut taken_inc = enemy.sum_c("INC", &["DamageTaken", &dt], GLOBAL);
@@ -4966,7 +4985,7 @@ fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, 
         });
         let ignore_chance = (db.sum_c("BASE", &["ChanceToIgnoreEnemyArmour"], cfg) / 100.).min(1.);
         let armour = if db.flag("IgnoreEnemyArmour", cfg) { 0. } else { armour };
-        let ratio = misc("ArmourRatio", if game == "poe1" { 5. } else { 10. });
+        let ratio = misc("ArmourRatio");
         let raw = hit * db.more_c(&["CalcArmourAsThoughDealing"], cfg);
         let red = if armour == 0. && raw == 0. { 0. } else { armour / (armour + raw * ratio) * 100. };
         let ignore_dr = db.sum_c("BASE", &["ChanceToIgnoreEnemyPhysicalDamageReduction"], cfg).min(100.);
@@ -4976,7 +4995,7 @@ fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, 
             let r = (enemy.sum_c("BASE", &["PhysicalDamageReduction"], GLOBAL)
                 + db.sum_c("BASE", &["EnemyPhysicalDamageReduction"], cfg)
                 + red * (1. - ignore_chance))
-                .clamp(-misc("NegArmourDmgBonusCap", 100.), misc("EnemyPhysicalDamageReductionCap", 75.));
+                .clamp(-misc("NegArmourDmgBonusCap"), misc("EnemyPhysicalDamageReductionCap"));
             if r > 0. {
                 r * (1. - (db.sum_c("BASE", &["PartialIgnoreEnemyPhysicalDamageReduction"], GLOBAL) + ignore_dr) / 100.)
             } else {
@@ -4986,12 +5005,12 @@ fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, 
     } else {
         let rn = format!("{t}Resist");
         let names: Vec<&str> = if ele { vec![&rn, "ElementalResist"] } else { vec![&rn] };
-        let enemy_max = misc("EnemyMaxResist", 75.);
+        let enemy_max = misc("EnemyMaxResist");
         let max = if enemy.flag("DoNotChangeMaxResFromConfig", GLOBAL) {
             enemy_max
         } else {
             let input = c.config_num.get(&format!("enemy{t}Resist")).copied().unwrap_or(enemy_max);
-            input.max(enemy_max).min(misc("MaxResistCap", 90.))
+            input.max(enemy_max).min(misc("MaxResistCap"))
         };
         let enemy_res = |t: &str| {
             let rn = format!("{t}Resist");
@@ -5018,7 +5037,7 @@ fn eff_mult(db: &ModDb, c: &Constants, game: &str, t: &str, hit: f64, cfg: Cfg, 
         } else {
             pen = db.sum_c("BASE", &["ChaosPenetration"], cfg);
         }
-        r.min(max).max(misc("ResistFloor", -200.))
+        r.min(max).max(misc("ResistFloor"))
     };
     if f.projectile {
         taken_inc += enemy.sum_c("INC", &["ProjectileDamageTaken"], GLOBAL);
@@ -5073,28 +5092,8 @@ fn round2(v: f64) -> f64 {
     (v * 100.).round() / 100.
 }
 
-/// Valor de jogo que tem de vir da game DB (`game_constants.misc`) e falta:
-/// sem valor inventado — o ailment não é calculado e fica uma nota (uma vez).
-fn missing_game_data(notes: &mut Vec<String>, key: &str, ail: &str) {
-    let msg = format!("The game DB is missing {key} — {ail} not calculated. In the Admin, import the Gems levels and skills again.");
-    if !notes.contains(&msg) {
-        notes.push(msg);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::missing_game_data;
-
-    #[test]
-    fn missing_ailment_constant_is_reported_once() {
-        let mut notes = vec![];
-        missing_game_data(&mut notes, "BleedPercentBase", "Bleed");
-        missing_game_data(&mut notes, "BleedPercentBase", "Bleed");
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("BleedPercentBase") && notes[0].contains("Bleed not calculated"));
-    }
-
     use super::*;
     use serde_json::json;
 
@@ -5197,7 +5196,10 @@ mod tests {
     // contra um golpe de 1000 (rácio 10 do PoE2) = 1000/11000 ≈ 9,09%.
     #[test]
     fn effective_multiplier() {
-        let c = super::super::constants("poe2");
+        let c = super::super::test_constants(
+            "poe2",
+            &[("ArmourRatio", 10.), ("EnemyMaxResist", 75.), ("MaxResistCap", 90.), ("ResistFloor", -200.), ("NegArmourDmgBonusCap", 100.), ("EnemyPhysicalDamageReductionCap", 75.)],
+        );
         let mut db = ModDb::default();
         let mut enemy = ModDb::default();
         enemy.add("FireResist", "BASE", 50., "Config");
@@ -5205,9 +5207,9 @@ mod tests {
         db.enemy = Some(Box::new(enemy));
         db.add("FirePenetration", "BASE", 10., "Item");
         let f = HitFlags { projectile: false, attack: true, trap_mine: false };
-        let (m, r) = eff_mult(&db, &c, "poe2", "Fire", 100., GLOBAL, &f);
+        let (m, r) = eff_mult(&db, &c, "Fire", 100., GLOBAL, &f);
         assert!((m - 0.6).abs() < 1e-9 && (r - 40.).abs() < 1e-9);
-        let (m, _) = eff_mult(&db, &c, "poe2", "Physical", 1000., GLOBAL, &f);
+        let (m, _) = eff_mult(&db, &c, "Physical", 1000., GLOBAL, &f);
         assert!((m - (1. - 1000. / 11000.)).abs() < 1e-9);
     }
 }
