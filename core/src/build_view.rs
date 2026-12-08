@@ -153,6 +153,9 @@ pub struct ModLineView {
     pub flags: Vec<String>,
     /// Referência da ligação ao mod (runas: "<runa>/<slot>").
     pub link_ref: Option<String>,
+    /// O cálculo não conta esta linha (ex.: Bonded sem o nó que a
+    /// desbloqueia). Vem do resultado do cálculo: [`mark_inactive_bonded`].
+    pub inactive: bool,
 }
 
 /// Tipo de mod para apresentação, pela ordem em que o jogo os mostra.
@@ -245,6 +248,25 @@ pub struct SocketedView {
 pub struct SocketedMod {
     pub kind: ModKind,
     pub text: String,
+    /// O cálculo não a conta (ver [`ModLineView::inactive`]).
+    pub inactive: bool,
+}
+
+/// Marca como inactivas as linhas Bonded que o cálculo não contou
+/// (`CalcResult::inactive_bonded`: (item_id, texto)); as restantes voltam a
+/// activas. Idempotente — pode correr a cada resultado novo.
+pub fn mark_inactive_bonded(items: &mut [ItemView], inactive: &[(String, String)]) {
+    for it in items {
+        let off = |text: &str| inactive.iter().any(|(id, t)| *id == it.item_id && t == text);
+        for m in &mut it.mods {
+            m.inactive = m.display_kind() == ModKind::Bonded && off(&m.text);
+        }
+        for s in &mut it.sockets {
+            for m in s.item.iter_mut().flat_map(|i| i.mods.iter_mut()) {
+                m.inactive = m.kind == ModKind::Bonded && off(&m.text);
+            }
+        }
+    }
 }
 
 /// Um socket do item.
@@ -295,6 +317,7 @@ pub fn parse_sockets(data: &serde_json::Value) -> Vec<SocketView> {
                     mods.push(SocketedMod {
                         kind: ModKind::Rune,
                         text: crate::game_text::plain(l),
+                        inactive: false,
                     });
                 }
             }
@@ -491,6 +514,7 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
                     active: r.get::<_, i64>(6)? != 0,
                     flags: parse_flags(r.get::<_, Option<String>>(7)?.as_deref()),
                     link_ref: r.get(8)?,
+                    inactive: false,
                 },
             ))
         })
@@ -511,7 +535,7 @@ pub fn items(conn: &Connection, game: &str, character: &str) -> Result<Vec<ItemV
             let linked: Vec<SocketedMod> = mods
                 .iter()
                 .filter(|m| m.active && m.from_socketed(&si.name))
-                .map(|m| SocketedMod { kind: m.display_kind(), text: m.text.clone() })
+                .map(|m| SocketedMod { kind: m.display_kind(), text: m.text.clone(), inactive: false })
                 .collect();
             if !linked.is_empty() {
                 si.mods = linked;
@@ -670,8 +694,8 @@ mod tests {
         assert_eq!(
             s0.mods,
             vec![
-                SocketedMod { kind: ModKind::Rune, text: "+18% to Cold Resistance".into() },
-                SocketedMod { kind: ModKind::Bonded, text: "+20 to maximum Life".into() },
+                SocketedMod { kind: ModKind::Rune, text: "+18% to Cold Resistance".into(), inactive: false },
+                SocketedMod { kind: ModKind::Bonded, text: "+20 to maximum Life".into(), inactive: false },
             ]
         );
         assert!(it.sockets[1].item.is_none(), "socket vazio");
@@ -680,6 +704,36 @@ mod tests {
         // Sem linhas ligadas no anfitrião → mods do próprio item, sem markup.
         assert_eq!(s2.mods[0].text, "Armour: +11% to Chaos Resistance");
         assert!(!it.sockets[0].linked_to(&it.sockets[1]), "PoE2 não tem links");
+    }
+
+    /// Bonded sem o nó: o resultado do cálculo marca-as inactivas (linha do
+    /// item e mod da runa no socket); com o nó (lista vazia) ficam activas.
+    #[test]
+    fn mark_inactive_bonded_follows_calc() {
+        let c = conn();
+        let data = serde_json::json!({
+            "sockets": [{"group": 0, "type": "rune"}],
+            "socketedItems": [{"typeLine": "Iron Rune", "frameType": 5, "socket": 0}]
+        });
+        insert_item(&c, "poe2", "h4", &data.to_string());
+        insert_line(&c, "poe2", "h4", 0, "rune", "+10 to Armour", None, Some("Iron Rune/armour"));
+        insert_line(&c, "poe2", "h4", 1, "bonded", "+20 to maximum Life", None, Some("Iron Rune/armour"));
+        // Mesmo texto noutro item e como explicit: não é tocado.
+        insert_line(&c, "poe2", "h4", 2, "explicit", "+20 to maximum Life", None, None);
+        let mut items = items(&c, "poe2", "Hero").unwrap();
+        let get = |v: &[ItemView]| v.iter().find(|i| i.item_id == "h4").unwrap().clone();
+
+        mark_inactive_bonded(&mut items, &[("h4".into(), "+20 to maximum Life".into())]);
+        let it = get(&items);
+        assert_eq!(it.mods.iter().map(|m| m.inactive).collect::<Vec<_>>(), [false, true, false]);
+        let sm = &it.sockets[0].item.as_ref().unwrap().mods;
+        assert_eq!(sm.iter().map(|m| (m.kind, m.inactive)).collect::<Vec<_>>(), [(ModKind::Rune, false), (ModKind::Bonded, true)]);
+
+        // Com o nó o cálculo conta tudo → nada inactivo.
+        mark_inactive_bonded(&mut items, &[]);
+        let it = get(&items);
+        assert!(it.mods.iter().all(|m| !m.inactive));
+        assert!(it.sockets[0].item.as_ref().unwrap().mods.iter().all(|m| !m.inactive));
     }
 
     /// PoE1: cores e links (grupos) e as gems encaixadas.

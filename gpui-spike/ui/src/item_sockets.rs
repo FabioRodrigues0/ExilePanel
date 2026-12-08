@@ -18,6 +18,8 @@ pub struct SocketedLine {
     pub text: String,
     /// Parte «Bonded» (PoE2).
     pub bonded: bool,
+    /// O cálculo não a conta (Bonded sem o nó que a desbloqueia).
+    pub inactive: bool,
 }
 
 /// O que está encaixado num socket.
@@ -216,6 +218,19 @@ pub fn item_sockets_overlay(
     root.into_any_element()
 }
 
+/// Opacidade das linhas que o cálculo não conta.
+pub const INACTIVE_ALPHA: f32 = 0.45;
+
+/// Nota por baixo de linhas Bonded inactivas.
+pub fn inactive_bonded_note(th: &Theme) -> gpui::Div {
+    div()
+        .pt_0p5()
+        .text_color(th.ramp_3)
+        .text_size(px(10.5))
+        .italic()
+        .child(crate::t("Bonded modifiers inactive: the passive that unlocks them is not allocated"))
+}
+
 /// Tooltip de um socket ocupado: nome + mods do item encaixado.
 pub struct SocketTip {
     pub th: Theme,
@@ -254,7 +269,13 @@ impl gpui::Render for SocketTip {
             } else {
                 (ic.mod_rune, m.text.clone())
             };
-            col = col.child(div().text_color(c).child(SharedString::from(text)));
+            let c = if m.inactive { c.opacity(INACTIVE_ALPHA) } else { c };
+            col = col.child(
+                div().text_color(c).when(m.inactive, |d| d.line_through()).child(SharedString::from(text)),
+            );
+        }
+        if self.item.mods.iter().any(|m| m.inactive) {
+            col = col.child(inactive_bonded_note(&self.th));
         }
         col
     }

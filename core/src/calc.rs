@@ -538,6 +538,10 @@ pub struct CalcResult {
     /// Charm slots (PoE2): totais, ocupados, vazios e de onde vêm.
     pub charm_slots: Option<charms::CharmSlotsOut>,
     pub ignored: Vec<Ignored>,
+    /// Linhas Bonded de runas/idols que NÃO contaram (sem o nó que dá
+    /// `CanUseBonded`, nem item que as active): (item_id, texto). A UI usa
+    /// isto para as mostrar inactivas, igual ao que o cálculo fez.
+    pub inactive_bonded: Vec<(String, String)>,
     pub lines_used: usize,
     // Opções automáticas que esta passagem encontrou (pra a 2ª passagem).
     #[serde(skip)]
@@ -1375,6 +1379,7 @@ fn calculate_with(
             .unwrap_or_default()
     });
     let mut ignored: Vec<Ignored> = vec![];
+    let mut inactive_bonded: Vec<(String, String)> = vec![];
     let mut gem_props: Vec<GemProp> = vec![];
     // "Socketed Gems are Supported by Level X Y" (ExtraSupport).
     let mut item_supports: Vec<skills::ItemSupport> = vec![];
@@ -1809,6 +1814,9 @@ fn calculate_with(
         let idol_ok = kind == "bonded"
             && idol_bonded.get(&owner_id).is_some_and(|l| l.contains(&shape(&text)));
         if kind == "bonded" && !can_use_bonded && !idol_ok {
+            if owner_type == "item" {
+                inactive_bonded.push((owner_id.clone(), text.clone()));
+            }
             ignored.push(Ignored {
                 source: items.get(&owner_id).map_or(owner_id.clone(), |i| i.label.clone()),
                 text,
@@ -3626,6 +3634,7 @@ fn calculate_with(
         flasks,
         charm_slots: charm_slots_out,
         ignored,
+        inactive_bonded,
         lines_used,
         auto_found,
         buffs: skill_buffs,
@@ -3844,6 +3853,78 @@ mod tests {
 
     // Liga + calcula as personagens reais. Mesmas variáveis que o teste de
     // character_link: `cargo test --release calc_real -- --ignored --nocapture`.
+    // Linhas Bonded de runas só contam com o nó que dá `CanUseBonded` (ligação
+    // vem da BD do jogo: stat line → efeito). Sem ele não entram nas stats e
+    // vêm em `inactive_bonded`; com ele contam como as outras.
+    #[test]
+    fn bonded_rune_lines_need_unlock_node() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/gamedata.db");
+        if !std::path::Path::new(path).exists() {
+            eprintln!("sem gamedata.db — teste saltado");
+            return;
+        }
+        let game_db = Connection::open_with_flags(
+            format!("file:{path}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        // O nó vem da BD: o texto de uma stat line com o efeito CanUseBonded.
+        let unlock: Option<String> = game_db
+            .query_row(
+                "SELECT s.template FROM stat_lines s JOIN stat_line_effects e ON e.stat_line_id = s.id
+                 WHERE s.game = 'poe2' AND e.name = 'CanUseBonded' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(unlock) = unlock else {
+            eprintln!("BD do jogo sem stat line CanUseBonded — teste saltado");
+            return;
+        };
+        let run = |with_node: bool, with_bonded: bool| {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::migrate(&conn).unwrap();
+            conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES ('poe2', 'T', 'Druid', 90, '{}')", []).unwrap();
+            conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, tree_version, report) VALUES ('poe2', 'T', 'now', 'test', '0_5', '{}')", []).unwrap();
+            conn.execute(
+                "INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data) VALUES ('poe2', 'T', 'h', 'equipment', 'Helm', '', 'Test', '{}')",
+                [],
+            )
+            .unwrap();
+            let lines = [("rune", "+10 to maximum Life", "+# to maximum Life", "[10]"), ("bonded", "+20 to maximum Life", "+# to maximum Life", "[20]")];
+            for (i, (kind, text, tpl, vals)) in lines.iter().enumerate() {
+                if *kind == "bonded" && !with_bonded {
+                    continue;
+                }
+                conn.execute(
+                    r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe2', 'T', 'item', 'h', ?1, ?2, ?3, ?4, ?5)"#,
+                    (i as i64, kind, text, tpl, vals),
+                )
+                .unwrap();
+            }
+            if with_node {
+                conn.execute(
+                    r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES ('poe2', 'T', 'node', '1', 0, 'passive', ?1, ?1, '[]')"#,
+                    [&unlock],
+                )
+                .unwrap();
+            }
+            calculate(&conn, &game_db, "poe2", "T", 1).unwrap()
+        };
+        let off = run(false, true);
+        let on = run(true, true);
+        let node_only = run(true, false);
+        let life = |r: &CalcResult| r.stats.get("Life").map(|s| s.value).unwrap();
+        assert_eq!(off.inactive_bonded, vec![("h".to_string(), "+20 to maximum Life".to_string())]);
+        assert!(off.ignored.iter().any(|i| i.text == "+20 to maximum Life"));
+        assert!(on.inactive_bonded.is_empty());
+        assert!(!on.ignored.iter().any(|i| i.text == "+20 to maximum Life"));
+        // Sem o nó, a linha Bonded não soma nada (= nó sem a linha); com o
+        // nó soma.
+        assert!((life(&off) - life(&node_only)).abs() < 1e-6, "off {} node_only {}", life(&off), life(&node_only));
+        assert!(life(&on) > life(&off) + 19.0, "on {} off {}", life(&on), life(&off));
+    }
+
     // "Curse Enemies with X on Hit" (ExtraSkill) aplica a curse no inimigo,
     // conta pro limite, e "You can apply an additional Curse" sobe o limite.
     // Sem rede: personagem sintética em memória + a BD do jogo local (o teste

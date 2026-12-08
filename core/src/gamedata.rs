@@ -1826,6 +1826,7 @@ mod contrib_tests {
             flasks: vec![],
             charm_slots: None,
             ignored: vec![],
+            inactive_bonded: vec![],
             lines_used: 0,
             auto_found: Default::default(),
             buffs: vec![],

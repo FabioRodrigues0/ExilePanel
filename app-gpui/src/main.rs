@@ -3762,6 +3762,11 @@ impl ExileApp {
             };
             self.vc_items = Some(v);
         }
+        // Linhas Bonded que o cálculo não contou ficam inactivas no ecrã,
+        // igual ao cálculo (idempotente: corre a cada resultado novo).
+        if let (Some(v), CalcLoad::Done(r)) = (self.vc_items.as_mut(), &self.calc_load) {
+            core::build_view::mark_inactive_bonded(v, &r.inactive_bonded);
+        }
         self.vc_items.as_ref().unwrap()
     }
 

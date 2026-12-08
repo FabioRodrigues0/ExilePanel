@@ -736,5 +736,6 @@
  "Empty charm slot — from {}": "Charm slot vazio — vem de {}",
  "Empty charm slot": "Charm slot vazio",
  "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).": "Charm slot bloqueado: a personagem não o tem (mais slots vêm do cinto, de quests ou de passivas).",
- "from the character's quest rewards (API) — change it to override": "das recompensas de quest da personagem (API) — muda para substituir"
+ "from the character's quest rewards (API) — change it to override": "das recompensas de quest da personagem (API) — muda para substituir",
+ "Bonded modifiers inactive: the passive that unlocks them is not allocated": "Mods Bonded inativos: a passiva que os desbloqueia não está alocada"
 }

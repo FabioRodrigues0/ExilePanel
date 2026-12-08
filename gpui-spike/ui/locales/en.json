@@ -736,5 +736,6 @@
  "Empty charm slot — from {}": "Empty charm slot — from {}",
  "Empty charm slot": "Empty charm slot",
  "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).": "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).",
- "from the character's quest rewards (API) — change it to override": "from the character's quest rewards (API) — change it to override"
+ "from the character's quest rewards (API) — change it to override": "from the character's quest rewards (API) — change it to override",
+ "Bonded modifiers inactive: the passive that unlocks them is not allocated": "Bonded modifiers inactive: the passive that unlocks them is not allocated"
 }

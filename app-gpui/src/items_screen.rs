@@ -289,7 +289,11 @@ pub(crate) fn socket_specs(sockets: &[SocketView]) -> Vec<ui::SocketSpec> {
                 mods: it
                     .mods
                     .iter()
-                    .map(|m| ui::SocketedLine { text: m.text.clone(), bonded: m.kind == ModKind::Bonded })
+                    .map(|m| ui::SocketedLine {
+                        text: m.text.clone(),
+                        bonded: m.kind == ModKind::Bonded,
+                        inactive: m.inactive,
+                    })
                     .collect(),
             }),
         })
@@ -513,8 +517,11 @@ impl gpui::Render for ItemTip {
                 body = body.child(sep());
             }
             need_sep = true;
+            let any_inactive = sec.iter().any(|(m, _)| m.inactive);
             for (m, k) in sec {
                 let c = mod_kind_color(th, k);
+                // Linha que o cálculo não conta: esbatida e riscada.
+                let c = if m.inactive { c.opacity(ui::INACTIVE_ALPHA) } else { c };
                 let mut row = div()
                     .w_full()
                     .flex()
@@ -526,9 +533,16 @@ impl gpui::Render for ItemTip {
                     row = row.child(mod_tag_chip(c, tag, 9.5));
                 }
                 row = row.child(
-                    div().min_w_0().text_color(c).child(SharedString::from(m.text.clone())),
+                    div()
+                        .min_w_0()
+                        .text_color(c)
+                        .when(m.inactive, |d| d.line_through())
+                        .child(SharedString::from(m.text.clone())),
                 );
                 body = body.child(row);
+            }
+            if any_inactive {
+                body = body.child(ui::inactive_bonded_note(th).text_center());
             }
         }
         if it.corrupted {
@@ -1219,8 +1233,15 @@ fn item_detail(
             continue;
         }
         card = card.child(div().h(px(1.0)).bg(th.line_0).my_1());
+        let any_inactive = sec.iter().any(|(m, _)| m.active && m.inactive);
         for (m, k) in sec {
-            let c = if m.active { mod_kind_color(th, k) } else { th.ramp_3 };
+            let c = if !m.active {
+                th.ramp_3
+            } else if m.inactive {
+                mod_kind_color(th, k).opacity(ui::INACTIVE_ALPHA)
+            } else {
+                mod_kind_color(th, k)
+            };
             let mut row = div().flex().items_center().gap_1p5().py_0p5().font_family(FONT);
             if let Some(tag) = mod_kind_tag(k) {
                 row = row.child(mod_tag_chip(c, tag, 10.0));
@@ -1230,10 +1251,13 @@ fn item_detail(
                     .min_w_0()
                     .text_color(c)
                     .text_size(px(13.0))
-                    .when(!m.active, |d| d.line_through())
+                    .when(!m.active || m.inactive, |d| d.line_through())
                     .child(SharedString::from(m.text.clone())),
             );
             card = card.child(row);
+        }
+        if any_inactive {
+            card = card.child(ui::inactive_bonded_note(th));
         }
     }
 
@@ -2210,6 +2234,7 @@ mod tests {
             active: true,
             flags: flags.iter().map(|f| f.to_string()).collect(),
             link_ref: None,
+            inactive: false,
         }
     }
 
@@ -2283,8 +2308,8 @@ mod tests {
                     kind: "rune".into(),
                     icon: None,
                     mods: vec![
-                        SocketedMod { kind: ModKind::Rune, text: "+10% Armour".into() },
-                        SocketedMod { kind: ModKind::Bonded, text: "+5 Life".into() },
+                        SocketedMod { kind: ModKind::Rune, text: "+10% Armour".into(), inactive: false },
+                        SocketedMod { kind: ModKind::Bonded, text: "+5 Life".into(), inactive: true },
                     ],
                 }),
             },
@@ -2294,7 +2319,7 @@ mod tests {
         assert!(!s[0].linked_next);
         let it = s[0].item.as_ref().unwrap();
         assert_eq!(it.name, "Iron Rune");
-        assert_eq!(it.mods.iter().map(|m| m.bonded).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(it.mods.iter().map(|m| (m.bonded, m.inactive)).collect::<Vec<_>>(), [(false, false), (true, true)]);
         assert!(s[1].item.is_none());
         assert!(item_sockets_el(&Theme::dark(), &item(vec![], vec![]), "x", 10.0, false).is_none());
     }
