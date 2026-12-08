@@ -1336,6 +1336,15 @@ fn calculate_with(
     // Bandit/pantheon da API → automáticos (o utilizador manda sempre).
     let mut auto = auto.clone();
     config::choices_auto(conn, game, name, &cfg_opts, &mut auto);
+    // Recompensas de quest numa só fonte: as linhas `quest` do import da API,
+    // se houver (e as opções "Quest Rewards" mostram-nas como automáticas);
+    // senão a secção "Quest Rewards" da Configuração (builds do PoB).
+    let quest_texts: Vec<String> = conn
+        .prepare_cached("SELECT text FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'quest' AND active = 1")
+        .and_then(|mut st| st.query_map((game, name), |r| r.get::<_, String>(0)).map(|r| r.flatten().collect()))
+        .unwrap_or_default();
+    let api_quests = !quest_texts.is_empty();
+    config::quests_auto(&cfg_opts, &quest_texts, &mut auto);
     let auto = &auto;
     let cfg = config::values(&cfg_opts, config::load_input(conn, game, name), auto, level as f64, c.max_enemy_level);
     c.enemy_level = cfg.enemy_level;
@@ -1352,16 +1361,9 @@ fn calculate_with(
     if let Some(p) = cfg.input.get("resistancePenalty").and_then(|v| v.as_f64()) {
         c.res_penalty = p;
     }
-    // Recompensas de quest numa só fonte: as linhas `quest` do import da API,
-    // se houver; senão a secção "Quest Rewards" da Configuração (builds do PoB).
-    let api_quests = conn
-        .query_row_c(
-            "SELECT EXISTS(SELECT 1 FROM character_mod_lines WHERE game = ?1 AND character = ?2 AND owner_type = 'quest' AND active = 1)",
-            (game, name),
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap_or(false);
     let cfg_applied = config::apply(&cfg_opts, &cfg, &mut db, api_quests);
+    // Linhas `quest` da API substituídas por opções postas à mão (override).
+    let mut quest_overridden = if api_quests { config::quest_overridden_lines(&cfg_opts, &cfg) } else { vec![] };
     db.skill_types = skills::cached(&SKILL_TYPE_NAMES, game.to_string(), || {
         game_db
             .prepare_cached("SELECT name, value FROM pob_flags WHERE game = ?1 AND kind = 'SkillType'")
@@ -1791,6 +1793,13 @@ fn calculate_with(
         // Contribuição %: exclui as linhas desta fonte (item/nó) p/ o diff.
         if is_excluded(exclude, &owner_type, &owner_id, &kind) {
             continue;
+        }
+        if owner_type == "quest" && !quest_overridden.is_empty() {
+            let key = config::quest_line_key(&text);
+            if let Some(i) = quest_overridden.iter().position(|l| *l == key) {
+                quest_overridden.swap_remove(i);
+                continue;
+            }
         }
         let idol_ok = kind == "bonded"
             && idol_bonded.get(&owner_id).is_some_and(|l| l.contains(&shape(&text)));

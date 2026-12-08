@@ -155,6 +155,81 @@ pub fn choices_auto(conn: &rusqlite::Connection, game: &str, name: &str, opts: &
     }
 }
 
+/// Motivo dos valores automáticos das recompensas de quest (UI traduz).
+pub const QUEST_AUTO_REASON: &str = "from the character's quest rewards (API) — change it to override";
+
+fn norm_line(s: &str) -> String {
+    squash_ws(s).to_lowercase()
+}
+
+/// Linhas de stat que um valor de uma opção de quest representa: numa lista,
+/// o próprio valor (linhas separadas por `\n`); num check ligado, o tooltip
+/// sem a 1.ª linha (o nome da recompensa). Normalizadas (espaços, maiúsculas).
+pub fn quest_value_lines(o: &JsonValue, val: &JsonValue) -> Vec<String> {
+    let text = match (o["type"].as_str(), val) {
+        (Some("list"), JsonValue::String(s)) if s != "None" => s.clone(),
+        (Some("check"), v) if truthy(v) => match o["tooltip"].as_str().and_then(|t| t.split_once('\n')) {
+            Some((_, rest)) => rest.to_string(),
+            None => return vec![],
+        },
+        _ => return vec![],
+    };
+    text.lines().map(norm_line).filter(|l| !l.is_empty()).collect()
+}
+
+/// Recompensas de quest da API (linhas `quest` da personagem) → valores
+/// automáticos das opções "Quest Rewards": numa lista, a entrada cujas linhas
+/// estão todas nas da API (senão "None", se existir); num check, ligado se as
+/// suas linhas estão na API. O que o utilizador pôs continua a mandar.
+pub fn quests_auto(opts: &Options, quest_texts: &[String], auto: &mut Auto) {
+    if quest_texts.is_empty() {
+        return;
+    }
+    let have: HashSet<String> = quest_texts.iter().map(|t| norm_line(t)).collect();
+    let all_in = |lines: &[String]| !lines.is_empty() && lines.iter().all(|l| have.contains(l));
+    for o in &opts.list {
+        let Some(var) = o["var"].as_str().filter(|v| opts.quest_vars.contains(*v)) else { continue };
+        if auto.contains_key(var) {
+            continue;
+        }
+        let v = match o["type"].as_str() {
+            Some("list") => {
+                let list = o["list"].as_array().cloned().unwrap_or_default();
+                match list.iter().find(|x| all_in(&quest_value_lines(o, &x["val"]))) {
+                    Some(x) => x["val"].clone(),
+                    None if list.iter().any(|x| x["val"] == "None") => JsonValue::String("None".into()),
+                    None => continue,
+                }
+            }
+            Some("check") => JsonValue::Bool(all_in(&quest_value_lines(o, &JsonValue::Bool(true)))),
+            _ => continue,
+        };
+        auto.insert(var.into(), (v, QUEST_AUTO_REASON.into()));
+    }
+}
+
+/// Linhas `quest` da API que as opções de quest postas pelo utilizador
+/// substituem (as do valor automático, derivado da personagem): saem do
+/// cálculo e entra a escolha da Configuração, sem contar duas vezes.
+pub fn quest_overridden_lines(opts: &Options, v: &Values) -> Vec<String> {
+    let mut out = vec![];
+    for o in &opts.list {
+        let Some(var) = o["var"].as_str().filter(|v| opts.quest_vars.contains(*v)) else { continue };
+        if !v.user.contains_key(var) {
+            continue;
+        }
+        if let Some((derived, _)) = v.auto.get(var) {
+            out.extend(quest_value_lines(o, derived));
+        }
+    }
+    out
+}
+
+/// Normalização das linhas de quest (para comparar com `quest_overridden_lines`).
+pub fn quest_line_key(text: &str) -> String {
+    norm_line(text)
+}
+
 pub struct Values {
     pub auto: Auto,
     // Valor efetivo por var (input ou default).
@@ -301,14 +376,13 @@ pub struct Applied {
 // da API) → a secção "Quest Rewards" não conta outra vez.
 pub fn apply(opts: &Options, v: &Values, db: &mut ModDb, skip_quests: bool) -> Applied {
     let mut notes = vec![];
-    if skip_quests && opts.quest_vars.iter().any(|q| v.user.contains_key(q)) {
-        notes.push("Quest rewards come from the character (game API): the Configuration's Quest Rewards are not applied.".into());
-    }
     for o in &opts.list {
         let (Some(var), Some(kind), Some(apply)) = (o["var"].as_str(), o["type"].as_str(), o.get("apply")) else {
             continue;
         };
-        if skip_quests && opts.quest_vars.contains(var) {
+        // Com linhas `quest` da API, só conta a opção que o utilizador pôs
+        // (override; as linhas da API que ela substitui saem do cálculo).
+        if skip_quests && opts.quest_vars.contains(var) && !v.user.contains_key(var) {
             continue;
         }
         let label = o["label"].as_str().unwrap_or(var).trim_end_matches(':').trim_end_matches('?');
