@@ -4065,4 +4065,123 @@ mod tests {
             );
         }
     }
+
+    // Regressão dos valores de jogo: calcula um conjunto fixo de personagens
+    // sintéticas (BD em memória) contra uma game DB só de leitura e grava o
+    // resultado completo em JSON, para comparar antes/depois de mexer nas
+    // constantes. `SNAP_GAME_DB=<pack> SNAP_OUT=<ficheiro> cargo test
+    // calc_snapshot -- --ignored`.
+    #[test]
+    #[ignore = "precisa de SNAP_GAME_DB e SNAP_OUT"]
+    fn calc_snapshot() {
+        let (Ok(path), Ok(out)) = (std::env::var("SNAP_GAME_DB"), std::env::var("SNAP_OUT")) else {
+            panic!("SNAP_GAME_DB e SNAP_OUT");
+        };
+        let game_db = Connection::open_with_flags(
+            format!("file:{path}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        type Item<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+        struct Case<'a> {
+            game: &'a str,
+            class: &'a str,
+            level: i64,
+            skills: &'a [(&'a str, &'a str)],
+            items: &'a [Item<'a>],
+            config: &'a [(&'a str, JsonValue)],
+        }
+        let t = || JsonValue::Bool(true);
+        let cases = [
+            Case { game: "poe1", class: "Witch", level: 90, skills: &[("Fireball", "Fireball")],
+                items: &[("r", "Ring", &[("+# to maximum Energy Shield", "[60]"), ("#% increased Cast Speed", "[12]")])],
+                config: &[("buffArcaneSurge", t()), ("usePowerCharges", t()), ("conditionEnemyFireExposure", t()), ("conditionLowLife", t())] },
+            Case { game: "poe1", class: "Duelist", level: 85, skills: &[("Puncture", "Puncture"), ("Cleave", "Cleave")],
+                items: &[("w", "Weapon", &[("Adds # to # Physical Damage", "[10,20]"), ("#% chance to cause Bleeding on Hit", "[25]")]),
+                         ("s", "Offhand", &[("+#% Chance to Block", "[5]"), ("+# to maximum Life", "[80]")])],
+                config: &[("buffOnslaught", t()), ("useFrenzyCharges", t()), ("useEnduranceCharges", t()), ("conditionEnemyMoving", t()), ("multiplierImpalesOnEnemy", JsonValue::from(5))] },
+            Case { game: "poe1", class: "Shadow", level: 80, skills: &[("Viper Strike", "ViperStrike")],
+                items: &[("w", "Weapon", &[("#% chance to Poison on Hit", "[40]")]), ("o", "Offhand", &[])],
+                config: &[("multiplierPoisonOnEnemy", JsonValue::from(5)), ("enemyIsBoss", JsonValue::from("Pinnacle"))] },
+            Case { game: "poe1", class: "Marauder", level: 70, skills: &[("Frenzy", "Frenzy"), ("Searing Bond", "SearingBond")],
+                items: &[("b", "Body Armour", &[("+# to maximum Life", "[100]"), ("+#% to Fire Resistance", "[40]")])],
+                config: &[("buffOnslaught", t())] },
+            Case { game: "poe1", class: "Witch", level: 60, skills: &[("Raise Zombie", "RaiseZombie"), ("Molten Strike", "MoltenStrike")], items: &[], config: &[] },
+            Case { game: "poe2", class: "Sorceress", level: 80, skills: &[("Spark", "SparkPlayer"), ("Fireball", "FireballPlayer"), ("Flame Wall", "FlameWallPlayer")],
+                items: &[("r", "Ring", &[("+# to maximum Energy Shield", "[60]"), ("#% increased Cast Speed", "[12]")])],
+                config: &[("buffArcaneSurge", t()), ("conditionEnemyColdExposure", t()), ("conditionEnemyFireExposure", t()), ("usePowerCharges", t())] },
+            Case { game: "poe2", class: "Warrior", level: 75, skills: &[("Boneshatter", "BoneshatterPlayer"), ("Rolling Slam", "RollingSlamPlayer"), ("Infernal Cry", "InfernalCryPlayer")],
+                items: &[("w", "Weapon", &[("Adds # to # Physical Damage", "[10,20]"), ("#% chance to cause Bleeding on Hit", "[25]")]),
+                         ("s", "Offhand", &[("+#% to Block chance", "[5]")])],
+                config: &[("buffOnslaught", t()), ("useEnduranceCharges", t()), ("conditionEnemyMoving", t())] },
+            Case { game: "poe2", class: "Ranger", level: 70, skills: &[("Poisonburst Arrow", "PoisonBurstArrowPlayer"), ("Lightning Arrow", "LightningArrowPlayer")],
+                items: &[("w", "Weapon", &[("#% chance to Poison on Hit", "[40]")])],
+                config: &[("multiplierPoisonOnEnemy", JsonValue::from(5)), ("enemyIsBoss", JsonValue::from("Pinnacle")), ("useFrenzyCharges", t())] },
+            Case { game: "poe2", class: "Monk", level: 65, skills: &[("Tempest Flurry", "TempestFlurryPlayer"), ("Killing Palm", "KillingPalmPlayer")],
+                items: &[("w", "Weapon", &[])], config: &[("buffOnslaught", t())] },
+            Case { game: "poe2", class: "Witch", level: 60, skills: &[("Raging Spirits", "RagingSpiritsPlayer"), ("Bonestorm", "BonestormPlayer")], items: &[], config: &[("conditionLowLife", t())] },
+            Case { game: "poe2", class: "Huntress", level: 72, skills: &[("Spear Throw", "SpearThrowPlayer"), ("Leap Slam", "LeapSlamPlayer")],
+                items: &[("w", "Weapon", &[("+# to maximum Life", "[50]")])],
+                config: &[("multiplierImpalesOnEnemy", JsonValue::from(5))] },
+        ];
+        let bases: HashMap<(&str, &str), &str> = [
+            (("poe1", "Duelist:Weapon"), "Corsair Sword"), (("poe1", "Duelist:Offhand"), "Splintered Tower Shield"),
+            (("poe1", "Shadow:Weapon"), "Rusted Spike"), (("poe1", "Shadow:Offhand"), "Rusted Spike"),
+            (("poe2", "Warrior:Weapon"), "Wooden Club"), (("poe2", "Warrior:Offhand"), "Leather Buckler"),
+            (("poe2", "Ranger:Weapon"), "Crude Bow"), (("poe2", "Huntress:Weapon"), "Hardwood Spear"), (("poe2", "Monk:Weapon"), "Wrapped Quarterstaff"),
+        ]
+        .into_iter()
+        .collect();
+        let mut all = serde_json::Map::new();
+        for (ci, k) in cases.iter().enumerate() {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::migrate(&conn).unwrap();
+            let g = k.game;
+            conn.execute("INSERT INTO characters (game, name, class, level, data) VALUES (?1, 'T', ?2, ?3, '{}')", (g, k.class, k.level)).unwrap();
+            conn.execute("INSERT INTO character_link_status (game, character, linked_at, source, report) VALUES (?1, 'T', 'now', 'test', '{}')", [g]).unwrap();
+            for (i, (name, id)) in k.skills.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO character_skills (game, character, group_index, position, name, granted_effect_id, support, level, quality) VALUES (?1, 'T', ?2, 0, ?3, ?4, 0, 20, 0)",
+                    (g, i as i64, name, id),
+                )
+                .unwrap();
+            }
+            for (id, slot, lines) in k.items {
+                let key = format!("{}:{slot}", k.class);
+                let base = bases.get(&(g, key.as_str())).copied().unwrap_or("Test");
+                let weapon = match base {
+                    "Splintered Tower Shield" | "Leather Buckler" => Some(r#"{"BlockChance":26}"#),
+                    "Test" => None,
+                    "Crude Bow" => Some(r#"{"Physical":[7,13],"CritChance":5,"AttackRate":1.2,"Range":120}"#),
+                    _ => Some(r#"{"Physical":[18,42],"CritChance":5,"AttackRate":1.45,"Range":11}"#),
+                };
+                conn.execute(
+                    "INSERT INTO character_items (game, character, item_id, container, slot, name, base_type, data, weapon) VALUES (?1, 'T', ?2, 'equipment', ?3, '', ?4, '{}', ?5)",
+                    (g, id, slot, base, weapon),
+                )
+                .unwrap();
+                for (li, (tpl, vals)) in lines.iter().enumerate() {
+                    let text = vals
+                        .trim_matches(|c| c == '[' || c == ']')
+                        .split(',')
+                        .filter(|v| !v.is_empty())
+                        .fold(tpl.to_string(), |acc, v| acc.replacen('#', v, 1));
+                    conn.execute(
+                        r#"INSERT INTO character_mod_lines (game, character, owner_type, owner_id, line_index, kind, text, template, "values") VALUES (?1, 'T', 'item', ?2, ?3, 'explicit', ?4, ?5, ?6)"#,
+                        (g, id, li as i64, text, tpl, vals),
+                    )
+                    .unwrap();
+                }
+            }
+            for (var, v) in k.config {
+                config::save_input(&conn, g, "T", var, Some(v.clone())).unwrap();
+            }
+            let v = match calculate(&conn, &game_db, g, "T", 1) {
+                Ok(r) => serde_json::to_value(&r).unwrap(),
+                Err(e) => JsonValue::String(format!("ERR {e}")),
+            };
+            all.insert(format!("{ci:02} {g} {}", k.class), v);
+        }
+        std::fs::write(&out, serde_json::to_string_pretty(&JsonValue::Object(all)).unwrap()).unwrap();
+    }
 }
