@@ -106,7 +106,6 @@ impl ExileApp {
             }
             None => return,
         };
-        let theme = self.theme.clone();
         let mut mod_selects = Vec::with_capacity(draft.affixes.len());
         for (i, a) in draft.affixes.iter().enumerate() {
             if !a.changeable() || a.affix.as_deref() == Some(CORRUPTED) {
@@ -122,7 +121,6 @@ impl ExileApp {
             let sel = Select::new(cx);
             let selected = a.mod_key.clone().unwrap_or_default();
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(ui::t("— keep the current mod —"));
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
@@ -145,7 +143,6 @@ impl ExileApp {
                 .and_then(|a| a.mod_key.clone())
                 .unwrap_or_default();
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(ui::t("— choose a corrupted implicit —"));
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
@@ -211,7 +208,6 @@ impl ExileApp {
         let Some(m) = self.item_editing.modal.as_mut() else {
             return;
         };
-        let theme = self.theme.clone();
         let mut fresh = Vec::with_capacity(m.mod_selects.len());
         for (i, old) in m.mod_selects.iter().enumerate() {
             let Some(old) = old else {
@@ -224,7 +220,6 @@ impl ExileApp {
             };
             let sel = Select::new(cx);
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(ui::t("— keep the current mod —"));
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
@@ -345,7 +340,6 @@ impl ExileApp {
                     Some(SocketCache { item_id: item_id.to_string(), state, selects: vec![] });
                 return None;
             }
-            let theme = self.theme.clone();
             let mut selects = vec![];
             for (i, cur) in state.runes.iter().enumerate() {
                 let mut opts = vec![SelectOption::new(EMPTY, ui::t("— empty —"))];
@@ -353,7 +347,6 @@ impl ExileApp {
                 let sel = Select::new(cx);
                 let selected = cur.clone().unwrap_or_else(|| EMPTY.to_string());
                 sel.update(cx, |s, cx| {
-                    s.set_theme(theme.clone());
                     s.set_options(opts, cx);
                     s.set_selected(selected, cx);
                 });

@@ -512,7 +512,6 @@ impl PriceCheck {
                 self.tier_bands.clear();
                 self.mod_inputs.clear();
                 self.filters_dirty = false;
-                let theme = self.theme.clone();
                 for (i, m) in it.mods.iter().enumerate() {
                     let (Some(sid), Some(roll)) = (m.stat_id.as_deref(), m.value) else {
                         continue;
@@ -541,7 +540,6 @@ impl PriceCheck {
                     // Caixa editável com o roll. Changed → atualiza o valor;
                     // Committed (Enter) → repesquisa.
                     let input = NumberInput::new(cx, roll);
-                    input.update(cx, |f, _| f.set_theme(theme.clone()));
                     cx.subscribe(&input, move |pc, inp, ev, cx| {
                         let v = match ev {
                             NumberInputEvent::Changed(v) => (*v, false),
@@ -4581,12 +4579,10 @@ impl ExileApp {
     /// Cria o Select de idioma uma vez; nas entradas seguintes só actualiza
     /// tema e selecção (set_selected com o mesmo id não fecha o menu).
     fn sync_language_select(&mut self, cx: &mut Context<Self>) {
-        let theme = self.theme.clone();
         // "pt" (versões antigas) → "pt-PT".
         let lang = ui::i18n::normalize(&self.settings.language).to_string();
         if let Some(sel) = self.language_select.clone() {
             sel.update(cx, |s, cx| {
-                s.set_theme(theme);
                 s.set_selected(lang, cx);
             });
             return;
@@ -4594,7 +4590,6 @@ impl ExileApp {
         let opts = Self::language_select_options();
         let sel = Select::new(cx);
         sel.update(cx, |s, cx| {
-            s.set_theme(theme);
             s.set_placeholder(ui::t("Language…"));
             s.set_options(opts, cx);
             s.set_selected(lang, cx);
@@ -4656,17 +4651,14 @@ impl ExileApp {
     fn sync_league_select(&mut self, cx: &mut Context<Self>) {
         let opts = self.league_select_options();
         let league = self.settings.league.clone();
-        let theme = self.theme.clone();
         if let Some(sel) = self.league_select.clone() {
             sel.update(cx, |s, cx| {
-                s.set_theme(theme);
                 s.set_options(opts, cx);
                 s.set_selected(league, cx);
             });
         } else {
             let sel = Select::new(cx);
             sel.update(cx, |s, cx| {
-                s.set_theme(theme);
                 s.set_placeholder(ui::t("Choose league…"));
                 s.set_options(opts, cx);
                 s.set_selected(league, cx);
@@ -4876,6 +4868,15 @@ impl ExileApp {
                                 app.theme_name = nm.clone();
                                 app.theme = Theme::by_name(&nm);
                                 auth::save_theme_name(&nm);
+                                // Price-check (também na janela overlay) e o
+                                // tema global que os Select/inputs/popovers
+                                // leem em cada render.
+                                let t = app.theme.clone();
+                                app.price.update(cx, |pc, cx| {
+                                    pc.theme = t.clone();
+                                    cx.notify();
+                                });
+                                Theme::install(t, cx);
                                 cx.notify();
                             }))
                             .child(ui::t(match name {
@@ -6130,10 +6131,8 @@ impl Render for ExileApp {
         }
         // Caixa de pesquisa das builds: cria à 1ª vez que se abre a tab.
         if cur == "Builds" && self.builds_filter_input.is_none() {
-            let theme = self.theme.clone();
             let input = TextEdit::new(cx);
             input.update(cx, |f, _| {
-                f.set_theme(theme);
                 f.set_placeholder(ui::t("Search build (name or class)…"));
             });
             cx.subscribe(&input, |app, _inp, ev, cx| {
@@ -6149,11 +6148,9 @@ impl Render for ExileApp {
         // Settings: TextEdit fallback da liga + fetch do dropdown.
         if cur == "Settings" {
             if self.league_input.is_none() {
-                let theme = self.theme.clone();
                 let league = self.settings.league.clone();
                 let input = TextEdit::new(cx);
                 input.update(cx, |f, cx| {
-                    f.set_theme(theme);
                     f.set_placeholder(ui::t("League name (e.g. Forbidden Rites)"));
                     f.set_text(league, cx);
                 });
@@ -6180,10 +6177,8 @@ impl Render for ExileApp {
             && matches!(self.char_load, CharLoad::Done(_))
             && self.api_filter_input.is_none()
         {
-            let theme = self.theme.clone();
             let input = TextEdit::new(cx);
             input.update(cx, |f, _| {
-                f.set_theme(theme);
                 f.set_placeholder(ui::t("Search character…"));
             });
             cx.subscribe(&input, |app, _inp, ev, cx| {
@@ -8811,6 +8806,8 @@ fn main() {
         // Estado do price-check PARTILHADO entre a janela principal (tab 0) e a
         // janela overlay. Um só clipboard-watcher alimenta ambas.
         let theme = Theme::by_name(&auth::theme_name());
+        // Tema ativo global: os componentes de ui leem-no em cada render.
+        Theme::install(theme.clone(), cx);
         let price = cx.new(|_| PriceCheck::new(theme));
 
         // Personagem ativa no arranque = última build aberta (ecrã Builds). Se

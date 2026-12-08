@@ -85,6 +85,8 @@ pub struct Theme {
     pub items: crate::item_colors::ItemColors,
 }
 
+impl gpui::Global for Theme {}
+
 /// Muda a luminosidade de uma cor (`dl` em 0..1, positivo = mais clara).
 fn shade(c: Hsla, dl: f32) -> Hsla {
     Hsla { l: (c.l + dl).clamp(0.0, 1.0), ..c }
@@ -105,16 +107,16 @@ impl Theme {
         let c = |h: u32| -> Hsla { rgb(h).into() };
         let z: Hsla = rgb(0x000000).into();
         Self {
-            // Escuro = cinzentos escuros (com um toque quente), não quase
-            // preto — o quase-preto é só do preset Contraste.
-            bg_0: c(0x1e1d1c),
-            bg_1: c(0x232220),
-            bg_2: c(0x2a2927),
-            bg_3: c(0x302f2c),
-            bg_hover: c(0x383633),
-            line_0: c(0x353330),
-            line_1: c(0x403d39),
-            line_2: c(0x57534d),
+            // Escuro = cinzentos escuros NEUTROS (R≈G≈B, um nadinha frios),
+            // não quase preto — o quase-preto é só do preset Contraste.
+            bg_0: c(0x1a1a1b),
+            bg_1: c(0x1f1f20),
+            bg_2: c(0x262627),
+            bg_3: c(0x2c2c2e),
+            bg_hover: c(0x343436),
+            line_0: c(0x303032),
+            line_1: c(0x3a3a3d),
+            line_2: c(0x515155),
             fg_0: c(0xf3efe8),
             ramp_1: c(0xc4bcac),
             ramp_2: c(0x9a9183),
@@ -140,7 +142,7 @@ impl Theme {
             c_dex: c(0x5fb14d),
             c_int: c(0x5b8bd9),
             c_currency: c(0xc9a86a),
-            panel_bg: rgba(0x1c1a18f2).into(),
+            panel_bg: rgba(0x1c1c1df2).into(),
             surface_page: z,
             surface_panel: z,
             surface_card: z,
@@ -241,6 +243,19 @@ impl Theme {
         t.layered()
     }
 
+    /// Tema ativo da app, lido em runtime (global do gpui). Os componentes
+    /// com estado (Select, NumberInput, TextEdit, …) leem-no em cada render:
+    /// mudar de preset muda-os todos sem guardar cópias.
+    pub fn current(cx: &gpui::App) -> Theme {
+        cx.try_global::<Theme>().cloned().unwrap_or_else(Self::dark)
+    }
+
+    /// Instala `theme` como tema ativo e redesenha as janelas.
+    pub fn install(theme: Theme, cx: &mut gpui::App) {
+        cx.set_global(theme);
+        cx.refresh_windows();
+    }
+
     /// Lista de temas por nome (p/ o seletor nas Settings).
     pub fn presets() -> Vec<(&'static str, Theme)> {
         vec![
@@ -332,6 +347,17 @@ mod tests {
         let d = Theme::dark();
         assert!(d.surface_page.l > 0.09 && d.surface_page.l < 0.2, "Escuro = cinzento escuro");
         assert!(Theme::contrast().surface_page.l < 0.04, "Contraste = quase preto");
+    }
+
+    #[test]
+    fn dark_is_neutral_gray() {
+        // Sem tom quente: canais quase iguais, azul nunca abaixo do vermelho.
+        let d = Theme::dark();
+        for c in [d.surface_page, d.surface_panel, d.surface_card, d.border_subtle] {
+            let r = c.to_rgb();
+            assert!((r.r - r.g).abs() < 0.01 && (r.g - r.b).abs() < 0.02, "{r:?}");
+            assert!(r.b >= r.r - 1e-4, "{r:?}");
+        }
     }
 
     #[test]

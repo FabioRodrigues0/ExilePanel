@@ -619,7 +619,6 @@ fn mitigation_tiles(th: &Theme, r: &CalcResult) -> Vec<(&'static str, AnyElement
 /// Moldura do boneco de equipamento: largura = grelha (`flex_none`, não
 /// estica), fundo escuro e borda quente como o `.poe-inventory` do Tauri.
 fn inventory_card(th: &Theme, inner: AnyElement) -> AnyElement {
-    let _ = th;
     div()
         .flex_none()
         .flex()
@@ -627,9 +626,10 @@ fn inventory_card(th: &Theme, inner: AnyElement) -> AnyElement {
         .items_center()
         .px_4()
         .py_3()
-        .bg(gpui::rgb(0x100e0b))
+        // Fundo do boneco: camada funda do tema (segue o preset).
+        .bg(th.surface_input)
         .border_1()
-        .border_color(gpui::rgb(0x3d3122))
+        .border_color(th.border_subtle)
         .rounded_sm()
         .child(inner)
         .into_any_element()

@@ -7,7 +7,7 @@
 //! Wiring (parent side):
 //! ```ignore
 //! let field = ui::TextEdit::new(cx);
-//! field.update(cx, |f, _| { f.set_theme(theme); f.set_placeholder("Pesquisar…"); });
+//! field.update(cx, |f, _| f.set_placeholder("Pesquisar…"));
 //! cx.subscribe(&field, |this, _input, ev: &ui::TextEditEvent, cx| {
 //!     if let ui::TextEditEvent::Changed(s) = ev { /* read s */ }
 //! }).detach();
@@ -33,7 +33,6 @@ pub enum TextEditEvent {
 pub struct TextEdit {
     focus_handle: FocusHandle,
     buffer: String,
-    theme: Theme,
     placeholder: SharedString,
 }
 
@@ -43,14 +42,10 @@ impl TextEdit {
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
             buffer: String::new(),
-            theme: Theme::dark(),
             placeholder: SharedString::default(),
         })
     }
 
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme;
-    }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
@@ -126,7 +121,8 @@ impl Focusable for TextEdit {
 
 impl Render for TextEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = &self.theme;
+        // Tema lido em runtime: segue o preset ativo.
+        let th = &Theme::current(cx);
         let focused = self.focus_handle.is_focused(window);
         let is_empty = self.buffer.is_empty();
         let border_color = if focused { th.focus } else { th.line_1 };

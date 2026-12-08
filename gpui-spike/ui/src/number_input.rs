@@ -37,15 +37,15 @@ pub struct NumberInput {
     buffer: String,
     min: Option<f64>,
     max: Option<f64>,
-    theme: Theme,
     placeholder: SharedString,
 }
 
 impl NumberInput {
     /// Create a new numeric input seeded with `initial`, wrapped in an [`Entity`].
     ///
-    /// Defaults: no bounds, `Theme::dark()`, empty placeholder. Configure with
-    /// [`set_bounds`](Self::set_bounds), [`set_theme`](Self::set_theme) and
+    /// Defaults: no bounds, empty placeholder; the colours come from the
+    /// active theme ([`Theme::current`]) at render time. Configure with
+    /// [`set_bounds`](Self::set_bounds) and
     /// [`set_placeholder`](Self::set_placeholder) via `entity.update(cx, ..)`.
     pub fn new(cx: &mut gpui::App, initial: f64) -> Entity<Self> {
         cx.new(|cx| Self {
@@ -53,7 +53,6 @@ impl NumberInput {
             buffer: format_initial(initial),
             min: None,
             max: None,
-            theme: Theme::dark(),
             placeholder: SharedString::default(),
         })
     }
@@ -65,9 +64,6 @@ impl NumberInput {
     }
 
     /// Swap the theme used to render the field.
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme;
-    }
 
     /// Set the placeholder shown when the buffer is empty.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
@@ -164,7 +160,8 @@ impl Focusable for NumberInput {
 
 impl Render for NumberInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = &self.theme;
+        // Tema lido em runtime: segue o preset ativo.
+        let th = &Theme::current(cx);
         let focused = self.focus_handle.is_focused(window);
         let is_empty = self.buffer.is_empty();
 

@@ -1371,7 +1371,6 @@ pub(crate) fn sync_slot_selects(
         return;
     }
     app.slot_selects_fp = fp;
-    let theme = app.theme.clone();
     let defs = equip_slot_defs(&game);
     let host = cx.entity();
 
@@ -1390,7 +1389,6 @@ pub(crate) fn sync_slot_selects(
 
         if let Some(sel) = app.slot_selects.get(&def.key).cloned() {
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
             });
@@ -1414,7 +1412,6 @@ pub(crate) fn sync_slot_selects(
                 x: def.x,
             };
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(ui::t("— empty —"));
                 s.set_options(opts, cx);
                 s.set_selected(selected, cx);
@@ -1622,7 +1619,6 @@ pub(crate) fn sync_jewel_selects(
         return;
     }
     app.jewel_selects_fp = fp;
-    let theme = app.theme.clone();
     let host = cx.entity();
 
     let mut opts: Vec<SelectOption> = vec![SelectOption::new(
@@ -1651,7 +1647,6 @@ pub(crate) fn sync_jewel_selects(
 
         if let Some(sel) = app.jewel_selects.get(&key).cloned() {
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_options(opts.clone(), cx);
                 s.set_selected(selected, cx);
             });
@@ -1666,7 +1661,6 @@ pub(crate) fn sync_jewel_selects(
             let sel = Select::new(cx);
             let scope = key.clone();
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(ui::t("Empty"));
                 s.set_options(opts.clone(), cx);
                 s.set_selected(selected, cx);

@@ -198,9 +198,9 @@ fn line_color(th: &Theme, text: &str) -> gpui::Hsla {
 const GEM_TIP_W: f32 = 340.0;
 
 impl gpui::Render for GemTip {
-    fn render(&mut self, window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let th = Theme::by_name(&crate::auth::theme_name());
-        ui::with_delta_panel(&th, self.element(), GEM_TIP_W, self.delta_panel().as_ref(), window)
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = Theme::current(cx);
+        ui::with_delta_panel(&th, self.element(&th), GEM_TIP_W, self.delta_panel().as_ref(), window)
     }
 }
 
@@ -215,20 +215,18 @@ impl GemTip {
 
     /// Caixa da gem + painel de delta, sem depender da posição do rato (para
     /// previews que já estão ancorados, ex. o menu do Select).
-    fn element_with_panel(&self) -> AnyElement {
-        let th = Theme::by_name(&crate::auth::theme_name());
+    fn element_with_panel(&self, th: &Theme) -> AnyElement {
         div()
             .flex()
             .items_start()
             .gap(px(6.0))
-            .child(self.element())
-            .children(self.delta_panel().map(|p| ui::delta_panel(&th, &p)))
+            .child(self.element(th))
+            .children(self.delta_panel().map(|p| ui::delta_panel(th, &p)))
             .into_any_element()
     }
 
-    fn element(&self) -> AnyElement {
+    fn element(&self, th: &Theme) -> AnyElement {
         use gpui::{linear_color_stop, linear_gradient, rgb};
-        let th = Theme::by_name(&crate::auth::theme_name());
         let gem = 0x1ba29bu32; // verde-água das gems
         let title = rgb(gem);
         let prop = rgb(0x7f7f7fu32);
@@ -1211,7 +1209,7 @@ fn wire_gem_swap_preview(
                             header: ui::t("If swapped in:").to_string(),
                             state: cand_contrib(c),
                         }))
-                        .element_with_panel()
+                        .element_with_panel(&Theme::current(app))
                 });
                 let a = host_cb.read(app);
                 let deltas = a.select_preview_element(
@@ -1258,7 +1256,6 @@ pub(crate) fn sync_support_swap_selects(
     let supports: Vec<GemView> = card.supports().cloned().collect();
     let main = card.main().cloned();
     let main_lvl = main.as_ref().map(|m| m.level).unwrap_or(20);
-    let theme = app.theme.clone();
 
     let fp = {
         let mut s = format!("{sg}:{sap}|");
@@ -1321,7 +1318,6 @@ pub(crate) fn sync_support_swap_selects(
 
         if let Some(sel) = app.support_swap_selects.get(&key).cloned() {
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(placeholder.clone());
                 s.set_options(opts, cx);
                 // Mantém selected vazio p/ o placeholder mostrar o support actual /
@@ -1336,7 +1332,6 @@ pub(crate) fn sync_support_swap_selects(
             let scope = key.clone();
             let cur_name_sub = cur_name.clone();
             sel.update(cx, |s, cx| {
-                s.set_theme(theme.clone());
                 s.set_placeholder(placeholder);
                 s.set_options(opts, cx);
                 s.set_selected("", cx);

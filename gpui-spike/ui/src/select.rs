@@ -29,7 +29,6 @@
 //! ```ignore
 //! let sel = ui::Select::new(cx);
 //! sel.update(cx, |s, cx| {
-//!     s.set_theme(theme);
 //!     s.set_options(vec![ui::SelectOption { id: "a".into(), label: "A".into() }], cx);
 //!     s.set_selected("a", cx);
 //! });
@@ -95,7 +94,6 @@ pub enum SelectEvent {
 /// Interactive dropdown: closed trigger («label ▼») + floating option list.
 pub struct Select {
     focus_handle: FocusHandle,
-    theme: Theme,
     options: Vec<SelectOption>,
     selected_id: String,
     open: bool,
@@ -115,7 +113,6 @@ impl Select {
     pub fn new(cx: &mut gpui::App) -> Entity<Self> {
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
-            theme: Theme::dark(),
             options: Vec::new(),
             selected_id: String::new(),
             open: false,
@@ -125,10 +122,6 @@ impl Select {
             preview_observing: false,
             debug_force_hover: false,
         })
-    }
-
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme;
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
@@ -251,7 +244,8 @@ impl Focusable for Select {
 
 impl Render for Select {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = self.theme.clone();
+        // Tema lido em runtime: segue o preset ativo.
+        let th = Theme::current(cx);
         let open = self.open;
         let selected_id = self.selected_id.clone();
         let hovered_id = self.hovered_id.clone();

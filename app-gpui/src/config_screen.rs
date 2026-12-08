@@ -47,7 +47,6 @@ pub(crate) fn sync_config_inputs(app: &mut ExileApp, cx: &mut Context<ExileApp>)
         return;
     }
     app.config_inputs_fp = fp;
-    let theme = app.theme.clone();
     for o in opts {
         let var = o.var.clone().unwrap_or_default();
         let ph = if !o.auto.is_null() { o.auto.clone() } else { o.placeholder.clone() };
@@ -59,7 +58,6 @@ pub(crate) fn sync_config_inputs(app: &mut ExileApp, cx: &mut Context<ExileApp>)
         let user = o.user.as_f64();
         if let Some(inp) = app.config_inputs.get(&var).cloned() {
             inp.update(cx, |n, cx| {
-                n.set_theme(theme.clone());
                 n.set_placeholder(ph.clone());
                 match user {
                     Some(v) => n.set_value(v, cx),
@@ -70,7 +68,6 @@ pub(crate) fn sync_config_inputs(app: &mut ExileApp, cx: &mut Context<ExileApp>)
         }
         let inp = NumberInput::new(cx, user.unwrap_or(0.0));
         inp.update(cx, |n, _| {
-            n.set_theme(theme.clone());
             n.set_placeholder(ph.clone());
         });
         if user.is_none() {
