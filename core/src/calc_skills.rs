@@ -3784,11 +3784,7 @@ fn skill(
                 let dur_base = skill_dur
                     .or_else(|| db.override_c(&format!("{ail}DurationBase"), GLOBAL))
                     .or_else(|| c.misc.get(&format!("{ail}DurationBase")).copied())
-                    .unwrap_or(match ail {
-                        "Bleed" => 5.,
-                        "Poison" => 2.,
-                        _ => 4.,
-                    });
+                    .unwrap_or_else(|| crate::poe2_1_0_constants::ailment_duration_base(ail));
                 let (n1, n3) = (format!("Enemy{ail}Duration"), format!("Enemy{type_mod}AilmentDuration"));
                 let mut dur_names: Vec<&str> = vec![&n1, "EnemyAilmentDuration", &n3, "DamagingAilmentDuration"];
                 // Duração = a da skill: os mods de "Duration" também contam.
@@ -3819,7 +3815,7 @@ fn skill(
                     .misc
                     .get(&format!("{ail}PercentBase"))
                     .copied()
-                    .unwrap_or(if ail == "Bleed" { 0.15 } else { 0.2 });
+                    .unwrap_or(if ail == "Bleed" { crate::poe2_1_0_constants::BLEED_PERCENT_BASE } else { 0.2 });
                 let (fh, fc) = (on_hit * (1. - acrit / 100.), on_crit * acrit / 100.);
                 let base_val = if fh + fc > 0. {
                     (hit_avg * fh + crit_avg * fc) / (fh + fc)
