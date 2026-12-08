@@ -1,0 +1,14 @@
+{
+ "note": "Manifest of the manually built PoE2 1.0 tree version (Admin `passive_tree/planner_tree.rs`). Data only: the builder reads every value from here and from the other files of this folder.",
+ "game": "poe2",
+ "tree_version": "1_0_preview",
+ "display": "1.0 (pre-release)",
+ "build_source": "poe2-1.0-planner-graph",
+ "prev_version": "0_5",
+ "set_latest": true,
+ "background": {"image": "Tree1_0PreviewMain", "file": "main.jpg"},
+ "radius_types": {"4": "normal", "5": "normal", "6": "normal", "7": "notable", "10": "keystone"},
+ "class_start_match_px": 15.0,
+ "class_start_second_ratio": 2.0,
+ "official_keystones": "official_keystones.json"
+}

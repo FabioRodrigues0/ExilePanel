@@ -1,0 +1,32 @@
+{
+ "note": "Keystones with official 1.0 text (patch notes, briefs/poe2-1.0/patchnotes-oficiais-1.0.md, PN = line). Stats are the official sentences split into lines. `node` (graph index) only when the position is known; none is known yet, so all stay as known-unplaced nodes. `aliases`: names used by earlier reveals (CN translation).",
+ "keystones": [
+  {"name": "Emergency Aid", "aliases": ["First Aid"], "kind": "new", "pn": 850,
+   "location_hint": "south-east of the Duelist/Mercenary starting location",
+   "stats": ["Your Companions use your Life Flasks when reaching Low Life"]},
+  {"name": "Trarthan Ingenuity", "aliases": [], "kind": "new", "pn": 851,
+   "location_hint": "south-east of the Duelist/Mercenary starting location",
+   "stats": ["You can use Grenade Skills with any Main Hand Martial Weapon", "Grenade Skills require consuming 10 Mana Flask charges"]},
+  {"name": "Arcane Archery", "aliases": [], "kind": "new", "pn": 852,
+   "location_hint": "east of the Ranger/Huntress starting location",
+   "stats": ["You can equip a Wand while wielding a Bow", "50% reduced bonuses gained from Equipped Wand"]},
+  {"name": "Withering Disintegration", "aliases": [], "kind": "new", "pn": 853,
+   "location_hint": "north-east of the Witch/Sorceress starting location",
+   "stats": ["Withered you inflict also increased Chaos Hit Damage Taken", "You deal no Damage over Time"]},
+  {"name": "Indomitable Will", "aliases": ["Unbending Will"], "kind": "new", "pn": 854,
+   "location_hint": "north-west of the Witch/Sorceress starting location",
+   "stats": ["Modifiers which add a percentage of maximum Energy Shield to your Stun or Ailment Threshold add a percentage of maximum Mana to your Stun or Ailment Threshold instead"]},
+  {"name": "Embrace the Night", "aliases": ["Embrace Darkness"], "kind": "new", "pn": 855,
+   "location_hint": "bottom of the tree, outer ring, continuing out from the Monk/Shadow starting area (correction 2026-12-07, notes.md; the official text says north-east of the Shadow/Monk start)",
+   "stats": ["You have no Spirit", "Base Maximum Nightguard is 100", "+10 to Maximum Nightguard per level", "Damage taken is Reserved from Nightguard before being taken from Life or Energy Shield", "Nightguard Reservation lasts for 5 seconds"]},
+  {"name": "Pain Attunement", "aliases": [], "kind": "reworked", "pn": 856,
+   "location_hint": "position in 1.0 not confirmed",
+   "stats": ["Deal 20% more Damage for 8 seconds when you are Hit by an Enemy when on Low Life", "Hits against you have 50% more Critical Damage Bonus"]},
+  {"name": "Unwavering Stance", "aliases": [], "kind": "reworked", "pn": 857,
+   "location_hint": "position in 1.0 not confirmed",
+   "stats": ["Cannot be Light Stunned", "Hits you take while Sprinting build up 35% Heavy Stun instead of Heavily Stunning", "Sprint bonus is halved"]},
+  {"name": "Dance with Death", "aliases": [], "kind": "reworked", "pn": 858,
+   "location_hint": "moved to the Duelist area (the 0.5 spot is not it)",
+   "stats": ["Hits with Parry Heavily Stun Enemies unless you have Danced with Death", "Gain Danced with Death when you Heavily Stun with Parry for 2 seconds per Monster Power", "Hits taken while using Parry Heavily Stun you, unless you started using Parry in the past 0.5 seconds", "Using Parry causes 20% Heavy Stun buildup on you"]}
+ ]
+}

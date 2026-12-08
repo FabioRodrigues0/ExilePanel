@@ -51,6 +51,17 @@ pub struct TreeNode {
     pub conquered: Option<ConqueredNodeInfo>,
     /// Nó gerado por uma cluster jewel (nome da jewel, p/ tooltip).
     pub cluster_of: Option<String>,
+    /// Árvore feita à mão (PoE2 1.0 antes dos dados oficiais): proveniência
+    /// do nó na game DB (chave temporária, origem, confiança). `None` nas
+    /// árvores importadas.
+    pub data: Option<core::tree_id_map::NodeInfo>,
+}
+
+impl TreeNode {
+    /// Nó sem dados oficiais nem preenchidos (só a posição do planner).
+    pub fn is_placeholder(&self) -> bool {
+        self.data.as_ref().is_some_and(|d| d.is_placeholder())
+    }
 }
 
 /// Jewel no socket (dados p/ tooltip + ícone no canvas).
@@ -171,6 +182,14 @@ pub struct PassiveTree {
     /// Debug (`EXILEPANEL_DEBUG_TREE_HOVER`): nó a manter centrado quando o
     /// viewport real chega (o 1.º frame usa o tamanho da janela).
     center_target: Option<i64>,
+    /// Versão da árvore mostrada (`tree_version` da game DB) + nome de display.
+    pub version: String,
+    pub version_display: Option<String>,
+    /// Nós alocados na personagem que não existem nesta versão (ids de
+    /// outra versão sem par no mapa) — não contam e aparecem listados.
+    pub unmapped: Vec<core::tree_id_map::UnmappedNode>,
+    /// Nós conhecidos desta versão sem posição (só árvores feitas à mão).
+    pub known_unplaced: Vec<core::tree_id_map::UnplacedNode>,
 }
 
 /// Anel leap p/ o canvas (From Nothing no keystone, CM no socket).
@@ -414,10 +433,9 @@ fn resolve_character_asc(
     (visible, class_index)
 }
 
+/// PNG (arte do jogo) ou JPEG (fundo da árvore 1.0) — formato pelo conteúdo.
 fn decode_png_bgra(png: &[u8]) -> Option<RgbaImage> {
-    let mut rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
+    let mut rgba = image::load_from_memory(png).ok()?.into_rgba8();
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
@@ -474,14 +492,20 @@ impl PassiveTree {
             leap_nodes: HashSet::new(),
             leap_rings: Vec::new(),
             center_target: None,
+            version: String::new(),
+            version_display: None,
+            unmapped: Vec::new(),
+            known_unplaced: Vec::new(),
         }
     }
 
     pub fn load_from_core(game: &str, character: Option<&str>) -> Result<Self, String> {
         let gconn = core::db::open_file(crate::auth::game_db_path())
             .map_err(|e| ui::tf("Game DB unavailable: {}", &[&ui::i18n::tr(&e.to_string())]))?;
-        let (tree_version, _, tree) = core::gamedata::load_tree(&gconn, game, false)
+        let (tree_version, version_display, tree) = core::gamedata::load_tree(&gconn, game, false)
             .map_err(|e| ui::tf("Error loading tree: {}", &[&ui::i18n::tr(&e.to_string())]))?;
+        let node_data = core::tree_id_map::node_info(&gconn, game, &tree_version);
+        let mut unmapped = Vec::new();
 
         // Ascendancy da personagem (e alternativa, se houver) — esconde as outras.
         let mut visible_asc: HashSet<String> = HashSet::new();
@@ -526,6 +550,19 @@ impl PassiveTree {
                         .map(|rows| rows.filter_map(|r| r.ok()).collect())
                         .unwrap_or_default();
                 }
+                // Ids da versão a que a personagem está ligada → esta versão
+                // (árvore feita à mão: pelo mapa da game DB; sem par = não
+                // mapeado, listado à parte).
+                let linked = core::gamedata::tree_version_of(&uconn, game, ch);
+                let m = core::tree_id_map::map_allocations(
+                    &gconn,
+                    game,
+                    linked.as_deref(),
+                    &tree_version,
+                    &allocated_ids,
+                );
+                allocated_ids = m.mapped;
+                unmapped = m.unmapped;
             }
         }
 
@@ -568,6 +605,7 @@ impl PassiveTree {
                 socket_jewel: None,
                 conquered: None,
                 cluster_of: None,
+                data: node_data.get(&n.id).cloned(),
             });
             id_map.insert(n.id, idx);
         }
@@ -607,6 +645,7 @@ impl PassiveTree {
                         socket_jewel: None,
                         conquered: None,
                         cluster_of: Some(cn.jewel_name.clone()),
+                        data: None,
                     });
                     id_map.insert(cn.id, idx);
                 }
@@ -718,10 +757,11 @@ impl PassiveTree {
 
         let mut sprite_sizes = HashMap::new();
         let mut png_bytes = HashMap::new();
+        // Sprites da arte (`art_version`) + os da própria versão (fundo da 1.0).
         if let Ok(mut st) = gconn.prepare(
-            "SELECT key, w, h, png FROM tree_sprites WHERE game = ?1 AND tree_version = ?2",
+            "SELECT key, w, h, png FROM tree_sprites WHERE game = ?1 AND tree_version IN (?2, ?3)",
         ) {
-            if let Ok(rows) = st.query_map((game, &tree.art_version), |r| {
+            if let Ok(rows) = st.query_map((game, &tree.art_version, &tree_version), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -824,6 +864,10 @@ impl PassiveTree {
             leap_nodes: HashSet::new(),
             leap_rings: Vec::new(),
             center_target: None,
+            known_unplaced: core::tree_id_map::known_unplaced(&gconn, game, &tree_version),
+            version: tree_version.clone(),
+            version_display,
+            unmapped,
         };
         tree.remember_imported();
         // --- jewels --- sockets / timeless / raio / resumo
@@ -869,7 +913,11 @@ impl PassiveTree {
             .map_err(|e| format!("character data: {e}"))?;
         let character_json: serde_json::Value =
             serde_json::from_str(&data_str).map_err(|e| e.to_string())?;
-        let version = core::gamedata::tree_version_of(&uconn, game, character)
+        // Sockets/raios da versão MOSTRADA (os nós desta árvore); a ligada
+        // pode ser outra (personagem ainda ligada à versão anterior).
+        let version = Some(self.version.clone())
+            .filter(|v| !v.is_empty())
+            .or_else(|| core::gamedata::tree_version_of(&uconn, game, character))
             .or_else(|| {
                 gconn
                     .query_row(
@@ -1624,9 +1672,13 @@ impl PassiveTree {
 
         // Fundos já filtrados no load (main + ascendancy da personagem).
         let mut bgs: Vec<(f32, f32, f32, f32, Arc<str>, bool)> = Vec::new();
-        if draw_bgs {
+        {
             for b in &self.backgrounds {
                 if b.pw <= 0.0 || b.ph <= 0.0 {
+                    continue;
+                }
+                // Fundo da árvore inteira (1.0): desenha-se sempre que se vê.
+                if !draw_bgs && b.pw * scale < 300.0 {
                     continue;
                 }
                 let sx = (b.x - minx) * scale + pad + panx;
@@ -1656,6 +1708,7 @@ impl PassiveTree {
             Option<Hsla>,
             f32,
             (f32, f32),
+            bool,
         )> = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
             let sz = Self::fallback_dot_size(n);
@@ -1669,7 +1722,7 @@ impl PassiveTree {
             let color = if n.allocated { th.ok } else { base };
             let cx = (n.x - minx) * scale + pad + panx;
             let cy = (n.y - miny) * scale + pad + pany;
-            let (mut ik, fk) = if draw_sprites {
+            let (mut ik, mut fk) = if draw_sprites {
                 if n.allocated {
                     (n.icon_key_on.clone(), n.frame_key_on.clone())
                 } else {
@@ -1716,6 +1769,15 @@ impl PassiveTree {
             {
                 ik = None;
             }
+            // Placeholder (árvore 1.0 sem dados): a arte do nó já está no
+            // fundo — só um anel fino; alocado leva a moldura de alocado.
+            let placeholder = n.is_placeholder();
+            if placeholder {
+                ik = None;
+                if !n.allocated {
+                    fk = None;
+                }
+            }
             let icon_hw = ik
                 .as_deref()
                 .map(|k| self.art_half_units(n, k, false).0)
@@ -1724,7 +1786,7 @@ impl PassiveTree {
                 .as_deref()
                 .map(|k| self.art_half_units(n, k, true))
                 .unwrap_or((0.0, 0.0));
-            node_dots.push((cx, cy, sz, color, ik, fk, jewel_ik, ring, heat, icon_hw, frame_h));
+            node_dots.push((cx, cy, sz, color, ik, fk, jewel_ik, ring, heat, icon_hw, frame_h, placeholder && !n.allocated));
         }
 
         // --- jewels --- anéis de raio (sempre ténues) + anéis de conquistado + leap
@@ -1762,6 +1824,7 @@ impl PassiveTree {
         let leap_fn_col = hsla(0.78, 0.65, 0.55, 0.55); // violeta distinto
         let leap_cm_col = hsla(0.45, 0.55, 0.50, 0.50);
         let conquered_col = hsla(0.08, 0.85, 0.55, 0.75);
+        let placeholder_col = Hsla { a: 0.55, ..th.ramp_3 };
 
         let line_col = th.line_1;
         let alloc_col = th.ok;
@@ -1828,11 +1891,13 @@ impl PassiveTree {
 
                 // 1) Fundos de cluster
                 for (cx, cy, pw, ph, key, half) in &bgs {
-                    if !vis(*cx, *cy) {
-                        continue;
-                    }
                     let w = *pw * scale;
                     let h = *ph * scale;
+                    // Visível se a caixa toca o viewport (o centro de um fundo
+                    // grande pode estar fora).
+                    if *cx + w < -m || *cx - w > vw + m || *cy + h < -m || *cy - h > vh + m {
+                        continue;
+                    }
                     let (img, bw, bh) = if *half {
                         match get_half(key) {
                             Some(img) => (img, w * 2.0, h * 4.0),
@@ -1932,11 +1997,29 @@ impl PassiveTree {
                 }
 
                 // 3) Ícones + molduras + jewel por cima + anel heatmap + preview
-                for (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat, icon_hw, frame_h) in
+                for (cx, cy, sz, color, icon_key, frame_key, jewel_ik, ring, heat, icon_hw, frame_h, ph_ring) in
                     &node_dots
                 {
                     if !vis(*cx, *cy) {
                         continue;
+                    }
+                    if *ph_ring {
+                        let rr = (sz * 0.6).max(3.0);
+                        let mut pb = PathBuilder::stroke(px(1.0));
+                        const SEG: i32 = 16;
+                        for i in 0..=SEG {
+                            let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                            let x = o.x + px(*cx + rr * a.cos());
+                            let y = o.y + px(*cy + rr * a.sin());
+                            if i == 0 {
+                                pb.move_to(point(x, y));
+                            } else {
+                                pb.line_to(point(x, y));
+                            }
+                        }
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, placeholder_col);
+                        }
                     }
                     let mut drew = false;
                     let mut frame_r = sz * 0.7;
@@ -2011,7 +2094,7 @@ impl PassiveTree {
                             frame_r = frame_r.max(r);
                         }
                     }
-                    if !drew {
+                    if !drew && !*ph_ring {
                         let r = sz * 0.5;
                         let b = Bounds::new(
                             point(o.x + px(*cx - r), o.y + px(*cy - r)),
@@ -2185,6 +2268,7 @@ mod art_size_tests {
             socket_jewel: None,
             conquered: None,
             cluster_of: None,
+            data: None,
         }
     }
 

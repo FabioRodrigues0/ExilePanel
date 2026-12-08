@@ -26,4 +26,5 @@ pub mod price_check;
 pub mod select_preview;
 pub mod settings;
 pub mod timeless;
+pub mod tree_id_map;
 pub mod tree_jewels;

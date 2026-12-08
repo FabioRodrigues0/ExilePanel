@@ -175,6 +175,56 @@ pub struct PassiveTree {
     pub fallback_reason: Option<String>,
 }
 
+/// Versão da árvore escolhida pelo user por jogo (settings da app), por cima
+/// da por omissão da game DB (`is_latest`). Global ao processo: a app chama
+/// `set_tree_version_choice` no arranque e quando o user troca.
+static TREE_CHOICE: std::sync::RwLock<Option<std::collections::HashMap<String, String>>> =
+    std::sync::RwLock::new(None);
+
+/// Escolhe (`Some`) ou limpa (`None`) a versão da árvore de `game`. Uma
+/// versão que não exista na game DB é ignorada (`pick_version` cai na por
+/// omissão).
+pub fn set_tree_version_choice(game: &str, version: Option<&str>) {
+    if let Ok(mut g) = TREE_CHOICE.write() {
+        let map = g.get_or_insert_with(Default::default);
+        match version {
+            Some(v) => map.insert(game.to_string(), v.to_string()),
+            None => map.remove(game),
+        };
+    }
+}
+
+fn tree_version_choice(game: &str) -> Option<String> {
+    TREE_CHOICE.read().ok()?.as_ref()?.get(game).cloned()
+}
+
+/// Uma versão da árvore guardada na game DB (seletor do ecrã Árvore).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeVersionInfo {
+    pub version: String,
+    pub display: Option<String>,
+    pub is_latest: bool,
+}
+
+/// Versões de `game` (por omissão primeiro), sem variantes ruthless/alternate.
+pub fn tree_versions(conn: &Connection, game: &str) -> Vec<TreeVersionInfo> {
+    conn.prepare(
+        "SELECT tree_version, display, is_latest FROM passive_tree_versions WHERE game = ?1 \
+         ORDER BY is_latest DESC, tree_version DESC",
+    )
+    .and_then(|mut st| {
+        st.query_map([game], |r| {
+            Ok(TreeVersionInfo {
+                version: r.get(0)?,
+                display: r.get(1)?,
+                is_latest: r.get::<_, i64>(2)? != 0,
+            })
+        })
+        .map(|rows| rows.flatten().filter(|v| !v.version.ends_with("_ruthless") && !v.version.contains("alternate")).collect())
+    })
+    .unwrap_or_default()
+}
+
 pub fn pick_version(
     conn: &Connection,
     game: &str,
@@ -189,9 +239,11 @@ pub fn pick_version(
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     let wanted = |v: &str| v.ends_with("_ruthless") == ruthless && !v.contains("alternate");
+    let chosen = tree_version_choice(game);
     versions
         .iter()
-        .find(|(v, _)| wanted(v))
+        .find(|(v, _)| chosen.as_deref() == Some(v.as_str()) && wanted(v))
+        .or_else(|| versions.iter().find(|(v, _)| wanted(v)))
         .or_else(|| versions.first())
         .cloned()
         .ok_or_else(|| format!("{game} passive tree not imported"))
@@ -322,13 +374,15 @@ pub fn load_tree(
         )
         .map_err(|e| e.to_string())?;
 
-    let art_version = base_version(&version);
+    // Versões feitas à mão usam os sprites de outra (`art_version`) + os
+    // próprios (ex. a imagem de fundo da árvore 1.0).
+    let art_version = crate::tree_id_map::art_version(conn, game, &version);
     let mut stmt = conn
-        .prepare("SELECT key, w, h FROM tree_sprites WHERE game = ?1 AND tree_version = ?2")
+        .prepare("SELECT key, w, h FROM tree_sprites WHERE game = ?1 AND tree_version IN (?2, ?3)")
         .map_err(|e| e.to_string())?;
     let mut sizes = serde_json::Map::new();
     for row in stmt
-        .query_map((game, &art_version), |r| {
+        .query_map((game, &art_version, &version), |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,

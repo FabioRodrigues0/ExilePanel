@@ -242,6 +242,18 @@ pub struct GameIndex {
     class_option: HashMap<(i64, String), Vec<String>>,
     // Cluster jewels (PoE1): dados p/ gerar os subgraphs como o PoB.
     cluster: Option<std::sync::Arc<crate::cluster_jewels::ClusterData>>,
+    // Árvore feita à mão (ex. PoE2 1.0 antes dos dados oficiais): id da
+    // árvore que a personagem traz (versão anterior) -> id nesta versão.
+    // Vazio nas árvores importadas. Ids sem par ficam como vêm (`known` = 0,
+    // sem stats) — ver `tree_id_map`.
+    prev_ids: HashMap<i64, i64>,
+}
+
+impl GameIndex {
+    // Id de node da personagem -> id na árvore ligada.
+    fn tree_id(&self, node: i64) -> i64 {
+        self.prev_ids.get(&node).copied().unwrap_or(node)
+    }
 }
 
 fn q<T>(
@@ -673,6 +685,7 @@ impl GameIndex {
                 _ => vec![],
             };
             ix.cluster = crate::cluster_jewels::ClusterData::cached(conn, game, v);
+            ix.prev_ids = crate::tree_id_map::prev_map(conn, game, v);
         }
         Ok(ix)
     }
@@ -1617,6 +1630,7 @@ impl Writer<'_> {
         weapon_set: Option<i64>,
         mastery: Option<i64>,
     ) -> Result<(), String> {
+        let node = if kind == "cluster" { node } else { self.ix.tree_id(node) };
         let known = self.ix.tree_nodes.is_empty()
             || kind == "cluster"
             || self.ix.tree_nodes.contains(&node);
@@ -1869,7 +1883,7 @@ pub fn link_character(
                     .flatten()
                     .filter_map(|s| s.as_str().map(str::to_string))
                     .collect();
-                overridden.insert(node, ("ggg".into(), stats));
+                overridden.insert(ix.tree_id(node), ("ggg".into(), stats));
             }
         }
     }
@@ -1953,7 +1967,7 @@ pub fn link_character(
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(k, v)| Some((k.parse().ok()?, as_i64(v)?)))
+        .filter_map(|(k, v)| Some((ix.tree_id(k.parse().ok()?), as_i64(v)?)))
         .collect();
     // Classe base ("Druid2" → "Druid") pros nodes que mudam com a classe.
     let base_class = data["class"]
@@ -2033,7 +2047,7 @@ pub fn link_character(
         .flatten()
         .flat_map(|(k, list)| {
             let set = numbers(k).first().map(|n| *n as i64).unwrap_or(0);
-            list.as_array().into_iter().flatten().filter_map(as_i64).map(move |n| (n, set))
+            list.as_array().into_iter().flatten().filter_map(as_i64).map(move |n| (ix.tree_id(n), set))
         })
         .collect();
     for j in jewels {
