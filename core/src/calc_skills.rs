@@ -3263,7 +3263,27 @@ fn skill(
         // / ((1+inc)*more) + TotalAttackTime + TotalCastTime)`): o `inc`/`more`
         // só escala o tempo base; estes somam-se DEPOIS, ao tempo. Ex. Blood
         // Hunt (Dash) `total_attack_time_+_ms = 150` → +0,15s ao período.
-        let total_time = db.sum_c("BASE", &["TotalAttackTime", "TotalCastTime"], cfg);
+        // PoE2 1.0: o Total Attack Time passa a Added Attack Time em todas as
+        // skills — soma-se ao tempo BASE do ataque e escala com a attack speed
+        // (`poe2_1_0_constants`). O TotalCastTime e o PoE1 ficam como estavam.
+        let added_attack = crate::poe2_1_0_constants::ADDED_ATTACK_TIME_SCALES_WITH_SPEED
+            && game == "poe2"
+            && cfg.flags & mf::ATTACK != 0;
+        let added_time = if added_attack {
+            db.sum_c("BASE", &["TotalAttackTime", "AddedAttackTime"], cfg)
+        } else {
+            0.
+        };
+        if added_time > 0. && base_rate > 0. && rate > 0. {
+            // rate = base × mult → período = (1/base + added) / mult.
+            let mult = rate / base_rate;
+            rate = mult / (1. / base_rate + added_time);
+        }
+        let total_time = if added_attack {
+            db.sum_c("BASE", &["TotalCastTime"], cfg)
+        } else {
+            db.sum_c("BASE", &["TotalAttackTime", "TotalCastTime"], cfg)
+        };
         if total_time > 0. && rate > 0. {
             rate = 1. / (1. / rate + total_time);
         }
@@ -3335,6 +3355,13 @@ fn skill(
                     source: "Skill attack speed".into(),
                     mod_type: "MORE".into(),
                     value: (speed_more - 1.) * 100.,
+                });
+            }
+            if added_time > 0. {
+                bd.push(Contribution {
+                    source: format!("+{:.0} ms added attack time", added_time * 1000.),
+                    mod_type: "BASE".into(),
+                    value: added_time,
                 });
             }
             if total_time > 0. {
