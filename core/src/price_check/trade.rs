@@ -10,9 +10,6 @@ use super::parser::ParsedItem;
 use super::stats_db;
 use serde::{Deserialize, Serialize};
 
-// League PoE2 atual hardcoded — leagues rodam, isto precisa de virar
-// configurável (fetch GET /api/trade2/data/leagues + picker) antes de release.
-pub const DEFAULT_LEAGUE: &str = "Forbidden Rites";
 pub const DEFAULT_GAME: &str = "poe2";
 
 const USER_AGENT: &str = "ExilePanel/0.1 (contact: fabio.rod@outlook.pt)";

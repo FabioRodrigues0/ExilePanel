@@ -42,9 +42,10 @@ use gpui::{
 use gpui_platform::application;
 
 use core::price_check::parser::{is_gem, parse_item_text, ParsedItem};
+use core::leagues::{fetch_leagues, merge_character_leagues, League};
 use core::price_check::trade::{
-    list_leagues, search_by_type_fuzzy, search_gem_price, search_item_price_with_ranges,
-    GemFilterInput, LeagueInfo, PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
+    search_by_type_fuzzy, search_gem_price, search_item_price_with_ranges, GemFilterInput,
+    PriceListing, SocketFilterInput, StatRangeInput, TradeSearch,
 };
 use ui::{
     components::*, path_summary_line, theme::Theme, ContribEntry, ContribState,
@@ -213,13 +214,13 @@ struct ExileApp {
     /// Settings: campo editável da liga activa (criado à 1ª vez que se abre Settings).
     /// Fallback quando o fetch das ligas falha ou vem vazio.
     league_input: Option<Entity<TextEdit>>,
-    /// Settings: dropdown de ligas oficiais (API trade).
+    /// Settings: dropdown das ligas ativas (API da GGG + personagens da conta).
     league_select: Option<Entity<Select>>,
     /// Settings: dropdown de idioma (en/pt).
     language_select: Option<Entity<Select>>,
     /// Cache em memória das ligas por jogo (poe1 / poe2).
-    leagues_cache_poe1: Option<Vec<LeagueInfo>>,
-    leagues_cache_poe2: Option<Vec<LeagueInfo>>,
+    leagues_cache_poe1: Option<Vec<League>>,
+    leagues_cache_poe2: Option<Vec<League>>,
     /// Estado do fetch das ligas p/ o jogo actual.
     leagues_load: LeaguesLoad,
     /// Items → aba Equipar: um `Select` por slot de equipamento.
@@ -1687,6 +1688,10 @@ impl ExileApp {
                         Ok(chars) => CharLoad::Done(chars),
                         Err(e) => CharLoad::Err(e),
                     };
+                    // Ligas das personagens (ex.: SSF de PoE2) entram no select.
+                    if app.league_select.is_some() {
+                        app.sync_league_select(cx);
+                    }
                     cx.notify();
                 });
                 break;
@@ -4612,7 +4617,7 @@ impl ExileApp {
         self.language_select = Some(sel);
     }
 
-    fn leagues_cache_for(&self, game: &str) -> Option<&Vec<LeagueInfo>> {
+    fn leagues_cache_for(&self, game: &str) -> Option<&Vec<League>> {
         if game == "poe1" {
             self.leagues_cache_poe1.as_ref()
         } else {
@@ -4620,31 +4625,53 @@ impl ExileApp {
         }
     }
 
-    /// Opções do Select p/ o jogo actual; inclui a liga gravada se não estiver na API.
-    fn league_select_options(&self) -> Vec<SelectOption> {
-        let current = self.settings.league.clone();
-        let mut opts: Vec<SelectOption> = self
+    /// Ligas ativas do jogo actual: lista da GGG + ligas das personagens da
+    /// conta ainda não expiradas (é por aí que entram as SSF de PoE2).
+    fn active_leagues(&self) -> Vec<League> {
+        let mut list = self
             .leagues_cache_for(&self.settings.game)
-            .into_iter()
-            .flatten()
-            .map(|l| {
-                SelectOption::new(
-                    l.id.clone(),
-                    if l.text != l.id {
-                        format!("{} ({})", l.text, l.id)
-                    } else {
-                        l.text.clone()
-                    },
-                )
-            })
-            .collect();
-        if !current.is_empty() && !opts.iter().any(|o| o.id == current) {
-            opts.insert(
-                0,
-                SelectOption::new(current.clone(), ui::tf("{} (not in the list)", &[&current])),
+            .cloned()
+            .unwrap_or_default();
+        if let CharLoad::Done(chars) = &self.char_load {
+            merge_character_leagues(
+                &mut list,
+                chars
+                    .iter()
+                    .filter_map(|c| c.league.as_deref().map(|l| (l, c.expired))),
             );
         }
-        opts
+        list
+    }
+
+    /// Opções do Select p/ o jogo actual (só ligas ativas: uma liga gravada
+    /// que já terminou não aparece — o ecrã avisa à parte).
+    fn league_select_options(&self) -> Vec<SelectOption> {
+        self.active_leagues()
+            .into_iter()
+            .map(|l| SelectOption::new(l.id.clone(), l.id))
+            .collect()
+    }
+
+    /// A liga gravada não está entre as ativas (terminou ou não existe).
+    fn league_inactive(&self) -> bool {
+        let cur = &self.settings.league;
+        !cur.is_empty() && !self.active_leagues().iter().any(|l| &l.id == cur)
+    }
+
+    /// Sem liga gravada (instalação nova): adota a primeira da lista da GGG
+    /// (a liga temporária em curso, se houver).
+    fn adopt_first_league(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.league.is_empty() {
+            return;
+        }
+        let Some(first) = self.active_leagues().into_iter().next() else {
+            return;
+        };
+        if let Some(inp) = self.league_input.clone() {
+            let t = first.id.clone();
+            inp.update(cx, |f, cx| f.set_text(t, cx));
+        }
+        self.apply_league(first.id);
     }
 
     /// Cria / actualiza o Select com opções + selecção actuais.
@@ -4694,6 +4721,7 @@ impl ExileApp {
                 self.leagues_load = LeaguesLoad::Err(ui::t("League list empty").into());
             } else {
                 self.leagues_load = LeaguesLoad::Ready;
+                self.adopt_first_league(cx);
                 self.sync_league_select(cx);
             }
             return;
@@ -4705,7 +4733,7 @@ impl ExileApp {
             return;
         }
         self.leagues_load = LeaguesLoad::Loading;
-        let slot: Arc<Mutex<Option<Result<Vec<LeagueInfo>, String>>>> =
+        let slot: Arc<Mutex<Option<Result<Vec<League>, String>>>> =
             Arc::new(Mutex::new(None));
         let worker_slot = slot.clone();
         let game_worker = game.clone();
@@ -4722,7 +4750,7 @@ impl ExileApp {
             };
             let res = rt.block_on(async {
                 let client = reqwest::Client::new();
-                list_leagues(&client, &game_worker).await
+                fetch_leagues(&client, &game_worker).await
             });
             if let Ok(mut g) = worker_slot.lock() {
                 *g = Some(res);
@@ -4746,6 +4774,7 @@ impl ExileApp {
                             }
                             if still_here {
                                 app.leagues_load = LeaguesLoad::Ready;
+                                app.adopt_first_league(cx);
                                 app.sync_league_select(cx);
                             }
                         }
@@ -5011,6 +5040,20 @@ impl ExileApp {
                             )
                             .child(div().w(px(240.0)).child(league_control)),
                     );
+                if matches!(self.leagues_load, LeaguesLoad::Ready) && self.league_inactive() {
+                    col = col.child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_color(th.warn)
+                            .font_family(FONT)
+                            .text_size(px(11.0))
+                            .child(ui::tf(
+                                "“{}” is no longer an active league. Choose one from the list.",
+                                &[&self.settings.league],
+                            )),
+                    );
+                }
                 if let LeaguesLoad::Err(msg) = &self.leagues_load {
                     col = col.child(
                         div()
@@ -6151,7 +6194,7 @@ impl Render for ExileApp {
                 let league = self.settings.league.clone();
                 let input = TextEdit::new(cx);
                 input.update(cx, |f, cx| {
-                    f.set_placeholder(ui::t("League name (e.g. Forbidden Rites)"));
+                    f.set_placeholder(ui::t("League name"));
                     f.set_text(league, cx);
                 });
                 cx.subscribe(&input, |app, _inp, ev, cx| {

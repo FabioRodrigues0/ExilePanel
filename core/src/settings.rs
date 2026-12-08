@@ -131,7 +131,8 @@ fn default_price_check_enabled() -> bool {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            league: crate::price_check::trade::DEFAULT_LEAGUE.to_string(),
+            // Sem liga fixa: vem da lista da GGG quando as Settings a carregam.
+            league: String::new(),
             hotkey: DEFAULT_HOTKEY.to_string(),
             game: default_game(),
             price_check_enabled: true,
