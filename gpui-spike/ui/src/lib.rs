@@ -1,4 +1,5 @@
 pub mod bar_chart;
+pub mod charm_slots;
 pub mod components;
 pub mod contrib;
 pub mod delta_panel;
@@ -26,6 +27,7 @@ pub mod upgrade_list;
 pub mod valued_item_list;
 
 pub use bar_chart::{bar_chart, BarDatum};
+pub use charm_slots::{charm_slots_row, CharmSlotsSpec};
 pub use components::*;
 pub use flash_value::{flash_scope, flash_value};
 pub use i18n::{t, tf};

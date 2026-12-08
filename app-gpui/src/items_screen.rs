@@ -911,6 +911,18 @@ fn doll_cell(
     }
 }
 
+/// Charm slots do cálculo para a fila de charms do boneco.
+pub(crate) fn charm_slots_spec(r: &core::calc::CalcResult) -> Option<ui::CharmSlotsSpec> {
+    let c = r.charm_slots.as_ref()?;
+    Some(ui::CharmSlotsSpec {
+        total: c.total.max(0.) as usize,
+        max: c.max.max(0.) as usize,
+        uncapped: c.uncapped,
+        slot_sources: c.slot_sources(),
+        sources: c.sources.iter().map(|s| (s.source.clone(), s.value)).collect(),
+    })
+}
+
 /// Um item do slot "Flask" é na verdade um Charm (PoE2) se a base acabar em
 /// "Charm" — esses vão p/ a fila de charms, não a dos frascos.
 fn is_charm(it: &ItemView) -> bool {
@@ -926,6 +938,7 @@ pub(crate) fn doll(
     items: &[ItemView],
     selected: &Option<String>,
     upgrades: &crate::stash_screen::UpgradesLoad,
+    charm_slots: Option<&ui::CharmSlotsSpec>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
     // Formas tipo jogo:
@@ -1014,9 +1027,13 @@ pub(crate) fn doll(
         .iter()
         .filter(|x| x.slot.as_deref() == Some("Flask") && is_charm(x))
         .collect();
-    if !charms.is_empty() {
+    if let Some(spec) = charm_slots {
+        // Slots do cálculo: ocupados, vazios e bloqueados até ao máximo.
+        let cells = charms.iter().map(|c| doll_item_cell(th, c, selected, upgrades, cx, sm, sm)).collect();
+        col = col.child(ui::charm_slots_row(th, "doll-charms", spec, cells, sm, sm));
+    } else if !charms.is_empty() {
         col = col.child(
-            div().pt_1().w_full().text_center().text_color(th.ramp_3).font_family(FONT).text_size(px(10.0)).child("Charms"),
+            div().pt_1().w_full().text_center().text_color(th.ramp_3).font_family(FONT).text_size(px(10.0)).child(ui::t("Charms")),
         );
         let mut row = div().flex().flex_wrap().justify_center().w_full().gap_1();
         for c in charms {
@@ -1980,6 +1997,7 @@ pub fn render(
     upgrade_rules: &core::account::upgrades::UpgradeRules,
     items: &[ItemView],
     extras: &crate::item_editor::ItemsExtras,
+    charm_slots: Option<&ui::CharmSlotsSpec>,
     cx: &mut Context<ExileApp>,
 ) -> AnyElement {
 
@@ -2030,7 +2048,7 @@ pub fn render(
             .into_any_element();
     }
 
-    dollcol = dollcol.child(doll(th, game, &items, &selected, upgrades, cx));
+    dollcol = dollcol.child(doll(th, game, &items, &selected, upgrades, charm_slots, cx));
 
     // ── Coluna 2: sub-tabs "Equipar" / "Disponíveis" ─────────────────────────
     let mut listcol = div()

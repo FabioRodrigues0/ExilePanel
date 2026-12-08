@@ -4429,6 +4429,7 @@ impl ExileApp {
         let th = &self.theme;
         match &self.calc_load {
             CalcLoad::Done(r) => {
+                let charm_slots = items_screen::charm_slots_spec(r);
                 let gear =
                     items_screen::doll(
                     th,
@@ -4436,6 +4437,7 @@ impl ExileApp {
                     &items,
                     &None,
                     &upgrades_view,
+                    charm_slots.as_ref(),
                     cx,
                 );
                 let main_group = Self::main_group_for(&self.settings, r);
@@ -6220,6 +6222,13 @@ impl Render for ExileApp {
                         .map(|n| self.settings.upgrade_rules_for(&self.settings.game, n))
                         .unwrap_or_default();
                     let extras = self.items_extras(selected.as_deref(), cx);
+                    // Charm slots do cálculo da personagem ativa (se já houver).
+                    let charm_slots = match &self.calc_load {
+                        CalcLoad::Done(r) if active.as_deref() == Some(r.character.as_str()) => {
+                            items_screen::charm_slots_spec(r)
+                        }
+                        _ => None,
+                    };
                     items_screen::render(
                         &self.theme,
                         &self.settings.game,
@@ -6235,6 +6244,7 @@ impl Render for ExileApp {
                         &upgrade_rules,
                         &items_for_sync,
                         &extras,
+                        charm_slots.as_ref(),
                         cx,
                     )
                     .into_any_element()

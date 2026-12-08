@@ -727,5 +727,14 @@
  "No changes": "No changes",
  "+{} more": "+{} more",
  "Bonded: {}": "Bonded: {}",
- "Desecrated": "Desecrated"
+ "Desecrated": "Desecrated",
+ "Charm slots": "Charm slots",
+ "No source of charm slots (belt, quests, passives…).": "No source of charm slots (belt, quests, passives…).",
+ "Game maximum: {}": "Game maximum: {}",
+ "Sources add up to {}; only {} count.": "Sources add up to {}; only {} count.",
+ "Charms": "Charms",
+ "Empty charm slot — from {}": "Empty charm slot — from {}",
+ "Empty charm slot": "Empty charm slot",
+ "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).": "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).",
+ "from the character's quest rewards (API) — change it to override": "from the character's quest rewards (API) — change it to override"
 }

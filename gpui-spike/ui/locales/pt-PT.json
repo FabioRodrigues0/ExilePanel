@@ -727,5 +727,14 @@
  "No changes": "Sem alterações",
  "+{} more": "+{} mais",
  "Bonded: {}": "Bonded: {}",
- "Desecrated": "Profanado"
+ "Desecrated": "Profanado",
+ "Charm slots": "Charm slots",
+ "No source of charm slots (belt, quests, passives…).": "Sem fontes de charm slots (cinto, quests, passivas…).",
+ "Game maximum: {}": "Máximo do jogo: {}",
+ "Sources add up to {}; only {} count.": "As fontes somam {}; só contam {}.",
+ "Charms": "Charms",
+ "Empty charm slot — from {}": "Charm slot vazio — vem de {}",
+ "Empty charm slot": "Charm slot vazio",
+ "Locked charm slot: the character doesn't have it (more slots come from the belt, quests or passives).": "Charm slot bloqueado: a personagem não o tem (mais slots vêm do cinto, de quests ou de passivas).",
+ "from the character's quest rewards (API) — change it to override": "das recompensas de quest da personagem (API) — muda para substituir"
 }
