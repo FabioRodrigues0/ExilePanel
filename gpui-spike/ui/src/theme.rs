@@ -105,14 +105,16 @@ impl Theme {
         let c = |h: u32| -> Hsla { rgb(h).into() };
         let z: Hsla = rgb(0x000000).into();
         Self {
-            bg_0: c(0x121010),
-            bg_1: c(0x171513),
-            bg_2: c(0x1c1a18),
-            bg_3: c(0x222018),
-            bg_hover: c(0x272420),
-            line_0: c(0x2a2620),
-            line_1: c(0x332f27),
-            line_2: c(0x4a4336),
+            // Escuro = cinzentos escuros (com um toque quente), não quase
+            // preto — o quase-preto é só do preset Contraste.
+            bg_0: c(0x1e1d1c),
+            bg_1: c(0x232220),
+            bg_2: c(0x2a2927),
+            bg_3: c(0x302f2c),
+            bg_hover: c(0x383633),
+            line_0: c(0x353330),
+            line_1: c(0x403d39),
+            line_2: c(0x57534d),
             fg_0: c(0xf3efe8),
             ramp_1: c(0xc4bcac),
             ramp_2: c(0x9a9183),
@@ -162,8 +164,10 @@ impl Theme {
     /// base — um só sítio, igual para todos os presets. Os degraus são
     /// maiores que os de `bg_0..bg_3` para os cards se destacarem da página.
     fn layered(mut self) -> Self {
-        self.surface_page = shade(self.bg_0, -0.025);
-        self.surface_input = shade(self.bg_0, -0.035);
+        // A página é o próprio bg_0 do preset (o tom de cada tema vem da
+        // paleta base, não daqui); inputs um passo abaixo.
+        self.surface_page = self.bg_0;
+        self.surface_input = shade(self.bg_0, -0.03);
         // Sidebar/painéis: só um passo subtil acima da página (os cards é que
         // se destacam).
         self.surface_panel = shade(self.surface_page, 0.012);
@@ -173,7 +177,8 @@ impl Theme {
         self.surface_elevated = shade(self.bg_3, 0.035);
         self.border_subtle = self.line_1;
         self.border_strong = self.line_2;
-        self.delta_bg = shade(self.bg_0, -0.045);
+        // Painel de delta sempre quase preto, em qualquer preset.
+        self.delta_bg = Hsla { l: (self.bg_0.l - 0.045).clamp(0.0, 0.025), ..self.bg_0 };
         self.delta_stripe = alpha(self.fg_0, 0.035);
         self.delta_pos = self.ok;
         self.delta_pos_dim = alpha(self.ok, 0.7);
@@ -208,6 +213,7 @@ impl Theme {
         t.bg_2 = c(0x241d12);
         t.bg_3 = c(0x2c2416);
         t.bg_hover = c(0x342a1a);
+        t.line_0 = c(0x2a2620);
         t.line_1 = c(0x3d3320);
         t.line_2 = c(0x5e4e2c);
         t.focus = c(0xd9a94a);
@@ -312,12 +318,20 @@ mod tests {
             assert!(t.surface_input.l <= t.surface_page.l);
             assert!(t.surface_page.l < t.surface_card.l);
             assert!(t.surface_panel.l < t.surface_card.l);
+            assert!(t.delta_bg.l <= 0.025, "painel de delta quase preto");
             let step = t.surface_panel.l - t.surface_page.l;
             assert!(step > 0.0 && step < 0.02, "sidebar só um passo acima da página");
             assert!(t.surface_card.l < t.surface_elevated.l);
             assert!(t.delta_bg.l <= t.surface_page.l);
             assert!(t.border_subtle.l > t.surface_card.l);
         }
+    }
+
+    #[test]
+    fn dark_is_gray_contrast_is_near_black() {
+        let d = Theme::dark();
+        assert!(d.surface_page.l > 0.09 && d.surface_page.l < 0.2, "Escuro = cinzento escuro");
+        assert!(Theme::contrast().surface_page.l < 0.04, "Contraste = quase preto");
     }
 
     #[test]
