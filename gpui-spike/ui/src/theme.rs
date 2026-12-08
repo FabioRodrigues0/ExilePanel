@@ -159,7 +159,9 @@ impl Theme {
     fn layered(mut self) -> Self {
         self.surface_page = shade(self.bg_0, -0.025);
         self.surface_input = shade(self.bg_0, -0.035);
-        self.surface_panel = self.bg_1;
+        // Sidebar/painéis: só um passo subtil acima da página (os cards é que
+        // se destacam).
+        self.surface_panel = shade(self.surface_page, 0.012);
         self.surface_card = shade(self.bg_2, 0.012);
         self.surface_card_header = shade(self.bg_2, 0.03);
         self.surface_hover = shade(self.bg_hover, 0.015);
@@ -305,6 +307,8 @@ mod tests {
             assert!(t.surface_input.l <= t.surface_page.l);
             assert!(t.surface_page.l < t.surface_card.l);
             assert!(t.surface_panel.l < t.surface_card.l);
+            let step = t.surface_panel.l - t.surface_page.l;
+            assert!(step > 0.0 && step < 0.02, "sidebar só um passo acima da página");
             assert!(t.surface_card.l < t.surface_elevated.l);
             assert!(t.delta_bg.l <= t.surface_page.l);
             assert!(t.border_subtle.l > t.surface_card.l);
