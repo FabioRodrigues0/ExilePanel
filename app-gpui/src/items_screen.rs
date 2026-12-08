@@ -636,7 +636,8 @@ fn qstepper(
         .on_click(cx.listener(move |app, _, _, cx| {
             let (game, item_id) = (game.clone(), item_id.clone());
             app.apply_edit(cx, move |c, ch| {
-                core::build_edit::set_item_quality(c, &game, ch, &item_id, target)
+                let game_db = core::db::open_file(crate::auth::game_db_path())?;
+                core::build_edit::set_item_quality(c, &game_db, &game, ch, &item_id, target)
             });
         }))
         .into_any_element()
@@ -1064,7 +1065,7 @@ fn item_detail(
             th,
             "d-iq+".into(),
             item_id,
-            (q + 1).min(100),
+            q + 1, // limite do jogo aplicado em set_item_quality (game DB)
             "+",
         ));
     if let Some(ilvl) = it.ilvl {

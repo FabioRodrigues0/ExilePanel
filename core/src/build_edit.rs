@@ -559,16 +559,37 @@ pub fn set_passive(
 }
 
 /// Define a qualidade de um item.
+/// Quality máxima de um item: valor de jogo da game DB
+/// (`game_constants.exilepanelConstants.item_quality_cap`). Sem ele, erro
+/// claro — nunca um limite inventado.
+pub fn item_quality_cap(game_db: &Connection, game: &str) -> Result<i64, String> {
+    game_db
+        .query_row(
+            "SELECT json_extract(data, '$.item_quality_cap') FROM game_constants WHERE game = ?1 AND name = 'exilepanelConstants'",
+            [game],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .ok()
+        .flatten()
+        .map(|v| v as i64)
+        .ok_or_else(|| {
+            "The game DB is missing: exilepanelConstants.item_quality_cap — in the Admin, import the Gems levels and skills again (or add them as manual edits).".to_string()
+        })
+}
+
+/// Muda a quality do item, entre 0 e o limite do jogo (`item_quality_cap`).
 pub fn set_item_quality(
     conn: &Connection,
+    game_db: &Connection,
     game: &str,
     character: &str,
     item_id: &str,
     quality: i64,
 ) -> Result<(), String> {
+    let cap = item_quality_cap(game_db, game)?;
     conn.execute(
         "UPDATE character_items SET quality = ?4 WHERE game = ?1 AND character = ?2 AND item_id = ?3",
-        params![game, character, item_id, quality.max(0)],
+        params![game, character, item_id, quality.clamp(0, cap)],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -1074,7 +1095,14 @@ mod tests {
         // Duplica → edita a cópia (qualidade 10→30).
         let dup = duplicate_set(&conn, "poe1", "Hero").unwrap();
         assert_eq!(active_set(&conn, "poe1", "Hero").unwrap(), dup);
-        set_item_quality(&conn, "poe1", "Hero", "w1", 30).unwrap();
+        let game_db = Connection::open_in_memory().unwrap();
+        game_db
+            .execute_batch(
+                "CREATE TABLE game_constants (game TEXT, name TEXT, data TEXT);
+                 INSERT INTO game_constants VALUES ('poe1','exilepanelConstants','{\"item_quality_cap\":100}');",
+            )
+            .unwrap();
+        set_item_quality(&conn, &game_db, "poe1", "Hero", "w1", 30).unwrap();
         assert_eq!(item_quality(&conn, "w1"), 30);
 
         // Volta ao Default → qualidade original (10) restaurada.
@@ -1086,6 +1114,21 @@ mod tests {
         assert_eq!(item_quality(&conn, "w1"), 30);
 
         assert_eq!(list_sets(&conn, "poe1", "Hero").unwrap().len(), 2);
+    }
+
+    // O limite de quality vem da game DB; sem ele, erro (sem limite inventado).
+    #[test]
+    fn item_quality_cap_comes_from_game_db() {
+        let game_db = Connection::open_in_memory().unwrap();
+        game_db
+            .execute_batch(
+                "CREATE TABLE game_constants (game TEXT, name TEXT, data TEXT);
+                 INSERT INTO game_constants VALUES ('poe2','exilepanelConstants','{\"item_quality_cap\":50}');",
+            )
+            .unwrap();
+        assert_eq!(item_quality_cap(&game_db, "poe2").unwrap(), 50);
+        let err = item_quality_cap(&game_db, "poe1").unwrap_err();
+        assert!(err.contains("exilepanelConstants.item_quality_cap"), "{err}");
     }
 
     #[test]
