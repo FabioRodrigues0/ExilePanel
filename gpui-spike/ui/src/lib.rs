@@ -3,6 +3,7 @@ pub mod components;
 pub mod contrib;
 pub mod delta_panel;
 pub mod delta_view;
+pub mod flash_value;
 pub mod i18n;
 pub mod node_power;
 pub mod number_input;
@@ -24,6 +25,7 @@ pub mod valued_item_list;
 
 pub use bar_chart::{bar_chart, BarDatum};
 pub use components::*;
+pub use flash_value::{flash_scope, flash_value};
 pub use i18n::{t, tf};
 pub use contrib::{ContribEntry, ContribState, contrib_block, format_delta};
 pub use delta_panel::{

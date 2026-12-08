@@ -4440,6 +4440,12 @@ impl ExileApp {
                 );
                 let main_group = Self::main_group_for(&self.settings, r);
                 let skills_card = overview_skills_card(th, r, main_group, cx);
+                // Os números só piscam com mudanças na mesma personagem.
+                ui::flash_scope(&format!(
+                    "{}:{}",
+                    self.settings.game,
+                    active.as_deref().unwrap_or("")
+                ));
                 overview_screen::render(th, r, main_group, gear, skills_card)
             }
             CalcLoad::Calculating(name) => div()

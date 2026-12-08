@@ -268,11 +268,17 @@ fn header_card(th: &Theme, r: &CalcResult, main_group: Option<i64>) -> AnyElemen
             .items_center()
             .gap_2()
             .child({
-                let num = div()
-                    .text_color(th.c_rare)
-                    .font_family(FONT)
-                    .text_size(px(34.0))
-                    .child(fmt_num(val));
+                // Pisca ao mudar (chave = skill + métrica: trocar de skill
+                // principal não conta como mudança do mesmo número).
+                let num = div().child(ui::flash_value(
+                    th,
+                    &format!("dps:{}:{label}", sk.name),
+                    val,
+                    fmt_num(val),
+                    th.c_rare,
+                    34.0,
+                    true,
+                ));
                 match sk.stats.get(label) {
                     Some(st) => num
                         .id("ov-main-dps")
@@ -643,7 +649,7 @@ fn section_heading(th: &Theme, title: &str) -> AnyElement {
 }
 
 pub fn stat_tile(th: &Theme, label: &str, value: String, color: Hsla) -> AnyElement {
-    stat_tile_div(th, label, value, color).into_any_element()
+    stat_tile_div(th, label, value, color, None).into_any_element()
 }
 
 /// Tile de stat com tooltip de breakdown (de onde vem o valor).
@@ -655,7 +661,7 @@ fn stat_tile_bd(
     color: Hsla,
     st: Option<&Stat>,
 ) -> AnyElement {
-    let tile = stat_tile_div(th, label, value.clone(), color);
+    let tile = stat_tile_div(th, label, value.clone(), color, st.map(|s| (key, s.value)));
     with_breakdown(th, tile, key, label, value, color, st)
 }
 
@@ -664,7 +670,24 @@ fn stat_tile_bd(
 /// folga, e fica perto de metade da largura que tinham a esticar.
 const DEF_TILE_W: f32 = 176.0;
 
-fn stat_tile_div(th: &Theme, label: &str, value: String, color: Hsla) -> gpui::Div {
+/// `flash` = (chave do stat, valor numérico): o número pisca verde/vermelho
+/// quando muda (`ui::flash_value`).
+fn stat_tile_div(
+    th: &Theme,
+    label: &str,
+    value: String,
+    color: Hsla,
+    flash: Option<(&str, f64)>,
+) -> gpui::Div {
+    let value_el = match flash {
+        Some((key, v)) => ui::flash_value(th, key, v, value, color, 18.0, true),
+        None => div()
+            .text_color(color)
+            .font_family(FONT)
+            .text_size(px(18.0))
+            .child(value)
+            .into_any_element(),
+    };
     div()
         .flex()
         .flex_col()
@@ -684,13 +707,7 @@ fn stat_tile_div(th: &Theme, label: &str, value: String, color: Hsla) -> gpui::D
                 .text_size(px(11.0))
                 .child(label.to_string()),
         )
-        .child(
-            div()
-                .text_color(color)
-                .font_family(FONT)
-                .text_size(px(18.0))
-                .child(value),
-        )
+        .child(value_el)
 }
 
 /// Card de resistência: número grande = resistência efectiva (no máximo,
@@ -706,13 +723,15 @@ fn resist_tile_div(
 ) -> gpui::Div {
     // Vermelho se abaixo do cap (max), senão cor do elemento.
     let val_color = max.map_or(false, |m| value < m).then_some(th.bad).unwrap_or(base_color);
-    let mut val_col = div().flex().flex_col().child(
-        div()
-            .text_color(val_color)
-            .font_family(FONT)
-            .text_size(px(18.0))
-            .child(format!("{:.0}%", value)),
-    );
+    let mut val_col = div().flex().flex_col().child(ui::flash_value(
+        th,
+        label,
+        value,
+        format!("{:.0}%", value),
+        val_color,
+        18.0,
+        true,
+    ));
     if let Some(m) = max {
         let note = match over {
             Some(o) => ui::tf("+{}% above · max {}%", &[&format!("{:.0}", o), &format!("{:.0}", m)]),
